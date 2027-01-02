@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 import raccoonman.reterraforged.client.data.RTFTranslationKeys;
+import raccoonman.reterraforged.client.gui.widget.Slider;
 import raccoonman.reterraforged.data.worldgen.preset.settings.SnowLayerSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.SnowLayerSettings.Bounds;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
@@ -36,13 +37,15 @@ class SnowLayerRowsTest {
 		for (int row = 0; row < ROWS.size(); row++) {
 			Row tested = ROWS.get(row);
 			for (int value = tested.bounds().min(); value <= tested.bounds().max(); value++) {
-				var snow = new SnowLayerSettings();
-				var sliders = SurfaceGroup.snowSliders(snow);
-				assertEquals(ROWS.size(), sliders.size());
-				var slider = sliders.get(row);
+				var preset = TestContexts.preset();
+				var snow = preset.miscellaneous().snowLayers;
+				snow.enabled = true;
+				var editor = new EditorStandIn(preset);
+				var slider = (Slider) EditorStandIn.row(EditorStandIn.rows(new SurfaceGroup(editor)), tested.text());
 				slider.setValue(slider.getSliderValue(value));
 				assertEquals(CommonComponents.optionNameValue(Component.translatable(tested.text()), Component.literal(String.valueOf(value))), slider.getMessage());
 				slider.applyValue();
+				assertEquals(List.of(SettingsHost.Change.WORLD), editor.changes);
 				for (Row other : ROWS) {
 					assertEquals(other == tested ? value : other.bounds().initial(), other.value().apply(snow), other.text());
 				}

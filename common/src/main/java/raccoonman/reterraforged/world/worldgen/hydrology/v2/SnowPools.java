@@ -19,7 +19,8 @@ final class SnowPools {
             double at = arc[i], w = s.width[i];
             if (w >= 14 || w < 2 || at - last < 12 || at < next && arc[i + 1] - last <= 45) continue;
             if (s.kinds.typeAt(s.param[i]) != RiverTypes.SNOW) continue;
-            if (rhythm == null) rhythm = RiverRhythm.of(seed, s);
+            // Only its drawn sizes and distances are asked.
+            if (rhythm == null) rhythm = RiverRhythm.of(seed, s, RiverCrossings.NONE);
             double radius = 0.5 * rhythm.snowDiameter(cycle, w);
             if (at - radius < far + 2) continue;
             double room = 3 * w + radius;

@@ -60,6 +60,7 @@ public final class RiverPlants {
 	}
 
 	static boolean bare(Cell c) {
+		if (ColumnClass.rapidStone(c.fluvialClass)) return true;
 		if ((c.fluvialReach & RiverDeposit.WOODED) != 0 || FluvialLandform.holdsWater(c.fluvialLandform)
 				|| c.fluvialLandform == FluvialLandform.SEA) return false;
 		int place = ColumnClass.place(c.fluvialClass);
@@ -152,8 +153,10 @@ public final class RiverPlants {
 		private boolean quiet(int x, int y, int z, BlockState here) {
 			if (FluvialFeatureGuard.flowsNear(this.level, this.pos.set(x, y, z))) return false;
 			if (here.is(Blocks.WATER)) {
-				return here.getFluidState().isSource()
-					&& !FluvialFeatureGuard.hidesFlowingWater(this.context, this.level, this.pos.set(x, y, z), here).isAir();
+				if (!here.getFluidState().isSource()) return false;
+				// A neighbour can supply cane or support debris even when aquatic planting is excluded there.
+				var overlay = this.context.fluvialOverlay();
+				return overlay == null || !overlay.intersects(x, z, x, z) || !FluvialFeatureGuard.rillSource(overlay, x, z);
 			}
 			return here.getFluidState().isEmpty();
 		}
@@ -165,6 +168,7 @@ public final class RiverPlants {
 
 		boolean put(int x, int y, int z, BlockState block) {
 			if (!block.getFluidState().isEmpty() || !clear(x, y, z)) return false;
+			if (block.is(Blocks.LILY_PAD) && FluvialFeatureGuard.iceLake(this.context, x, z)) return false;
 			this.chunk.setBlockState(this.pos.set(x, y, z), block, false);
 			return true;
 		}
@@ -172,7 +176,8 @@ public final class RiverPlants {
 		/** Waterlogging consumes one existing, still source at the same height. Never create a higher source. */
 		boolean immerse(int x, int y, int z, BlockState block) {
 			if (!in(x, z) || !cell(x, z).fluvialPlants() || y > water(x, z) || !state(x, y, z).is(Blocks.WATER)
-					|| !block.getFluidState().isSourceOfType(Fluids.WATER) || cold(x, z) || !quiet(x, y, z)) return false;
+					|| !block.getFluidState().isSourceOfType(Fluids.WATER) || cold(x, z) || !quiet(x, y, z)
+					|| FluvialFeatureGuard.iceLake(this.context, x, z)) return false;
 			this.chunk.setBlockState(this.pos.set(x, y, z), block, false);
 			return true;
 		}

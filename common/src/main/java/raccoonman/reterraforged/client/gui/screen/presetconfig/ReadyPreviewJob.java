@@ -45,6 +45,7 @@ final class ReadyPreviewJob {
 	// The native tiles the view needs, once its coarse levels are done; -1 before.
 	private volatile int nativeTiles = -1;
 	private final CompletableFuture<ReadyPreviewFacts.Grid> first = new CompletableFuture<>();
+	private final CompletableFuture<Void> finished = new CompletableFuture<>();
 	private final AtomicLong versions = new AtomicLong();
 	private final long started = System.nanoTime();
 	private volatile @Nullable Published latest;
@@ -54,6 +55,8 @@ final class ReadyPreviewJob {
 	private volatile long firstVersion;
 	private @Nullable ReadyPreviewSource source;
 	private @Nullable CompletableFuture<? extends CellLookup> climate;
+	// Read with the first copy. Copies are made one after another.
+	private @Nullable FlowLines lines;
 	// The batch of the level in progress.
 	private volatile @Nullable ReadyPreviewSource.Batch batch;
 	private @Nullable Object tileLock;
@@ -93,6 +96,7 @@ final class ReadyPreviewJob {
 		job.firstVersion = job.versions.get();
 		job.first.complete(grid);
 		job.firstNanos = job.completeNanos = 0;
+		job.finished.complete(null);
 		return job;
 	}
 
@@ -113,6 +117,10 @@ final class ReadyPreviewJob {
 	/** The first copy of the frame, from the coarsest level; null when the result has no facts to give. */
 	CompletableFuture<ReadyPreviewFacts.Grid> first() {
 		return this.first;
+	}
+
+	CompletableFuture<Void> finished() {
+		return this.finished;
 	}
 
 	@Nullable Published latest() {
@@ -184,6 +192,7 @@ final class ReadyPreviewJob {
 		this.firstNanos = this.completeNanos;
 		this.firstVersion = this.versions.get();
 		this.first.complete(grid);
+		this.finished.complete(null);
 	}
 
 	void fail(Throwable failure) {
@@ -194,14 +203,18 @@ final class ReadyPreviewJob {
 		}
 		this.cancelBatch();
 		this.cancelTiles();
+		this.finished.complete(null);
 	}
 
 	/** Stops the job: it computes and publishes nothing more. Safe from any thread, any number of times. */
 	void cancel() {
-		this.cancelled = true;
+		synchronized (this) {
+			this.cancelled = true;
+		}
 		this.first.completeExceptionally(new CancellationException("READY preview superseded"));
 		this.cancelBatch();
 		this.cancelTiles();
+		this.finished.complete(null);
 	}
 
 	private void cancelBatch() {
@@ -249,11 +262,8 @@ final class ReadyPreviewJob {
 		int samples = ReadyPreviewLayers.lattice(level, size).length;
 		samples *= samples;
 		var grid = new ReadyPreviewBase.CoarseGrid(new int[samples], new int[samples], new boolean[samples]);
-		float shift = offset * this.view.step();
 		// The batch samples from the view's first pixel on, so it reads the level's lattice in a view that starts there.
-		var lattice = new ReadyPreviewBase.Viewport(this.view.originX() + shift, this.view.originZ() + shift, this.view.step(),
-			size - offset, size - offset);
-		var batch = this.source.coarseGrid(lattice, ReadyPreviewLayers.STRIDES[level], grid, this.workers);
+		var batch = this.source.coarseGrid(this.view.from(offset), ReadyPreviewLayers.STRIDES[level], grid, this.workers);
 		this.batch = batch;
 		if (!this.live()) batch.cancel().run();
 		batch.completion().whenComplete((work, failure) -> {
@@ -326,6 +336,7 @@ final class ReadyPreviewJob {
 		}
 		if (last) {
 			this.completeNanos = System.nanoTime() - this.started;
+			this.finished.complete(null);
 		} else if (level < ReadyPreviewLayers.FINEST) {
 			this.runLevel(level + 1);
 		} else if (this.climate == null) {
@@ -399,7 +410,10 @@ final class ReadyPreviewJob {
 
 	// Pixels of tiles the worker skipped own no ground, so their exact values are none; a cached tile still answers for its own.
 	private void finish(@Nullable CellLookup climate) {
-		if (!this.live()) return;
+		if (!this.live()) {
+			this.cancel();
+			return;
+		}
 		int size = this.layers.size();
 		for (int row = 0; row < size; row++) {
 			int z = this.view.blockZ(row);
@@ -413,12 +427,28 @@ final class ReadyPreviewJob {
 		}
 		this.publish(ReadyPreviewLayers.FINEST, true);
 		this.completeNanos = System.nanoTime() - this.started;
+		this.finished.complete(null);
 	}
 
 	private @Nullable Published publish(int level, boolean complete) {
 		if (!this.live()) return null;
-		var published = new Published(this.layers.snapshot(level, this.mode, this.identity), this.versions.incrementAndGet(), complete);
-		this.latest = published;
-		return published;
+		if (this.versions.get() == 0 && this.mode == RenderMode.FLUVIAL_FLOW) {
+			try {
+				this.lines = this.source.flowLines(this.view, () -> {
+					if (!this.live()) throw new CancellationException();
+				});
+			} catch (CancellationException stopped) {
+				return null;
+			}
+			if (!this.live()) return null;
+		}
+		var grid = this.layers.snapshot(level, this.mode, this.identity, this.lines);
+		if (!this.live()) return null;
+		// Keep the editor's current-view check outside the lock. Only the handoff competes with cancel().
+		synchronized (this) {
+			if (this.cancelled || this.failed) return null;
+			this.latest = new Published(grid, this.versions.incrementAndGet(), complete);
+			return this.latest;
+		}
 	}
 }

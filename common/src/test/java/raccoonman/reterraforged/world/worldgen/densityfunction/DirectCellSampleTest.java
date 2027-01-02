@@ -89,6 +89,28 @@ class DirectCellSampleTest {
 	}
 
 	@Test
+	void aNonLoadingLastCellFollowsItsTileThroughPublicationAndEviction() {
+		var context = world(false);
+		try {
+			var lookup = new Counting(context);
+			var cache = new CellSampler.Cache2d();
+			cache.getAndUpdate(lookup, CENTER, CENTER, true);
+			assertFalse(cache.fromTile);
+			cache.getAndUpdate(lookup, CENTER, CENTER, true);
+			assertEquals(1, lookup.cells.get());
+			context.cache.provideAtChunk(CENTER_CHUNK, CENTER_CHUNK);
+			cache.getAndUpdate(lookup, CENTER, CENTER, true);
+			assertTrue(cache.fromTile);
+			forgetTile(context);
+			cache.getAndUpdate(lookup, CENTER, CENTER, true);
+			assertFalse(cache.fromTile);
+			assertEquals(3, lookup.cells.get());
+		} finally {
+			context.close();
+		}
+	}
+
+	@Test
 	void aSampleLastsUntilATileComesOrGoesThere() {
 		var context = world(false);
 		try {

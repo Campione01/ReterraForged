@@ -5,11 +5,14 @@ import java.util.function.Consumer;
 
 import org.jetbrains.annotations.Nullable;
 
+import net.minecraft.Util;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.CommonComponents;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.level.biome.Biome;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialPreviewCoordinator;
 import raccoonman.reterraforged.concurrent.ThreadPools;
 import raccoonman.reterraforged.data.worldgen.preset.settings.SpawnType;
@@ -25,10 +28,15 @@ abstract class PreviewCanvas extends Button {
 	protected static final int ISLAND_OUTLINE = 0xFF40FFFF;
 	private static final int EDGE = 0xFF000000;
 	/** Over the background of the screen, where there is no picture. */
-	private static final int GROUND = 0x9C000000;
+	static final int GROUND = 0xFF0A0C10;
+	/** How long the view stands still before the key is read again. */
+	private static final long STILL_MILLIS = 200L;
 
 	/** What lies under the mouse. {@code mod}: whose biome it is, in the view of the mods, else empty. */
-	record Place(int worldX, int worldZ, String terrain, String value, String mod) {
+	record Place(int worldX, int worldZ, String terrain, String value, String mod, int height) {
+		Place(int worldX, int worldZ, String terrain, String value, String mod) {
+			this(worldX, worldZ, terrain, value, mod, Integer.MIN_VALUE);
+		}
 	}
 
 	/** What arrives for a frame; a draft comes without land. */
@@ -39,6 +47,10 @@ abstract class PreviewCanvas extends Button {
 	/** The picture on display; null before the first one. */
 	@Nullable
 	protected PreviewFrame frame;
+	@Nullable
+	protected AtlasHighlight highlight;
+	@Nullable
+	private AtlasHover hover;
 	@Nullable
 	protected RealisticMarks marks;
 	@Nullable
@@ -51,6 +63,14 @@ abstract class PreviewCanvas extends Button {
 	private RenderMode askedView;
 	private boolean dragging;
 	private final PreviewPan.Grip grip = new PreviewPan.Grip();
+	// When the view was last dragged and last zoomed. The key goes while it is dragged, and is read again only once it stands still.
+	private long dragged, zoomed;
+	private final StepAside keyAside = new StepAside(), hintAside = new StepAside();
+	// The view and the facts the key was last read from, and their waters.
+	private RenderMode keyedView;
+	@Nullable
+	private ReadyPreviewFacts.Grid keyed;
+	private int waters;
 
 	protected PreviewCanvas(PreviewPanel panel, String name, long refineMillis) {
 		super(0, 0, 1, 1, CommonComponents.EMPTY, button -> { }, DEFAULT_NARRATION);
@@ -70,6 +90,13 @@ abstract class PreviewCanvas extends Button {
 
 	/** Paints what waits to be painted, before the state is read for a render pass. */
 	void paintPending() {
+	}
+
+	@Nullable
+	abstract ResourceKey<Biome> atlasBiome(double mouseX, double mouseY);
+
+	boolean painting() {
+		return false;
 	}
 
 	protected abstract PreviewSession session();
@@ -106,7 +133,7 @@ abstract class PreviewCanvas extends Button {
 
 	/** {@link #frameOffset} once the wheel has zoomed. */
 	protected final PreviewPan.Offset anchoredOffset(PreviewPan.Anchor anchor) {
-		PreviewView view = this.panel.view();
+		PreviewView view = this.panel.view(this.isometric());
 		return PreviewPan.anchoredOffset(this.viewLens(), view.exactX(), view.exactZ(), this.frameLens(), this.frame.centerX(), this.frame.centerZ(), anchor);
 	}
 
@@ -120,11 +147,11 @@ abstract class PreviewCanvas extends Button {
 	}
 
 	private double fromMiddleX(double mouseX) {
-		return mouseX - this.getX() - this.width / 2.0D;
+		return WindowPixels.now().unitX(mouseX) - this.getX() - this.width / 2.0D;
 	}
 
 	private double fromMiddleY(double mouseY) {
-		return mouseY - this.getY() - this.height / 2.0D;
+		return WindowPixels.now().unitY(mouseY) - this.getY() - this.height / 2.0D;
 	}
 
 	/** Null beside the land and before there is any. */
@@ -141,6 +168,8 @@ abstract class PreviewCanvas extends Button {
 	/** The canvas goes off display. */
 	void suspend() {
 		this.dropFrame();
+		this.refiner.close();
+		this.closeHover();
 		this.dragging = false;
 	}
 
@@ -182,14 +211,15 @@ abstract class PreviewCanvas extends Button {
 		var coordinator = this.panel.coordinator();
 		this.askedView = request.view();
 		var land = request.land(session, generation, hold, frame.centerX(), frame.centerZ(), frame.sampleScale());
-		var result = coordinator.readyFacts();
+		var result = coordinator.pictureFacts();
 		var ready = geometry || request.view().fluvialFacts() ? result : null;
-		float left = frame.centerX() - frame.origin(), top = frame.centerZ() - frame.origin();
-		var facts = this.refiner.start(ready, request.view(), geometry, left, top, frame.sampleScale(), PreviewTerrain.SIZE,
+		var samples = frame.samples();
+		var facts = this.refiner.start(ready, request.view(), geometry, samples,
 			() -> session.isCurrent(generation) && ready != null && coordinator.isReady(ready),
-			ready == null ? null : land.thenApply(PreviewTerrain.Land::tile));
+			ready == null ? null : hold.beforeExact(land.thenApply(PreviewTerrain.Land::tile)));
+		hold.afterExact(facts);
 		// The marks need no tile, so they draw the READY layer before it comes.
-		var marks = RealisticMarks.async(request.result(), left, top, frame.sampleScale(), PreviewTerrain.SIZE, () -> session.isCurrent(generation), ThreadPools.BACKGROUND);
+		var marks = RealisticMarks.async(request.result(), samples, () -> session.isCurrent(generation), ThreadPools.BACKGROUND);
 		boolean drafting = request.result() != null && result != null;
 		this.draft.request(generation, drafting);
 		CompletableFuture<Arrived> known = facts.first().thenCombine(marks, (grid, frameMarks) -> new Arrived(null, frameMarks, grid));
@@ -201,7 +231,7 @@ abstract class PreviewCanvas extends Button {
 			.exceptionally(failure -> {
 				minecraft.execute(() -> {
 					this.draft.failed(generation);
-					if (session.isCurrent(generation)) this.panel.frameSettled();
+					if (session.isCurrent(generation)) this.panel.frameSettled(this.isometric());
 				});
 				this.panel.reportFrameFailure(session, generation, request.overlay(), failure);
 				return null;
@@ -219,12 +249,12 @@ abstract class PreviewCanvas extends Button {
 		this.panel.terrain().shown(this.isometric(), arrived.land());
 		this.framed(overlay);
 		this.panel.pictureOf(this);
-		this.panel.frameSettled();
+		this.panel.frameSettled(this.isometric());
 	}
 
 	private void showDraft(long generation, PreviewFrame frame, Arrived arrived) {
 		// The whole picture of the other canvas is better than the first parts of this one.
-		if (this.panel.shownCanvas() != this) return;
+		if (this.panel.shownCanvas(this) != this) return;
 		if (!this.session().isCurrent(generation) || !this.draft.accepts(generation) || !this.showsDraft(arrived.marks(), arrived.facts())) return;
 		this.draft.show(generation);
 		this.frame = frame;
@@ -241,26 +271,62 @@ abstract class PreviewCanvas extends Button {
 	}
 
 	void close() {
+		this.closeHover();
 		this.refiner.close();
+	}
+
+	private void closeHover() {
+		if (this.hover != null) this.hover.close();
+		this.hover = null;
+		this.highlight = null;
+	}
+
+	private void drawHover(GuiGraphics graphics) {
+		if (this.panel.mode(this.isometric()) != RenderMode.ATLAS) {
+			if (this.hover != null || this.highlight != null) this.closeHover();
+			return;
+		}
+		var selected = this.panel.highlighted();
+		if (selected == null || this.highlight == null || this.dragging || !this.panel.pickable(this)) {
+			if (this.hover != null) this.hover.clear();
+			return;
+		}
+		if (this.hover == null) this.hover = new AtlasHover();
+		this.drawAtPicture(graphics, (x, y) -> this.hover.draw(graphics, this.highlight, selected, x, y, this.width, this.height));
+	}
+
+	@FunctionalInterface
+	protected interface AtPicture {
+		void draw(int left, int top);
+	}
+
+	/** Draws the picture, or what lies on it, where the picture stands now, and nothing beside the canvas. */
+	protected final void drawAtPicture(GuiGraphics graphics, AtPicture drawn) {
+		PreviewPan.Offset shift = this.frameOffset();
+		graphics.enableScissor(this.getX(), this.getY(), this.getX() + this.width, this.getY() + this.height);
+		drawn.draw(this.getX() + shift.pixelX(), this.getY() + shift.pixelY());
+		graphics.disableScissor();
 	}
 
 	@Override
 	public boolean mouseClicked(double mouseX, double mouseY, int button) {
 		if (!this.visible || !this.isMouseOver(mouseX, mouseY)) return false;
+		this.panel.focus(this.isometric());
 		if (button != 0) return !this.dragging && this.panel.lookAround(button, () -> {
-			Place place = this.panel.shownCanvas().place(mouseX, mouseY);
+			if (!this.panel.pickable(this)) return null;
+			Place place = this.panel.shownCanvas(this).place(mouseX, mouseY);
 			return place == null ? null : new PreviewPan.Centre(place.worldX(), place.worldZ());
 		});
 		this.dragging = true;
-		this.grip.take(mouseX, mouseY, this.panel.view());
+		this.grip.take(this.fromMiddleX(mouseX), this.fromMiddleY(mouseY),this.panel.view(this.isometric()));
 		return true;
 	}
 
 	@Override
 	public boolean mouseDragged(double mouseX, double mouseY, int button, double dragX, double dragY) {
-		PreviewCanvas shown = this.panel.shownCanvas();
+		PreviewCanvas shown = this.panel.shownCanvas(this);
 		if (button != 0 || !this.dragging || shown.frame == null) return false;
-		this.grip.drag(mouseX, mouseY, this.panel.view(), shown::dragged, shown::viewLens);
+		this.grip.drag(this.fromMiddleX(mouseX), this.fromMiddleY(mouseY),this.panel.view(this.isometric()), shown::dragged, shown::viewLens);
 		this.panel.viewMoved();
 		return true;
 	}
@@ -273,7 +339,8 @@ abstract class PreviewCanvas extends Button {
 			this.panel.viewReleased();
 			return true;
 		}
-		Place place = this.panel.shownCanvas().place(mouseX, mouseY);
+		if (!this.panel.pickable(this)) return true;
+		Place place = this.panel.shownCanvas(this).place(mouseX, mouseY);
 		if (place == null) return true;
 		if (Screen.hasShiftDown()) {
 			Minecraft.getInstance().keyboardHandler.setClipboard(place.worldX() + ":" + place.worldZ());
@@ -286,12 +353,13 @@ abstract class PreviewCanvas extends Button {
 	@Override
 	public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
 		if (!this.visible || !this.isMouseOver(mouseX, mouseY)) return false;
-		PreviewCanvas shown = this.panel.shownCanvas();
+		PreviewCanvas shown = this.panel.shownCanvas(this);
 		// Read before the zoom changes.
-		PreviewPan.Anchor under = shown.under(mouseX, mouseY);
-		double zoom = this.panel.zoom();
-		if (!this.panel.scroll(scrollY, under, this.fromMiddleX(mouseX), this.fromMiddleY(mouseY), shown::viewLens)) return false;
-		if (this.dragging && this.panel.zoom() != zoom) this.grip.again(mouseX, mouseY, this.panel.view());
+		PreviewPan.Anchor under = this.panel.pickable(this) ? shown.under(mouseX, mouseY) : null;
+		double zoom = this.panel.zoom(this.isometric());
+		if (!this.panel.scroll(this.isometric(), scrollY, under, this.fromMiddleX(mouseX), this.fromMiddleY(mouseY), shown::viewLens)) return false;
+		shown.zoomed = Util.getMillis();
+		if (this.dragging && this.panel.zoom(this.isometric()) != zoom) this.grip.again(this.fromMiddleX(mouseX), this.fromMiddleY(mouseY), this.panel.view(this.isometric()));
 		return true;
 	}
 
@@ -299,21 +367,34 @@ abstract class PreviewCanvas extends Button {
 	protected final void renderWidget(GuiGraphics graphics, int mouseX, int mouseY, float partialTicks) {
 		int x = this.getX();
 		int y = this.getY();
-		PreviewCanvas shown = this.panel.shownCanvas();
+		PreviewCanvas shown = this.panel.shownCanvas(this);
 		shown.drawPicture(graphics);
-		if (!this.panel.status().render(graphics, this)) shown.drawOver(graphics, x, y);
+		if (shown == this) this.drawHover(graphics);
+		if (this.dragging && this.grip.pulled()) shown.dragged = Util.getMillis();
+		if (!this.panel.status().render(graphics, this)) shown.drawOver(graphics, x, y, mouseX, mouseY);
 		graphics.renderOutline(x, y, this.width, this.height, EDGE);
 	}
 
-	private void drawOver(GuiGraphics graphics, int x, int y) {
+	private void drawOver(GuiGraphics graphics, int x, int y, int mouseX, int mouseY) {
 		if (this.frame != null) this.drawSpawn(graphics);
-		this.panel.status().renderNotice(graphics, x, y, this.width);
+		int top = this.panel.status().renderNotice(graphics, x, y, this.width);
 		if (this.frame == null) return;
-		int keyBottom = y + this.height;
-		if (this.marks != null && this.marks.anyUncomputed()) keyBottom = PreviewKeys.drawUncomputed(graphics, x, y, this.width, this.height);
-		if (PreviewKeys.explainsFlow(this.panel.mode(), this.shownFacts())) keyBottom = PreviewKeys.drawFlow(graphics, x, keyBottom, this.width);
-		if (this.refiner.refining() || this.draft.waiting()) ReadyPreviewHint.draw(graphics, x, y, this.width, this.height, keyBottom);
-		else if (this.refiner.coarse()) ReadyPreviewHint.drawCoarse(graphics, x, y, this.width, this.height, keyBottom);
+		long now = Util.getMillis();
+		boolean onMap = mouseX >= x && mouseX < x + this.width && mouseY >= y && mouseY < y + this.height;
+		boolean dropped = now - this.dragged >= STILL_MILLIS;
+		var facts = this.shownFacts();
+		RenderMode view = this.panel.mode(this.isometric());
+		if (view != this.keyedView || facts != this.keyed && dropped && now - this.zoomed >= STILL_MILLIS) {
+			this.keyedView = view;
+			this.keyed = facts;
+			this.waters = PreviewKeys.waters(view, facts);
+		}
+		boolean uncomputed = this.marks != null && this.marks.anyUncomputed();
+		int bottom = PreviewKeys.draw(graphics, x, y, this.width, this.height, this.waters, uncomputed,
+			box -> this.keyAside.aside(box, mouseX, mouseY, onMap, now) || !dropped);
+		if (this.refiner.coarse() && !this.draft.waiting()) {
+			ReadyPreviewHint.drawCoarse(graphics, x, top, this.width, bottom, box -> this.hintAside.aside(box, mouseX, mouseY, onMap, now) || !dropped);
+		}
 	}
 
 	/** Ground no picture covers yet, or that a drag has uncovered. */

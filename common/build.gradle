@@ -21,6 +21,19 @@ dependencies {
 	//compileOnly "lithostitched-forge:1.0.0"
 }
 
+// Exercise deferred @Local injection in the woven tests. Gradle 8.8 cannot read the
+// newer Gradle metadata for the cached jar, and Loader also supplies 0.4.1.
+def testExtrasVersion = '0.5.4'
+if (gradle.startParameter.offline) {
+	[configurations.testCompileClasspath, configurations.testRuntimeClasspath].each {
+		it.exclude group: 'io.github.llamalad7', module: 'mixinextras-fabric'
+	}
+	def cached = new File(gradle.gradleUserHomeDir, "caches/modules-2/files-2.1/io.github.llamalad7/mixinextras-fabric/${testExtrasVersion}")
+	dependencies.testImplementation fileTree(dir: cached, include: ["*/mixinextras-fabric-${testExtrasVersion}.jar"])
+} else {
+	dependencies.testImplementation "io.github.llamalad7:mixinextras-fabric:${testExtrasVersion}"
+}
+
 repositories {
 
 }

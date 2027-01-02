@@ -252,10 +252,12 @@ class PackedTileWaterTest {
 		assertEquals(ColumnClass.PLACE_POOL, places[WaterPlan.column(4, 7)]);
 		assertEquals(62, expected.surface(WaterPlan.column(4, 7)));
 
+		// A column without its tile is computed alone, without the bluff of a dry bank. A search computes all of it.
+		Class<? extends Cell> kind = source == Source.BOUNDED ? Cell.class : cached ? Cell.WaterSample.class : Cell.LandformSample.class;
 		context.lookup = new WorldLookup(context) {
 			@Override
 			public boolean applyCell(Cell cell, int x, int z, boolean load, boolean climate) {
-				assertEquals(source == Source.BOUNDED ? Cell.class : Cell.WaterSample.class, cell.getClass());
+				assertEquals(kind, cell.getClass());
 				boolean hit = super.applyCell(cell, x, z, load, climate);
 				assertEquals(cached, hit);
 				return hit;
@@ -263,9 +265,9 @@ class PackedTileWaterTest {
 		};
 		// Only the placement overload used by the chunk also collects bed and freeze protection records.
 		Class<?> factsType = Class.forName(FluvialWaterPlacement.class.getName() + "$BedFacts");
-		var constructor = factsType.getDeclaredConstructor(ChunkPos.class, FluvialOverlay.class);
+		var constructor = factsType.getDeclaredConstructor(ChunkPos.class, FluvialOverlay.class, int.class);
 		constructor.setAccessible(true);
-		Object facts = constructor.newInstance(POS, context.fluvialOverlay());
+		Object facts = constructor.newInstance(POS, context.fluvialOverlay(), context.levels.waterY);
 		var plan = FluvialWaterPlacement.class.getDeclaredMethod("plan", GeneratorContext.class, int.class, int.class,
 			FluvialWaterPlanner.Freezer.class, factsType);
 		plan.setAccessible(true);

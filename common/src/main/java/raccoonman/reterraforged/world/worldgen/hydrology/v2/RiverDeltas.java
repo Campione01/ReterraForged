@@ -78,7 +78,7 @@ public final class RiverDeltas {
 
     /** A finished delta along the course with this share and quality, or why there is none. It took so many plans and passes over the columns. */
     private record Made(DeltaColumns.Builder columns, DeltaLand.Failure failure, double laid, int land, int mouths, double share,
-                        double quality, int plans, int passes) {}
+                        double quality, int plans, int passes, DeltaFairway fairway) {}
 
     private final HydrologyInput in;
     private final StoredForm form;
@@ -216,24 +216,38 @@ public final class RiverDeltas {
                                   Account account, BlockCompositionAssembly.Lease lease, Map<String, Object> statistics) {
         long started = System.nanoTime();
         in.control.check();
-        long mask = NetworkWorkspace.maskBytes(in.nodeKind.length, ErosionSolver.regions(in.control));
-        account.take(mask);
+        var regions = ErosionSolver.regions(in.control);
+        long mask = NetworkWorkspace.maskBytes(in.nodeKind.length, regions);
+        long survey = form.header.read.softWaters ? MouthSurvey.bytes(rivers, form.vectors.streamCount) : 0;
+        long held = mask + survey;
+        if (DryRivers.remapsOutlets(form.vectors, rivers)) {
+            // The caller retains its original outlets while the split reaches use their own five columns.
+            long count = form.vectors.readerCache.source.length;
+            held += 32L + regions.array(Integer.BYTES * count) + 4 * regions.array(Double.BYTES * count);
+        }
+        account.take(held);
         try {
-            return grow(in, form, rivers, lakeHeads, new Account() {
-                @Override public boolean takeIfFree(long bytes) { return account.takeIfFree(mask + bytes); }
-                @Override public void take(long bytes) { account.take(mask + bytes); }
-            }, lease, statistics, started);
+            return grow(in, form, rivers, lakeHeads, account, lease, statistics, started, held);
         } finally {
             account.take(0);
         }
     }
 
     private static StoredForm grow(HydrologyInput in, StoredForm form, Rivers rivers, List<Q4PlacementGate.Admission> lakeHeads,
-                                   Account account, BlockCompositionAssembly.Lease lease, Map<String, Object> statistics, long started) {
+                                   Account owner, BlockCompositionAssembly.Lease lease, Map<String, Object> statistics, long started, long held) {
         var mouths = new DeltaMouths(in, form);
         if (form.header.read.lakeEnds && Boolean.getBoolean("rtf.fluvial.memoryMetrics")) LakeEnds.report(form);
         rivers = DryRivers.outlets(form.vectors, rivers);
         var found = mouths.find(rivers);
+        PublicationProgress.report(in.control, PublicationProgress.Step.DELTAS, 1, 4);
+        if (form.header.read.softWaters) {
+            for (var mouth : found) {
+                int outlet = form.vectors.start[mouth.stream() + 1] - 1;
+                double run = ARMS_PER_REACH * mouth.reach() + START_WIDTHS * mouth.width();
+                held += DeltaFairway.bytes(MOST_ARMS, run, mouth.width(), outlet + 1 - form.vectors.start[mouth.stream()]);
+            }
+        }
+        Account account = retaining(owner, held);
         var report = new LinkedHashMap<String, Object>();
         for (var verdict : DeltaMouths.Verdict.values()) report.put(verdict.name(), mouths.verdicts[verdict.ordinal()]);
         StoredForm result = form;
@@ -247,6 +261,13 @@ public final class RiverDeltas {
         if (statistics != null) statistics.put("19_riverDeltas", report);
         if (METRICS) System.err.println("RTF_DELTAS " + report);
         return result;
+    }
+
+    private static Account retaining(Account owner, long retained) {
+        return new Account() {
+            @Override public boolean takeIfFree(long bytes) { return owner.takeIfFree(retained + bytes); }
+            @Override public void take(long bytes) { owner.take(retained + bytes); }
+        };
     }
 
     private StoredForm build(Account account, Map<String, Object> report, Rivers rivers) {
@@ -280,18 +301,30 @@ public final class RiverDeltas {
             Arrays.fill(earlier, null);
             var all = join(group, made);
             in.control.check();
+            PublicationProgress.report(in.control, PublicationProgress.Step.DELTAS, 2, 4);
             report(report, made);
-            long cells = RiverPieces.MOUTHS.on() ? MouthPlan.maxCells(rivers) : 0;
+            // A river that has built a delta has no sand left for a deposit before it.
+            var survey = form.header.read.softWaters ? new MouthSurvey(in, mouths) : null;
+            long cells = RiverPieces.MOUTHS.on() ? MouthPlan.maxCells(rivers, survey != null) : 0;
             if (cells > 0) {
+                var built = new BitSet(rivers.outlet().length);
+                var fairways = new ArrayList<DeltaFairway>();
+                for (int d = 0; d < count; d++) {
+                    var delta = made[d];
+                    if (delta.columns != null) built.set(found.get(d).stream());
+                    if (delta.fairway != null) fairways.add(delta.fairway);
+                    made[d] = null;
+                }
                 long builtBytes = all.bytes() + cells * (AdaptiveLeaves.arrayBytes(2L * DeltaColumns.COLUMNS) + 96L);
                 long work = MouthPlan.workBytes(rows.threads(), rivers.outlet().length, ErosionSolver.regions(in.control));
                 account.take(bytes(kept.bytes(), builtBytes, work));
-                var built = new BitSet(rivers.outlet().length);
-                for (int d = 0; d < count; d++) if (made[d].columns != null) built.set(found.get(d).stream());
                 MouthPlan.lay(in, form, reader, rivers, all, mouths, kept, built, rows,
-                    batch -> account.take(bytes(kept.bytes(), builtBytes, work + batch)));
-                MouthFloor.finish(in, reader, all, mouths, kept, account, rows);
+                    batch -> account.take(bytes(kept.bytes(), builtBytes, work + batch)), survey);
+                MouthFloor.finish(in, survey == null ? reader : survey.ends(reader), all, mouths, kept, account, rows, fairways);
+                if (survey != null) survey.terminals(reader, all, kept, account);
             }
+            PublicationProgress.report(in.control, PublicationProgress.Step.DELTAS, 3, 4);
+            Arrays.fill(made, null);
             // The builder, packed columns and both lattice masks overlap until
             // ownedBelow hands the updated tiles to the stored form.
             if (!all.isEmpty()) {
@@ -300,7 +333,8 @@ public final class RiverDeltas {
             }
             if (RiverPieces.TYPES.on()) report.put("sealedBanks", all.sealBanks(reader));
             var columns = all.build(form.vectors.table != null);
-            return columns == null ? form : form.withDeltas(columns, ownedBelow(columns));
+            var result = columns == null ? form : form.withDeltas(columns, ownedBelow(columns));
+            return survey == null ? result : survey.publish(result);
         }
     }
 
@@ -438,14 +472,14 @@ public final class RiverDeltas {
         double[] firstX = Arrays.copyOfRange(x, start, coast + 1), firstZ = Arrays.copyOfRange(z, start, coast + 1);
         var floor = new DeltaSquares.Floor(sea, today, in.seaLevel);
         Function<Course, DeltaLand> along = course -> new DeltaLand(planes, floor, today, new DeltaLines(riverX, riverZ, mouth.width(),
-            mouth.depth(), course.arms.arms()), course.arms.arms(), course.share * far, mouth.volume());
+            mouth.depth(), course.arms.arms()), course.arms.arms(), course.share * far, mouth.volume(),
+            reader.rp.softWaters ? vectors : null, from, way[widens], way[start]);
 
         // Each course is judged on squares. The best one is laid, the next only if it fails.
         var courses = new ArrayList<Course>();
         // Courses that have lost so many of their mouths that they cannot be better than one found before them.
         var behind = new ArrayList<Course>();
         Course best = null;
-        DeltaLand bestLand = null;
         int number = 0, plans = 0, passes = 0;
         var failure = DeltaLand.Failure.VOLUME;
         double blocks = 0.0;
@@ -466,10 +500,7 @@ public final class RiverDeltas {
                     continue;
                 }
                 courses.add(course);
-                if (best == null || course.quality > best.quality) {
-                    best = course;
-                    bestLand = land;
-                }
+                if (best == null || course.quality > best.quality) best = course;
                 if (course.quality >= GOOD) break search;
             }
         }
@@ -478,15 +509,19 @@ public final class RiverDeltas {
         courses.sort(bestFirst);
         for (int k = 0; k < Math.min(LAYINGS, courses.size()); k++) {
             var course = courses.get(k);
-            var land = course == best ? bestLand : along.apply(course);
-            int counted = land.plans;
-            if (course != best) land.plan();
+            // The arms are chosen as they have grown. Only the chosen ones wind, so that their bends decide nothing about where they lead.
+            if (reader.rp.softWaters) DeltaBends.lay(sea, course.arms);
+            var land = along.apply(course);
+            land.plan();
             var laid = land.lay();
-            plans += land.plans - counted;
+            plans += land.plans;
             passes += land.passes;
             if (laid.columns() != null) {
-                return new Made(laid.columns().from((int) Math.rint(x[coast]), (int) Math.rint(z[coast])), laid.failure(), laid.laid(), laid.land(), laid.mouths(), course.share, course.quality,
-                    plans, passes);
+                int mx = (int) Math.rint(x[coast]), mz = (int) Math.rint(z[coast]);
+                return new Made(laid.columns().from(mx, mz, mouth.width()),
+                    laid.failure(), laid.laid(), laid.land(), laid.mouths(), course.share, course.quality,
+                    plans, passes,
+                    reader.rp.softWaters ? new DeltaFairway(mx, mz, vectors.width[last], course.arms.arms()) : null);
             }
             failure = laid.failure();
             blocks = laid.laid();
@@ -499,7 +534,7 @@ public final class RiverDeltas {
             behind.clear();
             courses.sort(bestFirst);
         }
-        return new Made(null, failure, blocks, 0, 0, 0.0, 0.0, plans, passes);
+        return new Made(null, failure, blocks, 0, 0, 0.0, 0.0, plans, passes, null);
     }
 
     /** Several courses of arms of one length, those first that have kept all their divisions. */

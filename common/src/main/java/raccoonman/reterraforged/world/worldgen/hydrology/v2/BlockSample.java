@@ -34,6 +34,9 @@ public final class BlockSample {
     /** Wetted cell of an arm between that land: absolute bed, water at sea level, {@link #channelWidth} set, no {@link #stream}. */
     public static final byte DELTA_ARM = 15;
 
+    /** The fields of one sample alone, with eight bytes for each reference and none of what they point to. */
+    static final int BODY_BYTES = 768;
+
     /** Neighbour heights for a direct question about one bank or bluff. */
     public Heightmap terrainSource;
     /** Whether the gravel of a bar reaches into its sand, for a point read without a tile or neighbour heights. */
@@ -91,6 +94,9 @@ public final class BlockSample {
     long depositSource;
     double laidThickness;
 
+    // Set only for the current column when ColumnComposer.SURVEYED is present.
+    BlockFacts.Column survey;
+
     // Untrusted insertion point only. Every read validates against the current packed keys.
     int nextExact;
 
@@ -103,11 +109,16 @@ public final class BlockSample {
     /** The cell of the deltas that was asked for last, and its number there, -1 without one. */
     Object deltaSource;
     int deltaCellX, deltaCellZ, deltaCell;
+    int[] deltaNeighbors;
+    int deltaKnown;
+    MouthFans.Work seaFan;
 
     final double[] wu = new double[4];
     final double[] wv = new double[4];
     long zWeightBits;
     boolean hasZWeights;
+    byte[] flagSource;
+    int flagFirst, flagUnion;
     /** Segments whose wetted band can reach a 4-neighbour of the sampled block (revision 5a, ring floor). */
     final int[] candidates = new int[32];
     /** Revision 5b: scratch for the reading without the sediment (the sea-stays-sea cap). */
@@ -115,17 +126,45 @@ public final class BlockSample {
     /** Scratch for a partially limited terrace floor that is absent in the reference. */
     BlockSample withoutTerraces;
     int candidateCount;
+    RingProjections ringProjections;
     /** The segments around the squares read last, null before the first block near a channel. */
     ChannelWindow[] windows;
     BarLinks.Walk bars;
     RiverSill sill;
     SideField sides;
+    ValleyBench bench;
+    // The uncapped nearest lake node survives the channel's update of distanceToWater.
+    double benchLakeGap = Double.NaN;
+    int benchLake = -1;
+
+    /** Whether a lake or its shore has settled this column of the placement. Seams and fans of the sea leave it alone. */
+    boolean atLake() {
+        return basinCell >= 0 || openShore;
+    }
+
+    /**
+     * Whether the last mark before the height filters found a lake here whose floor they shape. It is the ground of its hill, and whether
+     * water stands over it was decided before them. The mark of such a column is no lock.
+     */
+    public boolean shapedFloor() {
+        return shapedFloor && landform == LAKE;
+    }
+
+    void resetBenchLake() {
+        benchLake = -1;
+        benchLakeGap = Double.NaN;
+    }
+
     SideSteps steps;
     BankContacts contacts;
     CreekSides rillBanks;
 
     public boolean creekSide() {
         return (shape & ColumnComposer.CREEK_SIDE) != 0;
+    }
+
+    public boolean rasterShoreCut() {
+        return (shape & ColumnComposer.RASTER_SHORE_CUT) != 0;
     }
 
     /** A prepared rill owns its floor even where an approximate height says sea. Core channels and lakes take priority. */
@@ -145,11 +184,17 @@ public final class BlockSample {
     int waterSegment;
     /** On a dressed bank, its selected channel before the final land guard. */
     int bankSegment;
+    // Neighbouring cover queries usually stay on one chord and one piece.
+    Object depositReader;
+    int depositSegment, depositAxis, depositPiece;
     double waterParameter;
     int ringSegment;
     double ringParameter;
+    // Highest face water, before crowns and valley toes. A dry survey cannot undo this seal.
+    double seal;
     /** Largest valley-side lowering of the segments around the sampled block, the least share of a reach, that side's reach. */
     double sideMost;
+    double crownRoom;
     double sideShare;
     double sideWide;
     // Upper limit of a shoulder lift after the ordinary confined cut and toe.
@@ -164,6 +209,10 @@ public final class BlockSample {
 
     int supportCenter;
     boolean completeSupport;
+    /** The nodes round thinCentre whose cut is left out, for reads with a rill plan or without one. */
+    StoredForm.Tile thinTile;
+    int thinCentre, thinNodes;
+    boolean thinPlanned;
     StoredForm.Tile rockTile;
     int rockRow;
     double rockHard;
@@ -193,4 +242,46 @@ public final class BlockSample {
     double bankFloor;
     LakeBasin basin;
     int basinCell;
+    /** The shore of a new landmass at the column asked for last. Not of this column unless openShore says so. */
+    LakeOutline outline;
+    /** The outline decides on this column alone, without a lake square. */
+    boolean openShore;
+    /** The mark before the filters found a lake of a new landmass around this column. */
+    boolean shoreNear;
+    /** See {@link #shapedFloor()}. */
+    boolean shapedFloor;
+    /** Blocks by which the height filters have raised the ground of the next column to be placed. 0 where none ran or no lake was marked. */
+    public double filtered;
+
+    // Keep the numeric row caches only. No tile, survey, rill or neighbour scratch
+    // may keep the landmass alive after the tile's read lease is returned.
+    long recycle() {
+        terrainSource = null;
+        exactColumn = survey = null;
+        joinTile = null;
+        rockTile = thinTile = null;
+        flagSource = null;
+        deltaSource = null;
+        deltaKnown = 0;
+        hasZWeights = false;
+        bare = withoutTerraces = bankStrip = null;
+        bars = null;
+        sides = null;
+        bench = null;
+        resetBenchLake();
+        steps = null;
+        contacts = null;
+        rillBanks = null;
+        depositReader = null;
+        basin = null;
+        outline = null;
+        long bytes = BODY_BYTES + 2 * AdaptiveLeaves.arrayBytes(4L * Double.BYTES)
+            + AdaptiveLeaves.arrayBytes(32L * Integer.BYTES);
+        if (sill != null) bytes += RiverSill.BYTES;
+        if (deltaNeighbors != null) bytes += AdaptiveLeaves.arrayBytes(4L * deltaNeighbors.length);
+        if (seaFan != null) bytes += MouthFans.Work.BYTES;
+        if (windows != null) bytes += ChannelWindow.recycle(windows);
+        if (ringProjections != null) bytes += ringProjections.bytes();
+        return bytes;
+    }
 }

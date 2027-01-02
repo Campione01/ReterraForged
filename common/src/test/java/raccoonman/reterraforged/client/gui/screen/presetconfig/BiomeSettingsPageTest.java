@@ -304,8 +304,9 @@ class BiomeSettingsPageTest {
 		List<String> names = this.rows.children().stream().map(row -> row instanceof ClimatePairRow pair
 			? String.join("|", pair.children().stream().map(box -> key(box.getMessage())).toList()) : name(row.getWidget())).toList();
 		List<String> after = this.preset.managesBiomes()
-			? List.of(RTFTranslationKeys.GUI_SLIDER_MOUNTAIN_BIOME_USAGE, RTFTranslationKeys.GUI_SLIDER_VOLCANO_BIOME_USAGE, RTFTranslationKeys.GUI_BUTTON_CUSTOM_BIOME_FEATURES)
-			: List.of(RTFTranslationKeys.GUI_BUTTON_CUSTOM_BIOME_FEATURES);
+			? List.of(RTFTranslationKeys.GUI_SLIDER_MOUNTAIN_BIOME_USAGE, RTFTranslationKeys.GUI_SLIDER_VOLCANO_BIOME_USAGE, RTFTranslationKeys.GUI_BUTTON_CUSTOM_BIOME_FEATURES,
+				RTFTranslationKeys.GUI_AUDIT_OPEN)
+			: List.of(RTFTranslationKeys.GUI_BUTTON_CUSTOM_BIOME_FEATURES, RTFTranslationKeys.GUI_AUDIT_OPEN);
 		int mods = names.size() - after.size();
 		assertEquals(after, names.subList(mods, names.size()));
 		return names.subList(0, mods);

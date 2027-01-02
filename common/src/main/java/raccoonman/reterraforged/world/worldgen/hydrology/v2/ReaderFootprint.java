@@ -67,7 +67,7 @@ final class ReaderFootprint {
                 for (int k = v.cellStart[c], e = v.cellStart[c + 1]; k < e; k++) {
                     int q = v.cellSegment[k];
                     if (dryAt != null && dryAt[q]) continue;
-                    double hw = RiverSection.halfWidth(RiverSection.widest(v, q), r.rp.minHalfWidth);
+                    double hw = RiverEdges.envelope(r, q);
                     if (segmentToBox(v.x[q], v.z[q], v.x[q + 1], v.z[q + 1], minX, minZ, maxX, maxZ) >= hw) continue;
                     out.channel = true;
                     double ex = v.x[q + 1] - v.x[q];

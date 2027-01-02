@@ -66,7 +66,6 @@ import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.Fl
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.RealisticFluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialOverlayUnavailableException;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialOverlayUnavailableException.BindingMismatch;
-import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialOverlayUnavailableException.DamagedMark;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialOverlayUnavailableException.Reason;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialOverlayUnavailableException.VersionDirection;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.WorldFluvialBinding;
@@ -805,8 +804,8 @@ public final class LandmassStore {
 			if (active == null) throw WorldRecord.unsupportedProducer(StoredFormFiles.PROD_ALGORITHM_VERSION, where);
 			LandmassStore store = construct(storeRoot, carried, world, warn, admission, active.repository(),
 				StoredFormReaders.earlierWriters(world.prodAlgorithmVersion(), identities));
+			store.requireWriterMark(where);
 			store.requireCanonicalIdentityOnce(carried, Objects.requireNonNull(expectedDomain));
-			store.requireNoNewerProducer(where);
 			store.recoverPendingCommits(where);
 			store.verifySeeded(where, vectors);
 			store.verifySealedCoverage(where);
@@ -1546,16 +1545,28 @@ public final class LandmassStore {
 					}
 				}
 			}
+			int restored = 0;
 			try (var paths = Files.newDirectoryStream(this.directory, "*" + LandmassEntry.FILE_SUFFIX)) {
 				for (var path : paths) {
 					String name = path.getFileName().toString();
 					String id = name.substring(0, name.length() - LandmassEntry.FILE_SUFFIX.length());
-					if (!imported.contains(id) && !explored.contains(id) && (!LandmassEntry.isDomainId(id)
-						|| !this.hasPendingCommit(id) && LandmassCommitReceipt.read(this.directory, id, this.world.identityKey()) == null)) {
+					if (imported.contains(id) || explored.contains(id)) continue;
+					if (!LandmassEntry.isDomainId(id)) throw new IOException("invalid landmass entry name: " + name);
+					if (this.hasPendingCommit(id) || LandmassCommitReceipt.read(this.directory, id, this.world.identityKey()) != null) continue;
+					// Older writers could stop after renaming a refusal. Only it proves its entire (empty) coverage.
+					this.requireExploration(id);
+					var entry = this.readEntry(id);
+					if (entry == null || entry.origin() != LandmassEntry.Origin.EXPLORED || entry.status() != LandmassEntry.Status.LEGACY_RIVERS) {
 						throw new IOException("an explored landmass has no committed coverage receipt: " + name);
 					}
+					StoreFiles.force(path);
+					LandmassCommitReceipt.of(entry, List.of()).publish(this.directory);
+					restored++;
 				}
 			}
+			if (restored > 0) this.warn.accept("Restored missing coverage receipts for " + restored + " REALISTIC landmass refusals in " + where);
+		} catch (StoredLandmassException invalid) {
+			throw recoveryFailure(where, invalid);
 		} catch (IOException failure) {
 			throw new FluvialOverlayUnavailableException(Reason.CORRUPT, "the landscape in " + where + " has incomplete committed coverage: "
 				+ failure.getMessage(), failure);
@@ -1908,10 +1919,7 @@ public final class LandmassStore {
 				lattice, content.ownedBox(), details.enclosed(), details.riverContinents(), details.descriptor(), rills, prepared.profile());
 			requireHeader(entry, written, this.writer);
 			if (recoverable) {
-				PendingLandmassCommit pending = new PendingLandmassCommit(entry, coverage);
-				pending.publish(this.directory);
-				probe.at(Step.VERIFIED, id);
-				this.finishPendingCommit(pending, probe);
+				this.publishPendingCommit(new PendingLandmassCommit(entry, coverage), probe);
 			} else {
 				probe.at(Step.VERIFIED, id);
 				this.commitEntry(entry, probe, coverage);
@@ -1954,7 +1962,13 @@ public final class LandmassStore {
 					"the landmass is already committed in another form; it is not refused afterwards", null);
 			}
 			this.refuseOtherRaster(domainId, current.orphans(), null);
-			this.commitEntry(entry, this.probe);
+			Probe probe = this.probe;
+			if (this.world.seal() == null) {
+				this.commitEntry(entry, probe);
+			} else {
+				probe.at(Step.BEGIN, domainId);
+				this.publishPendingCommit(new PendingLandmassCommit(entry, List.of()), probe);
+			}
 			return entry;
 		});
 	}
@@ -2489,13 +2503,22 @@ public final class LandmassStore {
 		serializer.readFrom(this.artifacts);
 	}
 
-	private void requireNoNewerProducer(String where) throws FluvialOverlayUnavailableException {
+	private void requireWriterMark(String where) throws FluvialOverlayUnavailableException {
 		synchronized (this.markLock) {
 			try {
-				this.markedProducer = NewerLandmassMark.requireReadable(this.directory, where, StoredFormFiles.PROD_ALGORITHM_VERSION);
+				int producer = NewerLandmassMark.requireReadable(this.directory, where, StoredFormFiles.PROD_ALGORITHM_VERSION);
+				if (producer > this.world.prodAlgorithmVersion() && producer >= StoredFormFiles.SOFT_WATERS_PROD_ALGORITHM_VERSION) {
+					var owner = this.writerFor(producer);
+					if (owner == null) throw WorldRecord.unsupportedProducer(producer, where);
+					if (!NewerLandmassMark.readInput(this.directory, producer).equals(owner.inputFingerprint())) {
+						throw FluvialOverlayUnavailableException.boundElsewhere("the preset has changed since producer " + producer
+							+ " wrote to the landscape in " + where, BindingMismatch.Field.PRESET);
+					}
+				}
+				this.markedProducer = producer;
 			} catch (NewerLandmassMark.DamagedMarkException damaged) {
 				throw FluvialOverlayUnavailableException.damagedMark("the landscape in " + where + " cannot tell whether a newer version stored in it: its mark "
-					+ damaged.getMessage(), new DamagedMark(NewerLandmassMark.FILE_NAME, damaged.damage()), damaged);
+					+ damaged.getMessage(), damaged.mark(), damaged);
 			}
 		}
 	}
@@ -2505,9 +2528,30 @@ public final class LandmassStore {
 		if (this.world.seal() == null || producer <= this.world.prodAlgorithmVersion()) return;
 		synchronized (this.markLock) {
 			if (producer <= this.markedProducer) return;
-			NewerLandmassMark.write(this.directory, producer);
+			if (producer >= StoredFormFiles.SOFT_WATERS_PROD_ALGORITHM_VERSION) {
+				var owner = this.writerFor(producer);
+				if (owner == null) throw new IOException("No terrain inputs for producer " + producer);
+				NewerLandmassMark.write(this.directory, producer, owner.inputFingerprint());
+			} else {
+				NewerLandmassMark.write(this.directory, producer);
+			}
 			this.markedProducer = producer;
 		}
+	}
+
+	private void publishPendingCommit(PendingLandmassCommit pending, Probe probe) throws IOException, StoredLandmassException {
+		pending.publish(this.directory);
+		probe.at(Step.VERIFIED, pending.entry().domainId());
+		this.finishPendingCommit(pending, probe);
+	}
+
+	private static FluvialOverlayUnavailableException recoveryFailure(String where, StoredLandmassException invalid) {
+		rethrowReadAbort(invalid);
+		if (invalid.reason() == StoredLandmassException.Reason.UNSUPPORTED_VERSION) {
+			return FluvialOverlayUnavailableException.unsupportedVersion(invalid.detail(), invalid.versionDirection());
+		}
+		Reason reason = invalid.reason() == StoredLandmassException.Reason.BOUND_ELSEWHERE ? Reason.BOUND_ELSEWHERE : Reason.CORRUPT;
+		return new FluvialOverlayUnavailableException(reason, "could not recover a landmass in " + where + ": " + invalid.detail(), invalid);
 	}
 
 	private void recoverPendingCommits(String where) throws FluvialOverlayUnavailableException {
@@ -2525,11 +2569,7 @@ public final class LandmassStore {
 				}
 			}
 		} catch (StoredLandmassException invalid) {
-			if (invalid.reason() == StoredLandmassException.Reason.UNSUPPORTED_VERSION) {
-				throw FluvialOverlayUnavailableException.unsupportedVersion(invalid.detail(), invalid.versionDirection());
-			}
-			Reason reason = invalid.reason() == StoredLandmassException.Reason.BOUND_ELSEWHERE ? Reason.BOUND_ELSEWHERE : Reason.CORRUPT;
-			throw new FluvialOverlayUnavailableException(reason, "could not recover a landmass in " + where + ": " + invalid.detail(), invalid);
+			throw recoveryFailure(where, invalid);
 		} catch (IOException invalid) {
 			throw new FluvialOverlayUnavailableException(Reason.CORRUPT, "could not recover a landmass in " + where + ": " + invalid.getMessage(), invalid);
 		}
@@ -2551,9 +2591,13 @@ public final class LandmassStore {
 			throw unsupported(id, StoredLandmassException.Part.ENTRY, version.layer(), version.foundVersion(), version.supportedVersion());
 		}
 		if (pending == null) return;
-		Path raster = this.rasterPath(pending.entry());
-		Path source = Files.exists(raster) ? raster : PendingLandmassCommit.raster(this.directory, id);
-		this.verifyReadyContent(pending.entry(), source);
+		if (pending.entry().ready()) {
+			Path raster = this.rasterPath(pending.entry());
+			Path source = Files.exists(raster) ? raster : PendingLandmassCommit.raster(this.directory, id);
+			this.verifyReadyContent(pending.entry(), source);
+		} else if (this.world.seal() == null) {
+			throw corrupt(id, StoredLandmassException.Part.ENTRY, "a refusal journal requires a sealed world", null);
+		}
 		for (var proof : pending.geometry()) {
 			if (!proof.equals(WorldFluvialManifestV4.EnvelopeRef.of(this.artifacts.verifyRequired(proof.key(), null)))) {
 				throw corrupt(id, StoredLandmassException.Part.ENTRY, "the geometry proof of interrupted publication does not match", null);
@@ -2572,13 +2616,15 @@ public final class LandmassStore {
 			throw new StoredLandmassException(id, StoredLandmassException.Reason.CONFLICT, StoredLandmassException.Part.ENTRY,
 				"the interrupted publication names a different committed entry", null);
 		}
-		Path raster = this.rasterPath(entry);
-		if (!Files.exists(raster)) {
-			StoreFiles.move(PendingLandmassCommit.raster(this.directory, id), raster);
+		if (entry.ready()) {
+			Path raster = this.rasterPath(entry);
+			if (!Files.exists(raster)) {
+				StoreFiles.move(PendingLandmassCommit.raster(this.directory, id), raster);
+			}
+			StoreFiles.force(raster);
+			StoreFiles.force(this.directory.resolve(entry.storedForm().vectors().fileName()));
+			if (entry.rills() != null) StoreFiles.force(directStoreFile(this.directory, entry.rills().fileName()));
 		}
-		StoreFiles.force(raster);
-		StoreFiles.force(this.directory.resolve(entry.storedForm().vectors().fileName()));
-		if (entry.rills() != null) StoreFiles.force(directStoreFile(this.directory, entry.rills().fileName()));
 		if (existing == null) {
 			this.commitEntry(entry, probe, pending.geometry());
 		} else {
@@ -2767,13 +2813,16 @@ public final class LandmassStore {
 			&& raster.width() == lattice.width() && raster.height() == lattice.height();
 	}
 
+	private @Nullable FluvialRepository.Identity writerFor(int producer) {
+		return producer == StoredFormFiles.PROD_ALGORITHM_VERSION ? this.writer : this.earlierWriters.get(producer);
+	}
+
 	// Producers through 28 used the original seal even when a later release grew the landmass.
 	private FluvialRepository.Identity ownerOf(RasterContainer.Header header) throws StoredLandmassException {
 		int producer = header.prodAlgorithmVersion();
 		if (this.world.seal() == null || producer <= StoredFormFiles.COMPACT_FILES_PROD_ALGORITHM_VERSION
 			|| producer == this.world.prodAlgorithmVersion()) return this.identity;
-		if (producer == StoredFormFiles.PROD_ALGORITHM_VERSION) return this.writer;
-		var owner = this.earlierWriters.get(producer);
+		var owner = this.writerFor(producer);
 		if (owner == null) throw unsupported(header.domainId(), StoredLandmassException.Part.RASTER,
 			"producer algorithm", producer, StoredFormFiles.PROD_ALGORITHM_VERSION);
 		return owner;

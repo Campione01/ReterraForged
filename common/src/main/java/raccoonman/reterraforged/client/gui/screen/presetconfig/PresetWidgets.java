@@ -3,10 +3,13 @@ package raccoonman.reterraforged.client.gui.screen.presetconfig;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
+
+import org.jetbrains.annotations.Nullable;
 
 import com.google.common.collect.ImmutableList;
 
@@ -28,7 +31,15 @@ import raccoonman.reterraforged.client.gui.widget.ValueButton;
 
 @Deprecated
 final class PresetWidgets {
-	
+	static final Set<String> NEEDS_NO_HELP = Set.of(
+		RTFTranslationKeys.GUI_GLACIERS_ENABLED, RTFTranslationKeys.GUI_GLACIERS_REACH, RTFTranslationKeys.GUI_GLACIERS_THICKNESS, RTFTranslationKeys.GUI_GLACIERS_CREVASSES,
+		RTFTranslationKeys.GUI_GLACIERS_TUNNELS, RTFTranslationKeys.GUI_GLACIERS_MELTWATER,
+		RTFTranslationKeys.GUI_STRATOVOLCANO_ENABLED, RTFTranslationKeys.GUI_STRATOVOLCANO_CHANCE, RTFTranslationKeys.GUI_STRATOVOLCANO_OCEANIC_CHANCE,
+		RTFTranslationKeys.GUI_STRATOVOLCANO_RADIAL_EROSION, RTFTranslationKeys.GUI_STRATOVOLCANO_PARASITIC_CONES, RTFTranslationKeys.GUI_STRATOVOLCANO_FOOTPRINT_SCALE,
+		RTFTranslationKeys.GUI_STRATOVOLCANO_HEIGHT_SCALE,
+		RTFTranslationKeys.GUI_RIVERS_WATERFALLS, RTFTranslationKeys.GUI_RIVERS_TALL_FALLS, RTFTranslationKeys.GUI_RIVERS_FLOW_PUSHES_SWIMMERS,
+		RTFTranslationKeys.GUI_RIVERS_QUIET_FLOW_PARTICLES);
+
 	public static EditBox createEditBox(Font font, Consumer<String> responder, Component prompt) {
 		EditBox box = new EditBox(font, -1, -1, -1, -1, CommonComponents.EMPTY);
 		box.setResponder(responder);
@@ -46,12 +57,22 @@ final class PresetWidgets {
 
 	private static Slider createSlider(float initial, float min, float max, String text, Slider.Format format, Slider.Callback callback) {
 		Slider slider = new Slider(-1, -1, -1, -1, initial, min, max, Component.translatable(text), format, callback);
-		slider.setTooltip(Tooltips.create(Tooltips.translationKey(text)));
+		slider.setTooltip(help(text));
 		return slider;
+	}
+
+	/** Null for a setting whose name says all there is to say. */
+	@Nullable
+	private static Tooltip help(String text) {
+		return NEEDS_NO_HELP.contains(text) ? null : Tooltips.create(Tooltips.translationKey(text));
 	}
 
 	public static Slider createFloatSlider(float initial, float min, float max, String text, Slider.Callback callback) {
 		return createSlider(initial, min, max, text, Format.FLOAT, callback);
+	}
+
+	static Slider createHundredthsSlider(float initial, float min, float max, String text, Slider.Callback callback) {
+		return createSlider(initial, min, max, text, Format.HUNDREDTHS, callback);
 	}
 	
 	public static Slider createIntSlider(int initial, int min, int max, String text, Slider.Callback callback) {
@@ -123,7 +144,7 @@ final class PresetWidgets {
 	
 	// A cycle button replaces its tooltip with the supplier's on every click, so a tooltip set after create would vanish.
 	private static <T> OptionInstance.TooltipSupplier<T> tooltip(Optional<String> text) {
-		Tooltip tooltip = text.map((key) -> Tooltips.create(Tooltips.translationKey(key))).orElse(null);
+		Tooltip tooltip = text.map(PresetWidgets::help).orElse(null);
 		return (value) -> tooltip;
 	}
 

@@ -29,6 +29,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.landscape.manifest.Worl
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.FluvialRepository;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.CanonicalWorldFixture;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationRequest;
+import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan;
 import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.HydrologyParallelism;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -41,7 +42,7 @@ class EpochBitParityTest {
     private static final Round6Contracts.EpochKey START = new Round6Contracts.EpochKey("strip", 15, 0);
     private static final Round6Contracts.EpochKey NEXT = new Round6Contracts.EpochKey("strip", 15, 1);
     private final List<String> receipts = new java.util.ArrayList<>();
-    private List<String> released;
+    private final List<String> released = new java.util.ArrayList<>();
 
     @Test
     void epochAndStoredBytes(@TempDir Path directory) throws IOException {
@@ -88,7 +89,7 @@ class EpochBitParityTest {
             assertEquals(START, flow.key());
             assertEquals(entry, receipt("rollback", flow, routing));
         }
-        var current = storedIsland(directory);
+        storedIsland(directory);
         assertEquals(List.of(
             "entry saddles=197 stack=10748 rows=4 flow=55938977b0de58bb602ba422c45d9dddea5d3f876996c0bd5949865aba9602e6 material=6c7808ba55ad1228bbe5a8714943c2eb74510301d1f8e71499edfa85757b62e0",
             "transport saddles=197 stack=10748 rows=4 flow=55938977b0de58bb602ba422c45d9dddea5d3f876996c0bd5949865aba9602e6 material=ee7bbedee3fc5be37dac16f07d393acaacfd7306347d8ac59b6fd34c50890f2f",
@@ -107,15 +108,23 @@ class EpochBitParityTest {
             "raster sha256=d2d2088803f00a50f54c512389513f744fad0a40d53e9de4718b9249c7172c94",
             "vectors sha256=5c7b0740279e5d62331dd6212293e740ac85ed55dfba45566bba86bbf527ce74",
             "rills sha256=b1df96fcbb235fbdc6bab2eda951fc7d7fd8964837e83b4602f822b475364026",
-            "manifest sha256=1e0b460af5d33fa4a31560704f83fc8c9da5798c8d77f14269d4ee7771395053"
-        ), released);
-        assertEquals(List.of(
+            "manifest sha256=1e0b460af5d33fa4a31560704f83fc8c9da5798c8d77f14269d4ee7771395053",
             "island domain=88b907feeb5673b11d7f80d5af0255d9 algorithm=33 inputContentHash=1c482aef40e16de72ac36df5636feda4773a260ac6a3375acf54bc1b053f068b storedFormHash=a75133c1962c445195bd0f3b156b3799712026d0dbbb54c15d6a400d7b3614fa",
             "raster sha256=50d499d3bd63b5efa69745912ca7c190ae031d8b06e824b1d9d780d99a0b7878",
             "vectors sha256=f67eb69ffd9dbea08be1dca147cda1061b661b0ae32c7c25d8d0e994e60da352",
             "rills sha256=b1df96fcbb235fbdc6bab2eda951fc7d7fd8964837e83b4602f822b475364026",
-            "manifest sha256=3f1132bf70ae4559659a905f575e9e7407161893cf8568cc4fc243ced250056e"
-        ), current);
+            "manifest sha256=3f1132bf70ae4559659a905f575e9e7407161893cf8568cc4fc243ced250056e",
+            "island domain=88b907feeb5673b11d7f80d5af0255d9 algorithm=34 inputContentHash=1c482aef40e16de72ac36df5636feda4773a260ac6a3375acf54bc1b053f068b storedFormHash=b7ac8c5c0f8e24a3b8d9502fe6f56f7f3a0042fee47f221f42053b5bea18f6fd",
+            "raster sha256=6ab74a21b02adf4493304fce1be9d95f3aa848d6b65e0a780609bb12e6434c7c",
+            "vectors sha256=449e52037c4030b39b92a2a5858ccfc44c1d2ffff68c67da5a09d1f7f28260d2",
+            "rills sha256=e139d799b98cdc942a2931c0af0fbb3ce88ff401ade73d36daefe56f54cfea95",
+            "manifest sha256=1ad10f8c93f3597205f65bb47513ab7f0059dbc54de135fcd1bd2385665c88c6",
+            "island domain=88b907feeb5673b11d7f80d5af0255d9 algorithm=35 inputContentHash=1c482aef40e16de72ac36df5636feda4773a260ac6a3375acf54bc1b053f068b storedFormHash=b7ac8c5c0f8e24a3b8d9502fe6f56f7f3a0042fee47f221f42053b5bea18f6fd",
+            "raster sha256=936d3374088eeb1bbd50befeaf96926973a886c68cad2b89ea4cd161c7e532c5",
+            "vectors sha256=5d474a70ba4367d8989ef8fd6a4d1b1788083357e2b166f8014076bf61b600a9",
+            "rills sha256=e139d799b98cdc942a2931c0af0fbb3ce88ff401ade73d36daefe56f54cfea95",
+            "manifest sha256=15ddca0816c0eb0507b0718a6e5c7c592d9294d166744c2612192686b0d163c1"
+        ), released);
     }
 
     private record Receipt(String flow, String material) {}
@@ -233,7 +242,7 @@ class EpochBitParityTest {
         @Override public Crossing crossing(Leaf from, Leaf to, Crossing base) { return base; }
     }
 
-    private List<String> storedIsland(Path directory) throws IOException {
+    private void storedIsland(Path directory) throws IOException {
         TestContexts.bootstrapMinecraft();
         var preset = TestContexts.preset();
         preset.rivers().hydrologyMode = HydrologyMode.REALISTIC;
@@ -260,26 +269,54 @@ class EpochBitParityTest {
         assertEquals(island.storedFormHash().value(), ContentHash.of(stored));
         var input = result.islands().getFirst().inputContentHash();
         var previous = FluvialRepository.Identity.ofWorld(preset, request.worldSeed(), StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION);
-        assertEquals(result.manifest().inputFingerprint(), previous.inputFingerprint());
-        var plan = rebind(store, island, input, RiverLine.withRiverPlanHeader(stored), previous, StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION);
+        // From 34 on, the terrain key includes the active placement filter. The stored land stays identical.
+        assertNotEquals(result.manifest().inputFingerprint(), previous.inputFingerprint());
+        var expected = new HydrologyArtifactStore(directory.resolve("expected"), ArtifactLimits.PREVIEW,
+            HydrologyArtifactCodecs.production(), CompressionCodec.DEFLATE);
+        var rills = RillPlanArtifact.read(store, island.rills(), island.domainId(), island.storedFormHash());
+        var plan = rebind(expected, island, input, RiverLine.withRiverPlanHeader(stored), previous, StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION, rills);
         var prior = plan.island(0);
         receipts.add(islandReceipt(prior, StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION, input));
         receipts.add(fileReceipt(store, canonical.geometryKeys().getFirst()));
-        receipts.add(fileReceipt(store, prior.rasterKey()));
-        receipts.add(fileReceipt(store, prior.vectorsKey()));
-        receipts.add(fileReceipt(store, prior.rills()));
-        receipts.add(fileReceipt(store, plan.key()));
-        int version = StoredFormFiles.FINER_RIVERS_PROD_ALGORITHM_VERSION;
-        var identity = FluvialRepository.Identity.ofWorld(preset, request.worldSeed(), version);
-        var finer = rebind(store, island, input, stored, identity, version);
-        var old = finer.island(0);
-        var reopened = StoredFormFiles.read(store, ArtifactLimits.PREVIEW, old.rasterKey(), old.vectorsKey());
-        assertEquals(old.storedFormHash().value(), ContentHash.of(reopened));
-        released = List.of(islandReceipt(old, version, input), fileReceipt(store, old.rasterKey()),
-            fileReceipt(store, old.vectorsKey()), fileReceipt(store, old.rills()), fileReceipt(store, finer.key()));
-        return List.of(islandReceipt(island, StoredFormFiles.PROD_ALGORITHM_VERSION, input),
-            fileReceipt(store, island.rasterKey()), fileReceipt(store, island.vectorsKey()),
-            fileReceipt(store, island.rills()), fileReceipt(store, result.manifestKey()));
+        receipts.add(fileReceipt(expected, prior.rasterKey()));
+        receipts.add(fileReceipt(expected, prior.vectorsKey()));
+        receipts.add(fileReceipt(expected, prior.rills()));
+        receipts.add(fileReceipt(expected, plan.key()));
+        for (int version : new int[] { StoredFormFiles.FINER_RIVERS_PROD_ALGORITHM_VERSION, StoredFormFiles.OPEN_MOUTHS_PROD_ALGORITHM_VERSION,
+                StoredFormFiles.SOFT_WATERS_PROD_ALGORITHM_VERSION }) {
+            var identity = FluvialRepository.Identity.ofWorld(preset, request.worldSeed(), version);
+            boolean soft = version == StoredFormFiles.SOFT_WATERS_PROD_ALGORITHM_VERSION;
+            var projected = soft ? RiverLine.withSoftWatersHeader(stored) : RiverLine.withOpenMouthsHeader(stored);
+            var manifest = rebind(expected, island, input, projected, identity, version, rills);
+            var old = manifest.island(0);
+            var reopened = StoredFormFiles.read(expected, ArtifactLimits.PREVIEW, old.rasterKey(), old.vectorsKey());
+            assertEquals(old.storedFormHash().value(), ContentHash.of(reopened));
+            released.addAll(List.of(islandReceipt(old, version, input), fileReceipt(expected, old.rasterKey()),
+                fileReceipt(expected, old.vectorsKey()), fileReceipt(expected, old.rills()), fileReceipt(expected, manifest.key())));
+            if (!soft) {
+                assertEquals(previous.inputFingerprint(), identity.inputFingerprint());
+                continue;
+            }
+            // With a legacy preset only the producer and the keys that bind it may change.
+            assertEquals(identity, FluvialRepository.Identity.of(preset, request.worldSeed()));
+            assertEquals(old.storedFormHash(), island.storedFormHash());
+            assertEquals(old.rills(), island.rills());
+            assertNotEquals(old.rasterKey(), island.rasterKey());
+            assertNotEquals(old.vectorsKey(), island.vectorsKey());
+            assertNotEquals(manifest.key(), result.manifestKey());
+            var falls = rebind(expected, old, input, reopened, identity, StoredFormFiles.WATERFALLS_PROD_ALGORITHM_VERSION, rills);
+            var priorIce = falls.island(0);
+            released.addAll(List.of(islandReceipt(priorIce, StoredFormFiles.WATERFALLS_PROD_ALGORITHM_VERSION, input),
+                fileReceipt(expected, priorIce.rasterKey()), fileReceipt(expected, priorIce.vectorsKey()),
+                fileReceipt(expected, priorIce.rills()), fileReceipt(expected, falls.key())));
+            var current = rebind(expected, old, input, reopened, identity, StoredFormFiles.ICE_SHORE_PROD_ALGORITHM_VERSION, rills);
+            assertEquals(current.key(), result.manifestKey());
+            assertEquals(priorIce.storedFormHash(), island.storedFormHash());
+            assertNotEquals(falls.key(), current.key());
+            for (var key : List.of(island.rasterKey(), island.vectorsKey(), island.rills(), result.manifestKey())) {
+                assertEquals(-1L, Files.mismatch(expected.directory().resolve(key.fileName()), store.directory().resolve(key.fileName())), key::fileName);
+            }
+        }
     }
 
     private static String islandReceipt(WorldFluvialManifest.IslandEntryV3 island, int producer, ArtifactFingerprint input) {
@@ -293,11 +330,11 @@ class EpochBitParityTest {
 
     /** The rill payload includes the stored hash. Rebind the decoded plan, never plan the rills again. */
     private static WorldFluvialManifest.V3 rebind(HydrologyArtifactStore store, WorldFluvialManifest.IslandEntryV3 island,
-                                                  ArtifactFingerprint input, StoredForm form, FluvialRepository.Identity id, int producer) throws IOException {
+                                                  ArtifactFingerprint input, StoredForm form, FluvialRepository.Identity id, int producer,
+                                                  RillPlan plan) throws IOException {
         String domain = island.domainId();
         var stored = ArtifactFingerprint.parse(ContentHash.of(form));
-        var plan = RillPlanArtifact.read(store, island.rills(), domain, island.storedFormHash());
-        var rills = stored.equals(island.storedFormHash()) ? island.rills() : RillPlanArtifact.write(store, domain, stored, plan);
+        var rills = RillPlanArtifact.write(store, domain, stored, plan);
         var h = StoredFormFiles.rasterHeader(domain, id.unitsPerNormalized(), input, form.header, stored);
         var header = new RasterContainer.Header(h.storedFormVersion(), producer,
             domain, h.originX(), h.originZ(), h.spacing(), h.width(), h.height(), h.seaLevel(), h.readParameters(),

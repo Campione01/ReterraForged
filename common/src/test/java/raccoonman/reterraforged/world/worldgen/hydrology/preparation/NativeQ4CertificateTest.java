@@ -3,27 +3,72 @@ package raccoonman.reterraforged.world.worldgen.hydrology.preparation;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
+import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.RealisticFluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockSample;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelVectors;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Q4CertificateTest;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Q4LakePlacement;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Q4PlacementGate;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Q4PlacementGate.*;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.ReadParameters;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.SolveControl;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
 import raccoonman.reterraforged.world.worldgen.surface.fluvial.FluvialWaterPlanner;
 import raccoonman.reterraforged.world.worldgen.surface.fluvial.WaterPlan;
 import raccoonman.reterraforged.world.worldgen.surface.fluvial.WaterSurfaceResolver;
 
 class NativeQ4CertificateTest {
+    @Test void aTrialKeepsTheLakeTopBeforeTheProducerIsStamped() {
+        TestContexts.bootstrapMinecraft();
+        var preset = TestContexts.preset();
+        preset.world().properties.heightReference = 192;
+        var h = new StoredForm.Header(StoredForm.VERSION, 0, 0, 8, 16, 16, 62, new ReadParameters());
+        int size = StoredForm.EDGE * StoredForm.EDGE;
+        byte[] flags = new byte[size];
+        short[] bed = new short[size], lakes = new short[size];
+        Arrays.fill(flags, (byte) (StoredForm.OWNED | StoredForm.LAKE));
+        Arrays.fill(bed, (short) (97 / StoredForm.Z_QUANTUM));
+        Arrays.fill(lakes, (short) 1);
+        var tile = new StoredForm.Tile(0, 0, new short[size], bed, flags, lakes);
+        var vectors = ChannelVectors.of(new int[]{0}, new float[0], new float[0], new float[0], new float[0], new float[0],
+            new int[0], new int[0], new byte[0], new float[]{100}, new int[]{256}, 0, 0, 1, 1, new int[2], new int[0]);
+        var context = CanonicalWorldFixture.context(preset, 0, (x, z) -> true, new AtomicInteger());
+        try (var reader = new FluvialReader(new StoredForm(h, new StoredForm.Tile[]{tile}, vectors))) {
+            var overlay = new RealisticFluvialOverlay(List.of(new RealisticFluvialOverlay.Island(reader, 0, 0, 120, 120)), 192);
+            var layout = new NativeAdaptivePlacementBase.Layout(1, 1, 1);
+            var base = new NativeAdaptivePlacementBase(context, overlay, layout, SolveControl.NONE);
+            try (var view = NativeQ4Placement.view(context.generator.getHeightmap(), base, reader, overlay, true, null)) {
+                var sample = new BlockSample();
+                assertEquals(192, context.levels.worldHeight);
+                assertTrue(view.sample(48, 48, sample));
+                assertEquals(BlockSample.LAKE, sample.landform);
+                assertEquals(100.0, sample.water, "the trial passes the reader's level to the quantizer");
+                assertEquals(100, new NativeQ4Placement(context.levels).quantizer().waterTopY(sample.water));
+            }
+        } finally {
+            context.close();
+        }
+    }
+
+    @Test void preparationKeepsTheStoredWaterBlockAtScale192() {
+        var quantizer = new NativeQ4Placement(new Levels(192, 63)).quantizer();
+        assertEquals(100, quantizer.waterTopY(100));
+        assertEquals(99, quantizer.waterTopY(Math.nextDown(100f)));
+    }
+
     private static final Levels LEVELS = new Levels(256, 8);
     private record Call(int side, int x, int z, long ground, long water, byte mark) {}
 

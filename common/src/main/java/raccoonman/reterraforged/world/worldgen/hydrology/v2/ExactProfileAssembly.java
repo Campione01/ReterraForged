@@ -213,7 +213,7 @@ final class ExactProfileAssembly {
     static final int[] DZ = {-1, 0, 0, 1};
 
     /** Only a form with the hydraulics of the epochs has sections. No other form gets an exact river column. */
-    static Result compile(StoredForm form, AdaptiveLakeShore.OwnedBase base, Quantizer quantizer, SolveControl control) {
+    static Result compile(StoredForm form, OwnedBase base, Quantizer quantizer, SolveControl control) {
         if (base == null || quantizer == null || !form.header.read.c4Hydraulics || form.landformFacts().activePieces().isEmpty()) {
             if (base instanceof PublicationSurvey source) source.stage("COMPOSE");
             return new Result(new Active(), 0);
@@ -223,7 +223,10 @@ final class ExactProfileAssembly {
             var publication = survey.publication;
             if (publication != null) {
                 publication.stage("PLAN");
-                survey.candidates((q, x, z) -> publication.request(x, z));
+                survey.candidates((q, x, z) -> {
+                    publication.request(x, z);
+                    survey.planned++;
+                });
                 control.check();
                 publication.prepare();
                 publication.stage("MEASURE");
@@ -539,7 +542,7 @@ final class ExactProfileAssembly {
     private static final class Survey implements AutoCloseable, SampleAhead.Walk {
         final ChannelVectors vectors;
         final FluvialReader reader;
-        final AdaptiveLakeShore.OwnedBase base;
+        final OwnedBase base;
         final PublicationSurvey publication;
         final Quantizer quantizer;
         final SolveControl control;
@@ -561,7 +564,7 @@ final class ExactProfileAssembly {
         Axis axis;
         int surveyed;
 
-        Survey(StoredForm form, AdaptiveLakeShore.OwnedBase base, Quantizer quantizer, SolveControl control,
+        Survey(StoredForm form, OwnedBase base, Quantizer quantizer, SolveControl control,
                FluvialReader reader) {
             vectors = form.vectors;
             this.reader = reader;
@@ -658,8 +661,9 @@ final class ExactProfileAssembly {
 
         private MeasuredColumns measurements;
         private SampleAhead ahead;
-        /** The queued candidate that the walk visits now. */
-        private int candidate;
+        // Candidates of one walk, and the packets of them that have been measured.
+        private long planned;
+        private int packets;
         private final PublicationSurvey.Probe probe = new PublicationSurvey.Probe();
 
         void measureColumns() {
@@ -690,10 +694,8 @@ final class ExactProfileAssembly {
             }
         }
 
-        private static final int NOT_QUEUED = -1;
-
-        /** The point names the column within the visited candidate: zero for itself, then its contacts. */
-        boolean read(int x, int z, BlockSample out, int point) {
+        /** Whether the column is the visited candidate or one of its contacts, which a packet samples ahead. */
+        boolean read(int x, int z, BlockSample out, boolean queued) {
             boolean cacheable = measurements != null && out != contact;
             if (cacheable && measurements.get(x, z, out, probe)) {
                 // A packet sampled ahead has checked for all its reads from the window, a few milliseconds at most.
@@ -705,8 +707,7 @@ final class ExactProfileAssembly {
             double raw = out == wet && publication != null && publication.hybrid()
                 ? publication.candidateHeight(x, z, probe) : base.height(x, z);
             if (!Double.isFinite(raw)) return false;
-            boolean valid = ahead != null && point != NOT_QUEUED && ahead.holds(candidate, point, raw) ? ahead.take(candidate, point, out)
-                : sample(x, z, raw, out);
+            boolean valid = ahead != null && queued && ahead.holds(x, z, raw) ? ahead.take(out) : sample(x, z, raw, out);
             if (valid && cacheable) measurements.save(x, z, out, probe);
             return valid;
         }
@@ -738,18 +739,19 @@ final class ExactProfileAssembly {
 
         private void visitQueued(WetColumn consumer) {
             control.check();
+            if (ahead.count() == 0) return;
             ahead.fill();
             for (int i = 0; i < ahead.count(); i++) {
                 int q = ahead.segment(i);
                 if (i == 0 || q != ahead.segment(i - 1)) axis = Axis.at(vectors, q);
-                candidate = i;
                 visitWet(consumer, q, ahead.x(i), ahead.z(i));
             }
             ahead.clear();
+            PublicationProgress.report(control, PublicationProgress.Step.MEASURE, ++packets, (int) Math.ceilDiv(planned, SampleAhead.PACKET));
         }
 
         private void visitWet(WetColumn consumer, int q, int x, int z) {
-            if (!read(x, z, wet, 0)) return;
+            if (!read(x, z, wet, true)) return;
             if (wet(q, wet)) {
                 if (Double.isFinite(probe.pending)) publication.consumeCandidate(x, z, probe.pending);
                 consumer.visit(q, x, z, wet);
@@ -796,7 +798,8 @@ final class ExactProfileAssembly {
                 double dx = bx - ax, dz = bz - az, length = dx * dx + dz * dz;
                 if (!(length > 0)) continue;
                 axis = Axis.at(vectors, q);
-                double radius = RiverSection.halfWidth(RiverSection.widest(vectors, q), reader.header().read.minHalfWidth);
+                double radius = RiverEdges.envelope(reader, q);
+                if (reader.rp.softWaters) radius += 1.0e-6;
                 int x0 = (int) Math.floor(Math.min(ax, bx) - radius), x1 = (int) Math.ceil(Math.max(ax, bx) + radius);
                 int z0 = (int) Math.floor(Math.min(az, bz) - radius), z1 = (int) Math.ceil(Math.max(az, bz) + radius);
                 for (int z = z0; z <= z1; z++) {
@@ -839,7 +842,7 @@ final class ExactProfileAssembly {
             int stream = stations.get(s, STREAM);
             for (int side = 0; side < 4; side++) {
                 int nx = x + DX[side], nz = z + DZ[side];
-                if (!read(nx, nz, neighbor, 1 + side)) {
+                if (!read(nx, nz, neighbor, true)) {
                     stations.mark(s, REJECT);
                     continue;
                 }
@@ -979,14 +982,9 @@ final class ExactProfileAssembly {
         private boolean belongsToLakeAt(int vertex, int lake) {
             if (lake < 0) return false;
             int x = Math.round(vectors.x[vertex]), z = Math.round(vectors.z[vertex]);
-            var shore = reader.adaptiveFacts().lakeShore();
-            if (shore != null) {
-                var column = shore.at(x, z);
-                if (column != null) return column.lake() == lake;
-            }
-            if (read(x, z, contact, NOT_QUEUED) && contact.landform == BlockSample.LAKE && contact.lake == lake) return true;
+            if (read(x, z, contact, false) && contact.landform == BlockSample.LAKE && contact.lake == lake) return true;
             for (int side = 0; side < 4; side++) {
-                if (read(x + DX[side], z + DZ[side], contact, NOT_QUEUED) && contact.landform == BlockSample.LAKE
+                if (read(x + DX[side], z + DZ[side], contact, false) && contact.landform == BlockSample.LAKE
                         && contact.lake == lake) return true;
             }
             return false;

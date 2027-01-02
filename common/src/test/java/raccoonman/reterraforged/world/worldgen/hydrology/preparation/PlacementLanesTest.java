@@ -138,11 +138,16 @@ class PlacementLanesTest {
 						if (page.x != 0) others.countDown();
 					};
 				}, (x, z) -> fail("scalar read"))) {
-			var shore = scan.shoreline();
-			for (int i = 0; i < pages; i++) shore.seed(i * size.size(), 0, 63);
-			shore.renderSeeds();
-			assertEquals(2, renderers.get());
-			for (int i = 0; i < pages; i++) assertEquals(i, shore.height(i * size.size() + 3, 5));
+			int[] columns = new int[2 * pages];
+			for (int i = 0; i < pages; i++) {
+				columns[2 * i] = i * size.size() + 3;
+				columns[2 * i + 1] = 5;
+			}
+			// A batch hands out all of its pages at once. The plan does it in runs, between which the progress is reported.
+			scan.materialBatch(columns, columns.length, () -> {
+				assertEquals(2, renderers.get());
+				for (int i = 0; i < pages; i++) assertEquals(i, scan.height(i * size.size() + 3, 5));
+			});
 		}
 	}
 
@@ -243,7 +248,7 @@ class PlacementLanesTest {
 	}
 
 	@Test
-	void shorePagesEqualTheTilesOfTheFormerPathForOneAndSixteenWorkers() {
+	void plannedPagesEqualTheTilesOfTheFormerPathForOneAndSixteenWorkers() {
 		var preset = TestContexts.preset();
 		var context = GeneratorContext.makeUncached(preset, TestContexts.noise(preset), 42, 1, 1, 1, null);
 		var layout = new NativeAdaptivePlacementBase.Layout(1, 1, 1);
@@ -258,14 +263,15 @@ class PlacementLanesTest {
 				var live = allow(workers);
 				try (var rows = Pool.SHARED.open(workers, live);
 				     var scan = new NativePublicationSurvey(context, overlay, layout, OWNED, box -> true, rows, live, bytes -> true)) {
-					var shore = scan.shoreline();
 					int side = layout.blocks().size();
-					for (int[] tile : tiles) shore.seed(tile[0] * side + 1, tile[1] * side + 2, 63);
-					shore.renderSeeds();
+					for (int[] tile : tiles) {
+						for (int z = 0; z < side; z++) for (int x = 0; x < side; x++) scan.request(tile[0] * side + x, tile[1] * side + z);
+					}
+					scan.prepare();
 					int at = 0;
 					for (int[] tile : tiles) {
 						for (int z = 0; z < side; z++) for (int x = 0; x < side; x++) {
-							assertEquals(expected[at++], doubleToRawLongBits(shore.height(tile[0] * side + x, tile[1] * side + z)),
+							assertEquals(expected[at++], doubleToRawLongBits(scan.height(tile[0] * side + x, tile[1] * side + z)),
 								workers + " workers, tile " + tile[0] + "," + tile[1] + " at " + x + "," + z);
 						}
 					}

@@ -77,26 +77,26 @@ class RawHeightPagesTest {
 		assertEquals(-288, RawHeightKey.bounds(address).x0());
 		assertEquals(31, RawHeightKey.index(x, z));
 		assertTrue(address < RawHeightKey.address(0, z));
-		try (var pool = new Pool(4, 1, null)) {
+		try (var pool = new Pool(5, 1, null)) {
 			var raw = pool.raw.source;
-			var filtered = key(pool.epoch, Layer.FILTERED, Unit.BLOCKS_FLOAT);
 			var base = key(pool.epoch, Layer.PUBLICATION_BASE, Unit.BLOCKS_DOUBLE);
+			var retry = new SurfaceView.Key(base.revision(), base.layer(), base.unit(), base.context(), 2);
 			var plan = new HeightRetentionPlan(3);
 			assertThrows(IllegalStateException.class, () -> plan.wants(raw, x, z));
-			assertThrows(IllegalArgumentException.class, () -> plan.requireRaw(filtered, x, z));
+			assertThrows(IllegalArgumentException.class, () -> plan.requireRaw(retry, x, z));
 			assertTrue(plan.requireRaw(raw, x, z));
-			assertTrue(plan.requireFiltered(filtered, x, z));
+			assertTrue(plan.requirePublicationBase(retry, x, z));
 			assertTrue(plan.requirePublicationBase(base, x, z));
-			assertTrue(plan.requireFiltered(filtered, x, z));
+			assertTrue(plan.requirePublicationBase(retry, x, z));
 			assertFalse(plan.requireRaw(raw, 0, 0));
 			assertEquals(512 + 3 * 384, plan.freeze().retainedBytes());
-			assertThrows(IllegalStateException.class, () -> plan.requireFiltered(filtered, x, z));
+			assertThrows(IllegalStateException.class, () -> plan.requirePublicationBase(retry, x, z));
 			long ocean = Double.doubleToRawLongBits(-123.00000000000001);
 			var bounds = RawHeightKey.bounds(address);
-			var output = new SurfaceView(pool.epoch, filtered, bounds, (a, b) -> 0x80000000L);
+			var output = new SurfaceView(pool.epoch, retry, bounds, (a, b) -> 0x80000000L);
 			var publication = new SurfaceView(pool.epoch, base, bounds, (a, b) -> ocean);
 			try (var r = pool.raw.pin(address);
-			     var f = pool.pages.bind(pool.epoch, filtered).pin(address);
+			     var f = pool.pages.bind(pool.epoch, retry).pin(address);
 			     var b = pool.pages.bind(pool.epoch, base).pin(address)) {
 				var view = r.view(x, z);
 				assertFalse(view.valid(view.key(), x, z));
@@ -105,8 +105,8 @@ class RawHeightPagesTest {
 				assertThrows(IllegalStateException.class, () -> r.retain(plan, output, x, z));
 				assertThrows(IllegalStateException.class, () -> f.raw(x, z, true, (i, j) -> 1));
 				assertThrows(IllegalStateException.class, () -> b.retain(plan, output, x, z));
-				assertThrows(IllegalArgumentException.class, () -> f.retain(plan,
-					new SurfaceView(pool.epoch, filtered, bounds, (i, j) -> ocean), x, z));
+				var narrow = new RawHeightPages.Resident(RawHeightKey.of(raw, address), 1, new int[RawHeightKey.COLUMNS], null);
+				assertThrows(IllegalArgumentException.class, () -> narrow.publish(RawHeightKey.index(x, z), ocean, false));
 				assertFalse(f.retain(plan, output, x - 1, z));
 				assertTrue(f.retain(plan, output, x, z));
 				assertFalse(f.retain(plan, output, x, z));
@@ -152,6 +152,32 @@ class RawHeightPagesTest {
 				assertEquals(0x80000000, Float.floatToRawIntBits(back.raw(-1, -1, true, (a, b) -> -0.0f)));
 			}
 			assertEquals(2, pool.pages.drain(pool.sample("pins"), null, null).costs().rawRecomputed());
+		}
+	}
+
+	@Test void theAmpleFileKeepsWhatTheLeastOneLosesAndTheHeapPaysNoMore(@TempDir Path dir) {
+		var empty = new TerrainScratch(dir, ArtifactFingerprint.hashUtf8("ample"), ignored -> 48L << 30);
+		var narrow = new TerrainScratch(dir, ArtifactFingerprint.hashUtf8("ample"), ignored -> 9L << 30);
+		for (var scratch : new TerrainScratch[] { empty, narrow }) {
+			var capacity = new RawHeightPages.Capacity(1, 4, 16, 544, 64 * 544, 1);
+			assertEquals(new RawHeightPages.Capacity(1, 4, 16, 544, 1).heapBytes(true), capacity.heapBytes(true));
+			capacity = new RawHeightPages.Capacity(1, 4, 16, 544, 64 * 544, 64);
+			try (var epoch = new ChangeSet.Lease(revision(0, 96))) {
+				var work = new WorkKey("f", 1, epoch.revision().identity(), "pages", 1, false);
+				var pages = new RawHeightPages(work, 1, capacity, scratch, true, null);
+				var raw = pages.bind(epoch, key(epoch, Layer.RAW, Unit.NORMALIZED_FLOAT));
+				int[] evaluated = {0};
+				RawHeightPages.Evaluator exact = (x, z) -> {
+					evaluated[0]++;
+					return Float.intBitsToFloat(0x7fc00001 + x);
+				};
+				for (int turn = 0; turn < 3; turn++) {
+					for (int page = 0; page < 12; page++) assertEquals(0x7fc00001 + 32 * page, Float.floatToRawIntBits(raw.raw(32 * page, 0, true, exact)));
+				}
+				assertEquals(scratch == empty ? 12 : 36, evaluated[0]);
+				assertEquals(scratch == empty ? 64 * 544 : 544, pages.external().reservedBytes());
+				pages.release(new WorkState(work, 0, 5, false, true));
+			}
 		}
 	}
 
@@ -565,17 +591,17 @@ class RawHeightPagesTest {
 	}
 
 	@Test void sameSourceHandoffReusesOnlyRawAndChargesOnePhysicalOwner() {
-		var pool = new Pool(2, 1, null);
+		var pool = new Pool(3, 1, null);
 		try (pool; var next = new ChangeSet.Lease(revision(1, 96)); var wrong = new ChangeSet.Lease(revision(1, 64))) {
 			assertThrows(IllegalArgumentException.class, () -> pool.pages.bind(wrong, key(wrong, Layer.RAW, Unit.NORMALIZED_FLOAT)));
 			assertThrows(IllegalArgumentException.class, () -> pool.pages.bind(pool.epoch, key(pool.epoch, Layer.ROUTING, Unit.BLOCKS_FLOAT)));
 			pool.raw.raw(3, 4, false, (a, b) -> -1);
-			var filter = key(pool.epoch, Layer.FILTERED, Unit.BLOCKS_FLOAT);
+			var base = key(pool.epoch, Layer.PUBLICATION_BASE, Unit.BLOCKS_DOUBLE);
 			var plan = new HeightRetentionPlan(1);
-			plan.requireFiltered(filter, 3, 4);
+			plan.requirePublicationBase(base, 3, 4);
 			long address = RawHeightKey.address(3, 4);
-			try (var page = pool.pages.bind(pool.epoch, filter).pin(address)) {
-				assertTrue(page.retain(plan.freeze(), new SurfaceView(pool.epoch, filter,
+			try (var page = pool.pages.bind(pool.epoch, base).pin(address)) {
+				assertTrue(page.retain(plan.freeze(), new SurfaceView(pool.epoch, base,
 					RawHeightKey.bounds(address), (x, z) -> 1), 3, 4));
 			}
 			assertThrows(IllegalStateException.class, () -> pool.pages.bind(next, key(next, Layer.RAW, Unit.NORMALIZED_FLOAT)));
@@ -584,7 +610,7 @@ class RawHeightPagesTest {
 			assertThrows(IllegalStateException.class, () -> pool.raw.pin(address));
 			var access = pool.pages.bind(next, key(next, Layer.RAW, Unit.NORMALIZED_FLOAT));
 			assertEquals(-1, access.raw(3, 4, true, (a, b) -> fail("same recipe")));
-			try (var fresh = pool.pages.bind(next, key(next, Layer.FILTERED, Unit.BLOCKS_FLOAT)).pin(address)) {
+			try (var fresh = pool.pages.bind(next, key(next, Layer.PUBLICATION_BASE, Unit.BLOCKS_DOUBLE)).pin(address)) {
 				var view = fresh.view(3, 4);
 				assertFalse(view.valid(view.key(), 3, 4));
 			}

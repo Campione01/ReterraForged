@@ -1,5 +1,6 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.preparation;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -219,6 +220,72 @@ class TerrainScratchTest {
 	}
 
 	@Test
+	void aHeightFileIsLargeOnlyWhereTheWholeQuotaIsFree(@TempDir Path dir) throws IOException {
+		long least = 217_600_000, most = 512L << 20, parked = 16_384L * 4352;
+		long enough = 40 * GIB + 4 * (most - least);
+		var free = new AtomicLong(enough);
+		var one = new TerrainScratch(dir, ArtifactFingerprint.hashUtf8("one"), ignored -> free.get());
+		var two = new TerrainScratch(dir, ArtifactFingerprint.hashUtf8("two"), ignored -> free.get());
+		try (var ring = one.openHeightRing(least, most)) {
+			assertEquals(most, ring.limit);
+			// The arcs of one island, the pages of a second one and both segments get all they ask for, then the quota its last byte.
+			try (var pages = one.openHeightRing(parked, parked); var other = two.openHeightRing(least, most);
+			     var others = two.openHeightRing(parked, parked); var arcs = one.open(1, false);
+			     var saddles = one.openExact(3 * GIB); var material = two.openExact(3 * GIB); var rest = two.open(1, false)) {
+				assertEquals(parked, pages.limit);
+				assertEquals(least, other.limit);
+				assertEquals(parked, others.limit);
+				assertEquals(3 * GIB, arcs.limit);
+				assertNotNull(saddles);
+				assertNotNull(material);
+				assertEquals(GIB - 2 * (least + parked), rest.limit);
+			}
+		}
+		try (var frames = two.open(1, true); var ring = one.openHeightRing(least, most)) {
+			assertNotNull(frames);
+			assertEquals(least, ring.limit, "any other file of the quota keeps the ring small");
+		}
+		free.set(enough - 1);
+		try (var ring = one.openHeightRing(least, most)) {
+			assertEquals(least, ring.limit, "a quarter of the disk would not hold both quotas and the surplus");
+		}
+		free.set(8 * GIB + least - 1);
+		assertNull(one.openHeightRing(least, most));
+	}
+
+	/** The first island has the larger or the least height file. A second one asks for its files in the same order both times. */
+	@Test
+	void aSecondIslandFindsTheSameRoomBesideTheLargerHeightFile(@TempDir Path dir) throws IOException {
+		long least = 217_600_000, most = 512L << 20, parked = 16_384L * 4352;
+		long[][] granted = new long[2][];
+		for (int larger = 0; larger < 2; larger++) {
+			Path data = Files.createDirectory(dir.resolve("run" + larger));
+			var one = new TerrainScratch(data, ArtifactFingerprint.hashUtf8("one"), ignored -> 48 * GIB);
+			var two = new TerrainScratch(data, ArtifactFingerprint.hashUtf8("two"), ignored -> 48 * GIB);
+			try (var ring = one.openHeightRing(least, larger == 1 ? most : least)) {
+				assertEquals(larger == 1 ? most : least, ring.limit);
+				long frames, arcsBesideFrames, arcsBesideArcs;
+				try (var frame = two.open(3 * GIB, true); var arcs = two.open(1, false)) {
+					frames = frame.limit;
+					arcsBesideFrames = arcs.limit;
+				}
+				try (var pages = one.openHeightRing(parked, parked); var first = one.open(1, false);
+				     var other = two.openHeightRing(least, most); var others = two.openHeightRing(parked, parked);
+				     var arcs = two.open(1, false)) {
+					assertEquals(3 * GIB, first.limit);
+					assertEquals(least, other.limit);
+					assertEquals(parked, others.limit);
+					arcsBesideArcs = arcs.limit;
+					assertNull(two.open(1, false), "the quota is used up to the last byte");
+				}
+				granted[larger] = new long[] { frames, arcsBesideFrames, arcsBesideArcs };
+			}
+		}
+		assertArrayEquals(new long[] { 3 * GIB, GIB - least, GIB - 2 * (least + parked) }, granted[0]);
+		assertArrayEquals(granted[0], granted[1]);
+	}
+
+	@Test
 	void twoWorldsShareDiskAndOnlyOneCanPrefill(@TempDir Path dir) throws IOException {
 		var one = new TerrainScratch(dir, ArtifactFingerprint.hashUtf8("one"), ignored -> 32 * GIB);
 		var two = new TerrainScratch(dir, ArtifactFingerprint.hashUtf8("two"), ignored -> 32 * GIB);
@@ -244,10 +311,13 @@ class TerrainScratchTest {
 		Path root = Files.createDirectories(dir.resolve("cache/reterraforged/hydrology-scratch"));
 		Path stale = root.resolve("rtf-frame-v1-" + world + "-" + "0".repeat(32) + "-" + (3 * GIB) + "-p.frames");
 		Files.write(stale, new byte[] {1});
+		Path heights = root.resolve("rtf-frame-v1-" + world + "-" + "1".repeat(32) + "-" + (512L << 20) + "-h217600000.frames");
+		Files.write(heights, new byte[] {1});
 		Path unrelated = Files.write(root.resolve("retained.frames"), new byte[] {2});
 		try (var replacement = scratch.open(3 * GIB, true)) {
 			assertNotNull(replacement);
 			assertFalse(Files.exists(stale), "a crash releases the file lock and permits reclaim");
+			assertFalse(Files.exists(heights), "the larger height file too");
 			assertTrue(Files.isRegularFile(unrelated));
 		}
 	}

@@ -7,12 +7,24 @@ import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-class LakeShoreTest {
+public class LakeShoreTest {
     private static final int SIDE = 96, STEP = 12;
     private static final float LEVEL = 105.375f;
 
     @FunctionalInterface
     private interface Mask { int lake(int x, int z); }
+
+    public static StoredForm certifiedNotch() {
+        var notch = raccoonman.reterraforged.world.worldgen.surface.fluvial.LakeDivideTest.shore(63);
+        var shore = new LakeShoreRefinement(List.of(new LakeShoreRefinement.WetColumn(0, 5, 99.75, 99, 100, 0)));
+        return notch.withAdaptiveFacts(shore, List.of());
+    }
+
+    public static StoredForm movingShore() {
+        var shore = draw((x, z) -> z < 48 ? 1 : 0, LEVEL);
+        shore.header.read.forProducer(StoredForm.WATERFALLS_PRODUCER).softWaters = true;
+        return shore;
+    }
 
     private static StoredForm draw(Mask mask, float... levels) {
         var read = GateFixtures.flatForm(0, null, 0, 0).header.read.copy();
@@ -40,7 +52,7 @@ class LakeShoreTest {
         return new StoredForm(h, tiles, v);
     }
 
-    @Test void theInletMeetsTheLakeFloorWithoutAnEndPoolOrAClosingBank() {
+    @Test void theInletKeepsItsChannelIntoTheLakeWithoutAnEndPoolOrAClosingBank() {
         var shore = draw((x, z) -> x >= 43 || x >= 41 && z >= 42 ? 1 : 0, LEVEL);
         var v = GateFixtures.drawnVectors(shore, new GateFixtures.Drawn().at(300, 480, LEVEL + 3, 24)
             .to(435, 480, LEVEL, 24, 15).to(516, 480, LEVEL, 24, 9));
@@ -51,6 +63,7 @@ class LakeShoreTest {
         int shoal = (452 - 300) / RiverTable.ROW_BLOCKS;
         table.islandTop[shoal] = (byte) (0x40 | 12);
         var form = new StoredForm(shore.header, shore.tiles, v).withRiverTable(table);
+        form.header.read.forProducer(StoredForm.WATERFALLS_PRODUCER).softWaters = true;
         try (var reader = new FluvialReader(form)) {
             var point = new BlockSample();
             for (int z = 478; z <= 482; z++) {
@@ -58,17 +71,58 @@ class LakeShoreTest {
                 assertEquals(ColumnClass.PLACE_POOL, ColumnClass.place(point.columnClass));
                 assertTrue(point.water - point.bed > 8, "shoal in a pool at " + z);
             }
-            for (int x = 465; x <= 528; x++) {
+            double previous = LEVEL - 10;
+            for (int x = 465; x <= 560; x++) {
                 reader.sampleForPlacement(x, 480, LEVEL, point);
                 assertEquals(LEVEL, point.water);
-                if (x == 465) assertTrue(point.bed <= LEVEL - 8);
+                assertTrue(Math.abs(point.bed - previous) <= 1, "bed at " + x + " " + previous + " to " + point.bed);
+                previous = point.bed;
+                if (x <= 516) assertTrue(point.bed <= LEVEL - 8, x + " " + point.bed);
                 if (x >= 492) assertNotEquals(ColumnClass.PLACE_POOL, ColumnClass.place(point.columnClass));
-                if (x >= 513) assertTrue(point.bed >= LEVEL - 3, x + " " + point.bed);
+                // The channel, 24 wide, has ended 30 blocks past the pin.
+                if (x >= 548) assertTrue(point.bed >= LEVEL - 4, x + " " + point.bed);
             }
             for (int z = 480; z <= 510; z++) {
                 reader.sampleForPlacement(500, z, LEVEL, point);
                 assertEquals(LEVEL, point.water, "bank in the opening at " + z);
             }
+        }
+    }
+
+    @Test void aLinkOfAnOlderLandmassStillJumpsAtTheFirstLakeWeightAndANewOneDoesNot() {
+        var form = draw((x, z) -> x < 40 ? 1 : x >= 66 ? 2 : 0, LEVEL, LEVEL);
+        form.header.read.sameLakeInletBed = false;
+        var v = GateFixtures.drawnVectors(form, new GateFixtures.Drawn().at(432, 576, LEVEL, 40)
+            .to(804, 576, LEVEL, 40, STEP));
+        v.end[0] = ChannelVectors.END_LAKE;
+        java.util.Arrays.fill(v.depth, 8);
+        var old = new StoredForm(form.header, form.tiles, v);
+        var read = form.header.read.copy();
+        read.forProducer(StoredForm.WATERFALLS_PRODUCER).softWaters = true;
+        var h = form.header;
+        var header = new StoredForm.Header(StoredForm.VERSION, h.originX, h.originZ, h.spacing, h.width, h.height, h.seaLevel, read);
+        try (var before = new FluvialReader(old);
+             var after = new FluvialReader(new StoredForm(header, form.tiles, v))) {
+            var a = new BlockSample();
+            var b = new BlockSample();
+            assertTrue(LakeEnds.drowned(after, 0));
+            // The first nonzero spline weight starts just after 64 * STEP.
+            before.sampleForPlacement(768, 576, LEVEL, a);
+            before.sampleForPlacement(769, 576, LEVEL, b);
+            assertTrue(b.bed - a.bed > 6);
+            double previous = LEVEL - 8;
+            for (int x = 700; x <= 860; x++) {
+                before.sampleForPlacement(x, 576, LEVEL, a);
+                after.sampleForPlacement(x, 576, LEVEL, b);
+                assertEquals(a.water, b.water);
+                assertTrue(b.bed < Math.floor(b.water));
+                assertTrue(Math.abs(b.bed - previous) <= 1, "bed at " + x + " " + previous + " to " + b.bed);
+                if (x <= 804) assertTrue(b.bed <= LEVEL - 7, "the link gives up its bed at " + x + " " + b.bed);
+                previous = b.bed;
+            }
+            assertEquals(BlockSample.LAKE, b.landform);
+            // Its channel, 40 wide, is gone 48 blocks into the lake, whose floor lies two deep.
+            assertTrue(b.bed >= LEVEL - 4 && b.bed <= LEVEL - 1, "floor " + b.bed);
         }
     }
 
@@ -170,6 +224,28 @@ class LakeShoreTest {
         int lattice = 18;
         var shore = longRuns();
         assertTrue(20 * shore.size() <= lattice, "lattice " + lattice + ", runs at " + shore);
+    }
+
+    @Test void anExactBankIsDryButAChangeOfMaterialAloneIsNot() {
+        int side = LakeBasin.SIDE;
+        var basin = new LakeBasin();
+        basin.lake = new short[side * side];
+        var rows = new ArrayList<BlockFacts.Column>();
+        for (int z = 0; z < side; z++) {
+            for (int x = 0; x <= 34; x++) basin.lake[z * side + x] = 1;
+            for (int x = 31; x <= 34; x++) {
+                rows.add(new BlockFacts.Column(x, z, (int) LEVEL, Round6Contracts.NO_Y, Round6Contracts.WetKind.DRY,
+                    Round6Contracts.Material.ALLUVIAL_PLAIN, 1, GeometryRows.LOCAL_SURFACE, false, Round6Contracts.NO_KEY,
+                    null, List.of(), List.of(), false, x <= 32));
+            }
+        }
+        LakeColumns.dryBank(basin, BlockFacts.of(rows));
+        for (int z = 8; z < side - 8; z++) {
+            assertEquals(1, basin.lake[z * side + 31]);
+            assertEquals(1, basin.lake[z * side + 32]);
+            assertEquals(0, basin.lake[z * side + 33]);
+            assertEquals(0, basin.lake[z * side + 34]);
+        }
     }
 
     private static List<String> longRuns() {

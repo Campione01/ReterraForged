@@ -43,8 +43,15 @@ final class ErosionInputCache implements Noise {
         return this.cache.get();
     }
 
-    Erosion.Stencil[] threadStencils() {
-        return this.stencils.get();
+    Erosion.Stencil[] threadStencils(int octaves) {
+        Erosion.Stencil[] rows = this.stencils.get();
+        if (rows.length < octaves) {
+            int first = rows.length;
+            rows = java.util.Arrays.copyOf(rows, octaves);
+            for (int i = first; i < octaves; i++) rows[i] = new Erosion.Stencil();
+            this.stencils.set(rows);
+        }
+        return rows;
     }
 
     float compute(State state, float x, float z, int seed) {
@@ -143,17 +150,18 @@ final class ErosionInputCache implements Noise {
         return input instanceof Alpha alpha && constant(alpha.alpha(), amount) && perlin(alpha.input(), octaves);
     }
 
+    // Detail may add up to four octaves to the same pure leaf, without changing the rest of its recipe.
     private static boolean perlin(Noise input, int octaves) {
-        return input instanceof Perlin perlin && perlin.octaves() == octaves
+        return input instanceof Perlin perlin && perlin.octaves() >= octaves && perlin.octaves() <= octaves + 4
             && perlin.interpolation() == Interpolation.CURVE3 && same(perlin.lacunarity(), 2.0F) && same(perlin.gain(), 0.5F)
             && positiveFinite(perlin.frequency()) && Float.isFinite(perlin.min()) && Float.isFinite(perlin.max());
     }
 
     private static boolean ridge(Noise input, float lacunarity, float gain) {
-        return input instanceof ShiftSeed shifted && shifted.input() instanceof PerlinRidge ridge && ridge.octaves() == 4
+        return input instanceof ShiftSeed shifted && shifted.input() instanceof PerlinRidge ridge && ridge.octaves() >= 4 && ridge.octaves() <= 8
             && ridge.interpolation() == Interpolation.CURVE3 && same(ridge.lacunarity(), lacunarity) && same(ridge.gain(), gain)
             && positiveFinite(ridge.frequency()) && Float.isFinite(ridge.min()) && Float.isFinite(ridge.max())
-            && ridge.spectralWeights() != null && ridge.spectralWeights().length == 4;
+            && ridge.spectralWeights() != null && ridge.spectralWeights().length == ridge.octaves();
     }
 
     private static boolean bounds(Clamp clamp, float min, float max) {

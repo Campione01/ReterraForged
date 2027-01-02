@@ -11,6 +11,7 @@ import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.RealisticFluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockSample;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.FilterMark;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverSection;
 
 /**
@@ -42,6 +43,11 @@ public final class FluvialMarks {
 
 	private FluvialMarks() {
 	}
+
+	// Only the compatibility footprint probe uses these, on a reset cell. Both divide
+	// bits together cannot be a mark. The high bit belongs to WetBed only after compose.
+	public static final byte CHECK_LAKE = 32 | 64;
+	public static final byte NEAR_LAKE = (byte) 128;
 
 	/** The climate point of a cell as the climate sampler reads it, at depth 0 (the surface). For a lake, before it can take a river biome. */
 	public static Climate.TargetPoint landClimate(Cell cell, Heightmap heightmap) {
@@ -154,6 +160,7 @@ public final class FluvialMarks {
 	 * and the cell keeps its filters' input. Without the floor or shore finish the two heights are the same.
 	 */
 	public static void mark(FluvialOverlay overlay, Heightmap heightmap, Cell cell, float x, float z, Object scratch) {
+		if (heightmap.liveCrater(cell, x, z)) return;
 		float filterInput = cell.height;
 		if (heightmap.needsTerrainFinish()) heightmap.finishTerrain(cell, x, z);
 		overlay.mark(cell, x, z, scratch);
@@ -167,14 +174,25 @@ public final class FluvialMarks {
 				cell.fluvialWaterLevel = 0.0F;
 			}
 			byte form = cell.fluvialLandform;
+			if (scratch instanceof BlockSample sample && sample.shapedFloor()) return;
 			cell.erosionMask |= form == FluvialLandform.BANK || form == FluvialLandform.WALL
 				|| form == FluvialLandform.SEA || form == FluvialLandform.DELTA || FluvialLandform.holdsWater(form)
 				|| scratch instanceof BlockSample sample && (sample.sideCut > 0 || sample.absolute);
 		}
 	}
 
+	/** Recover the input used by mark when a filtered base kept only the height. Shared by preview and survey lanes. */
+	public static FilterMark.Divides lakeDivides(Heightmap map) {
+		return (x, z, level) -> {
+			Cell cell = new Cell();
+			map.applyTerrain(cell, x, z);
+			return FilterMark.Divide.on(cell.height * (double) map.levels().worldHeight, level);
+		};
+	}
+
 	/** A point needs a source of adjacent heights only during composition. A tile has the adjacent cells. */
 	public static void composePoint(FluvialOverlay overlay, Heightmap map, Cell cell, int x, int z, Object scratch, boolean shores) {
+		if (map.liveCrater(cell, x, z)) return;
 		BlockSample point = scratch instanceof BlockSample sample ? sample : null;
 		if (point != null) point.terrainSource = map;
 		try {
@@ -187,6 +205,7 @@ public final class FluvialMarks {
 
 	/** {@link #mark(FluvialOverlay, Heightmap, Cell, float, float, Object)} with {@link FluvialOverlay#lock}. */
 	public static void lock(FluvialOverlay overlay, Heightmap heightmap, Cell cell, float x, float z, Object scratch) {
+		if (heightmap.liveCrater(cell, x, z)) return;
 		if (heightmap.levels().protectValleySides) {
 			mark(overlay, heightmap, cell, x, z, scratch);
 			return;

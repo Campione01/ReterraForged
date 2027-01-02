@@ -3,6 +3,7 @@ package raccoonman.reterraforged.world.worldgen.hydrology.preparation;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -24,6 +25,7 @@ import org.junit.jupiter.api.Test;
 import net.minecraft.core.BlockPos;
 import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
+import raccoonman.reterraforged.data.worldgen.preset.settings.WorldRules;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQuality;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.Terrain;
@@ -37,6 +39,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.GateFixtures;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyInput;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyResult;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologySolver;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.ReadParameters;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverLine;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
 
@@ -55,7 +58,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
  */
 class StoredContentVersionGuardTest {
 	private static final long SEED = 42L;
-	private static final int PINNED_VERSION = StoredFormFiles.OPEN_MOUTHS_PROD_ALGORITHM_VERSION;
+	private static final int BASELINE_VERSION = StoredFormFiles.SOFT_WATERS_PROD_ALGORITHM_VERSION;
 	/** How producers 24 and 25 are read. Worlds of the release 0.0.9 keep such landmasses, which name none of the later read parameters. */
 	private static final String RELEASED_READ = "9bcdcfdc2a65a8631c4f4ed3649da0e968c8576d62e97d10a91d61361c0f70cc";
 	private record VersionPins(Map<String, String> stored, String read) {}
@@ -219,7 +222,7 @@ class StoredContentVersionGuardTest {
 			"separated", "a549c63e138c411fd5082dc90f160d46a38a550b842bf2e8d1e615246bec56fe",
 			"unowned", "dc3dc65a66e0a96852e17d05c50bfc77c78537115b6d37fbbd8946f93b96ee27"),
 			RELEASED_READ)),
-		Map.entry(PINNED_VERSION, new VersionPins(Map.of(
+		Map.entry(StoredFormFiles.OPEN_MOUTHS_PROD_ALGORITHM_VERSION, new VersionPins(Map.of(
 			"foreign", "2f8fde4f627ff2df0778735447ad2320f53c13bc02713cc1c9c356b9f87e8626",
 			"foreignAndUnowned", "5fe1868b529602d5ce5775b2573eac0ceb655dfe6c15a3e861e3d8c7a557bcc9",
 			"islandLakes", "bee388eb8efa9895e2848cb8e5e6feee7a95f317233a15dd064e5193941a1875",
@@ -228,6 +231,17 @@ class StoredContentVersionGuardTest {
 			"river", "15eaee19ceb4f1c240dd3114669db1fb70384024958109541385bce1caada5d2",
 			"separated", "a549c63e138c411fd5082dc90f160d46a38a550b842bf2e8d1e615246bec56fe",
 			"unowned", "dc3dc65a66e0a96852e17d05c50bfc77c78537115b6d37fbbd8946f93b96ee27"),
+			RELEASED_READ)),
+		// The header names soft waters. The tapers of the ends and the fans before the mouths have a place of their own.
+		Map.entry(BASELINE_VERSION, new VersionPins(Map.of(
+			"foreign", "dd2d7498003a6c77468ff8d3528903e11cea971f4ebcef5a3e1866bf3c2a522e",
+			"foreignAndUnowned", "3e4fa25862b363ffee1e0bce79eaabe566144e7069a46690f1453e7ef61bad57",
+			"islandLakes", "2b03d630e65f8fde725516739bea55e96b22a6e536f87b90d2485dc1efd0bbc0",
+			"lake", "3934b19115e41475e7bb1bb064c6f787ea8d09ba91d703a84c65c41e18f0cebc",
+			"mouth", "bafdc897fb901c39d395fa6b3a9f10154ba50b92b8262e99d98458269815ddcb",
+			"river", "365885fd8943661813e38593fb99b254fcce96485b46c6456bac044668b9cf13",
+			"separated", "90144e45adf27f4067075efe4a167483985c1b830affcf76cf9848f809b64ac5",
+			"unowned", "246eb8302088179877fbd500db46580a46928a5c25f10bea07aebaf533c5f5b4"),
 			RELEASED_READ)));
 	private static final String RULE = "a change of stored content is a new PROD_ALGORITHM_VERSION, moved together with the pins";
 	private static final Terrain[] BANDS = {TerrainType.BADLANDS, TerrainType.FLATS, TerrainType.HILLS, TerrainType.PLATEAU};
@@ -322,7 +336,8 @@ class StoredContentVersionGuardTest {
 		Map<String, Solved> solved = new TreeMap<>();
 		solved.put("foreign", stored(CanonicalWorldFixture.flat(StoredContentVersionGuardTest::foreign)));
 		solved.put("unowned", stored(CanonicalWorldFixture.flat(StoredContentVersionGuardTest::unowned)));
-		solved.put("separated", stored(CanonicalWorldFixture.flat(StoredContentVersionGuardTest::separated)));
+		// Low, flat islands exercise the new marks without a drop or a glacial valley.
+		solved.put("separated", stored(CanonicalWorldFixture.flat(StoredContentVersionGuardTest::separated), true));
 		solved.put("foreignAndUnowned", stored(CanonicalWorldFixture.flat(StoredContentVersionGuardTest::foreignAndUnowned)));
 		solved.put("river", stored(StoredContentVersionGuardTest::river));
 		solved.put("mouth", stored(StoredContentVersionGuardTest::mouth));
@@ -332,13 +347,32 @@ class StoredContentVersionGuardTest {
 	}
 
 	@Test
+	void earlierRulesAndFlatHydrologyOmitTheWaterMarks() {
+		var preset = TestContexts.preset().forNewWorld();
+		preset.rivers().hydrologyMode = HydrologyMode.REALISTIC;
+		var read = ReadParameters.stored();
+		for (int rules = WorldRules.ORIGINAL; rules < WorldRules.WATERFALLS; rules++) {
+			SolveBackends.waterMarks(read, preset);
+			assertTrue(read.waterfalls && read.tallFalls && read.glaciers);
+			SolveBackends.waterMarks(read, TestContexts.withRules(preset, rules));
+			assertEquals(ReadParameters.stored().asMap(), read.asMap(), "rules " + rules);
+		}
+		preset.rivers().hydrologyMode = HydrologyMode.FLAT;
+		SolveBackends.waterMarks(read, preset);
+		assertEquals(ReadParameters.stored().asMap(), read.asMap());
+	}
+
+	@Test
 	void storedContentIsPinnedWithTheAlgorithmVersion() {
 		var solved = solveFixtures();
 		Map<String, String> actual = new TreeMap<>();
-		var previous = PINS.get(StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION).stored();
+		var previous = PINS.get(StoredFormFiles.OPEN_MOUTHS_PROD_ALGORITHM_VERSION).stored();
 		solved.forEach((name, value) -> actual.put(name, value.hash()));
-		for (String name : new String[]{"foreign", "unowned", "separated", "foreignAndUnowned", "river", "mouth", "lake"}) {
-			assertEquals(previous.get(name), solved.get(name).riverPlanHash(), name + " changed beyond the river marks");
+		// Only islandLakes also stores graded ends of high banks and exact columns at the uneven edges of its rivers.
+		assertNotEquals(previous.get("islandLakes"), solved.get("islandLakes").openMouthsHash());
+		for (String name : solved.keySet()) {
+			if (name.equals("islandLakes")) continue;
+			assertEquals(previous.get(name), solved.get(name).openMouthsHash(), name + " changed beyond the mark of soft waters");
 		}
 		// What each fixture is there for.
 		String plain = stored(CanonicalWorldFixture.flat(StoredContentVersionGuardTest::square)).hash();
@@ -350,8 +384,8 @@ class StoredContentVersionGuardTest {
 		var lake = solved.get("lake");
 		var island = solved.get("islandLakes");
 		assertAll(
-			() -> assertEquals(PINNED_VERSION, StoredFormFiles.PROD_ALGORITHM_VERSION, RULE),
-			() -> assertEquals(new TreeMap<>(PINS.get(PINNED_VERSION).stored()), actual, RULE),
+			() -> assertEquals(StoredFormFiles.ICE_SHORE_PROD_ALGORITHM_VERSION, StoredFormFiles.PROD_ALGORITHM_VERSION, RULE),
+			() -> assertEquals(new TreeMap<>(PINS.get(BASELINE_VERSION).stored()), actual, RULE),
 			() -> assertEquals(actual.size() + 1, distinct.size(), "each fixture's extra land reaches the solved lattice: " + actual + ", plain " + plain),
 			() -> assertTrue(river.rainRange() > 0f && river.erodibilityRange() > 0f, "the river crosses varying rain and erodibility: " + river),
 			() -> assertEquals(PreparationLattice.MIN_BUDGET_SPACING, mouth.spacing(), "the mouth uses the finest draft spacing"),
@@ -366,7 +400,7 @@ class StoredContentVersionGuardTest {
 	@Test
 	void aStoredFormWithoutLaterReadParametersIsReadAsInTheRelease() throws Exception {
 		Read read = read();
-		if (!read.digest().equals(PINS.get(PINNED_VERSION).read())) {
+		if (!read.digest().equals(PINS.get(BASELINE_VERSION).read())) {
 			fail("the stored landmasses in worlds of the release 0.0.9 would be read differently, whatever version this build writes; "
 				+ "make the change depend on a parameter in the stored header (read " + read + ")");
 		}
@@ -481,10 +515,14 @@ class StoredContentVersionGuardTest {
 		return new Read(HexFormat.of().formatHex(digest.digest()), columns, lake, shore, rockSide, raised, deposits, bareChanged);
 	}
 
-	record Solved(String hash, String riverPlanHash, int spacing, float rainRange, float erodibilityRange, int unownedNodes, int frozenOwned,
+	record Solved(String hash, String openMouthsHash, int spacing, float rainRange, float erodibilityRange, int unownedNodes, int frozenOwned,
 		int relevels, int lakeNodesDropped) {}
 
 	private static Solved stored(CanonicalWorldFixture.Surface surface) {
+		return stored(surface, false);
+	}
+
+	private static Solved stored(CanonicalWorldFixture.Surface surface, boolean compareMarks) {
 		Preset preset = TestContexts.preset();
 		preset.rivers().hydrologyMode = HydrologyMode.REALISTIC;
 		preset.fluvialErosion().quality = FluvialQuality.DRAFT;
@@ -512,16 +550,32 @@ class StoredContentVersionGuardTest {
 		var diagnostic = new AtomicReference<HydrologyResult>();
 		preparation.solveInputForTest(sampled -> {
 			// Reprepare the native domain so each solve owns its adaptive state and exact block source.
+			// Keep the historical input fixed. Promoting the world itself would also change which ground and rock it samples.
+			if (compareMarks) SolveBackends.waterMarks(sampled.read, preset.forNewWorld());
 			diagnostic.set(HydrologySolver.solveDetailed(sampled, true).result.withCurrentStoredFormVersion());
 			throw new CancellationException("The diagnostic solve completed");
 		});
 		assertInstanceOf(LandmassPreparation.Cancelled.class, preparation.compute(plan, work));
 		var detailed = diagnostic.get();
-		assertEquals(computed.storedFormHash().value(), detailed.contentHash);
+		String hash = computed.storedFormHash().value();
+		if (compareMarks) {
+			var read = detailed.stored.header.read;
+			assertTrue(read.waterfalls && read.tallFalls && read.glaciers);
+			assertNotEquals(hash, detailed.contentHash);
+			assertEquals(hash, ContentHash.of(RiverLine.withSoftWatersHeader(detailed.stored)));
+		} else {
+			assertEquals(hash, detailed.contentHash);
+		}
 		int relevels = (Integer) ((Map<?, ?>) detailed.statistics.get("13_lakeExits")).get("relevels");
 		int dropped = (Integer) ((Map<?, ?>) detailed.statistics.get("14_lakeBeds")).get("droppedAtRelevel");
-		var previous = RiverLine.withRiverPlanHeader(computed.coreResult().stored);
-		return new Solved(computed.storedFormHash().value(), ContentHash.of(previous), computed.lattice().spacing(),
+		var form = computed.coreResult().stored;
+		for (var read : java.util.List.of(solved.read, form.header.read)) {
+			assertEquals(preset.waterfallsEnabled(), read.waterfalls);
+			assertEquals(preset.tallFallsEnabled(), read.tallFalls);
+			assertEquals(preset.glaciersEnabled(), read.glaciers);
+		}
+		var previous = RiverLine.withOpenMouthsHeader(form);
+		return new Solved(hash, ContentHash.of(previous), computed.lattice().spacing(),
 			rainHigh - rainLow, rockHigh - rockLow, unowned, frozen, relevels, dropped);
 	}
 }

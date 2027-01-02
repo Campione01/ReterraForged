@@ -316,8 +316,9 @@ class PresetListPage extends SettingsGroup {
 			super(-1, -1, -1, -1, onPress, PresetCategory.of(builtin).style(name));
 			
 			this.name = PresetCategory.of(builtin).style(name);
-			// Whatever the editor shows, previews, applies or exports is for a world that does not exist yet.
-			this.preset = preset.forNewWorld();
+			// Whatever the editor shows, previews, applies or exports is for a world that does not exist yet. It writes into its own groups only: one
+			// that a file lacks is the same object for every preset the codec reads, those of worlds too.
+			this.preset = preset.copy().forNewWorld();
 			this.builtin = builtin;
 			this.saved = encodeOrNull(this.preset);
 		}

@@ -3,10 +3,14 @@ package raccoonman.reterraforged.world.worldgen.hydrology.artifact;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.nio.channels.FileChannel;
+import java.nio.channels.OverlappingFileLockException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.FileTime;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
@@ -19,6 +23,58 @@ class HydrologyPreviewCacheTest {
 		@Override public byte[] serialize(byte[] value) { return value; }
 		@Override public byte[] deserialize(byte[] payload) { return payload; }
 	};
+
+	@Test
+	void previewKeepsItsLockUntilDiscardAndOtherStoresHaveNone(@TempDir Path game) throws Exception {
+		var cache = HydrologyPreviewCache.open(game);
+		var staging = cache.artifacts().createStaging();
+		Path root = staging.directory().getParent();
+		try {
+			Path data = Files.writeString(staging.directory().resolve("pending.tmp"), "live");
+			cache.clear();
+			assertEquals("live", Files.readString(data));
+			try (var channel = FileChannel.open(root.resolve(HydrologyPreviewCache.OWNER), StandardOpenOption.WRITE)) {
+				assertThrows(OverlappingFileLockException.class, channel::tryLock);
+			}
+		} finally {
+			staging.discardStaging();
+		}
+		assertFalse(Files.exists(root));
+		var world = new HydrologyArtifactStore(game.resolve("data/reterraforged/hydrology"), ArtifactLimits.TEST,
+			HydrologyArtifactCodecs.production(), CompressionCodec.DEFLATE);
+		var imported = world.createStaging();
+		assertFalse(Files.exists(imported.directory().getParent().resolve(HydrologyPreviewCache.OWNER)));
+		imported.discardStaging();
+	}
+
+	@Test
+	void openingAndClearingReclaimOnlyAbandonedPreviewStages(@TempDir Path game) throws Exception {
+		var cache = HydrologyPreviewCache.open(game);
+		var store = cache.artifacts();
+		Path parent = store.directory().getParent();
+		Path other = Files.createDirectory(parent.resolve("other"));
+		Path kept = Files.writeString(other.resolve("data"), "untouched");
+		Path link = Files.createSymbolicLink(parent.resolve(".staging-link"), other);
+		Path old = Files.createDirectory(parent.resolve(".staging-old"));
+		Files.writeString(Files.createDirectory(old.resolve(store.directory().getFileName())).resolve("old.tmp"), "old");
+		Path fresh = Files.createDirectory(parent.resolve(".staging-fresh"));
+		Path stage = Files.createDirectory(parent.resolve(".staging-held"));
+		Path data = Files.writeString(stage.resolve("unfinished.tmp"), "computing");
+		Path owner = stage.resolve(HydrologyPreviewCache.OWNER);
+		try (var channel = FileChannel.open(owner, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+		     var held = channel.lock()) {
+			for (Path path : new Path[] {stage, other, old}) Files.setLastModifiedTime(path, FileTime.fromMillis(1));
+			HydrologyPreviewCache.open(game);
+			assertFalse(Files.exists(old));
+			assertEquals("computing", Files.readString(data));
+		}
+		Files.setLastModifiedTime(stage, FileTime.fromMillis(System.currentTimeMillis()));
+		assertTrue(cache.clear().failures().isEmpty());
+		assertFalse(Files.exists(stage));
+		assertTrue(Files.exists(fresh));
+		assertTrue(Files.isSymbolicLink(link));
+		assertEquals("untouched", Files.readString(kept));
+	}
 
 	@Test
 	void quotaEvictsOldUnpinnedArtifactsAcrossHandles(@TempDir Path game) throws Exception {

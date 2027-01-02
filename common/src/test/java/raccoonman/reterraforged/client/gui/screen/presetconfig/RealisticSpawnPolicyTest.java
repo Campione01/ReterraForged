@@ -142,7 +142,7 @@ class RealisticSpawnPolicyTest {
 				var smoothed = RealisticPreparation.draft(preset, 42L);
 				assertEquals(placement, FluvialEstimateSession.Placement.of(filters));
 				assertNotEquals(original.filterFingerprint(), smoothed.filterFingerprint());
-				if (!phacelle) assertEquals(original.inputFingerprint(), smoothed.inputFingerprint());
+				assertNotEquals(original.inputFingerprint(), smoothed.inputFingerprint());
 				coordinator.updateDraft(true, smoothed, placement);
 				pending.complete(result);
 				coordinator.frameShown(false, result.identity().contentHash());
@@ -270,6 +270,8 @@ class RealisticSpawnPolicyTest {
 			var wider = (FluvialEstimateSession.Inputs) session.key();
 			assertEquals(new FluvialEstimateSession.Placement(2, true), wider.placement());
 			assertEquals(first.timing(), wider.timing());
+			assertNotEquals(draft.inputFingerprint(), coordinator.draft().inputFingerprint());
+			assertEquals(FluvialInputFingerprint.from(preset).value(), coordinator.draft().inputFingerprint());
 			assertEquals("known island", session.primary());
 			assertEquals(draft.forEstimate(), RealisticPreparation.draft(preset, 42L).forEstimate());
 			assertNotEquals(draft.filterFingerprint(), coordinator.draft().filterFingerprint());

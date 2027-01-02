@@ -20,10 +20,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.Landmas
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.ExploredLandscape;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.CanonicalWorldFixture;
 
-/**
- * Review B m9: every 16-block cell of one 256-block cell that the stored index answers asks the store for the same coarse
- * samples within reach; they are read once per 256-block cell instead of once per 16-block cell.
- */
+/** Interior cells need no coarse window. At a shore the exact lookups still share coarse samples. */
 class StoredCoarseWindowTest {
 	private static final long SEED = 42L;
 
@@ -51,6 +48,12 @@ class StoredCoarseWindowTest {
 			String owner = source.locate(0, 0).getFirst().id();
 			long before = source.storedCoarseSamples();
 			for (int cz = 0; cz < 16; cz++) for (int cx = 0; cx < 16; cx++) {
+				var found = source.discoverCell(cx, cz, 0);
+				assertEquals(1, found.plans().size());
+				assertEquals(owner, found.plans().getFirst().id());
+			}
+			assertEquals(0, source.storedCoarseSamples() - before, "the inner cells need only the surrounding nodes");
+			for (int cz = 0; cz < 16; cz++) for (int cx = 16; cx < 32; cx++) {
 				var found = source.discoverCell(cx, cz, 0);
 				assertEquals(1, found.plans().size());
 				assertEquals(owner, found.plans().getFirst().id());

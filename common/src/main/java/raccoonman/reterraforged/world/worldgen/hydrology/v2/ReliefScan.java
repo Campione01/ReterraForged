@@ -35,11 +35,11 @@ final class ReliefScan {
     }
 
     interface SplitGround extends Ground {
-        /** Can a path read the quadrants of this tile independently? */
+        /** May a path take this tile in smaller rectangles? */
         boolean divides(int x, int z);
 
-        /** Fills eight rows of eight columns with the same row stride as a full tile. */
-        void quarter(int x, int z, float[] base, float[] surface, int offset);
+        /** Fills a rectangle with the same row stride as a full tile. */
+        void part(int x, int z, int width, int height, float[] base, float[] surface, int offset);
     }
 
     // What makes a deep column count: a crest of the material, that and native excess, or native excess alone.
@@ -74,8 +74,7 @@ final class ReliefScan {
     private int outmost, open;
     // Tiles by absolute position. The table is open addressing with tile + 1, at most half full.
     private final long[] keys;
-    // The low four bits of the owner and directory say which quadrants are still missing. A scan belongs
-    // to one window of at most ReliefWindow.SIZE sites. Its tile offsets are multiples of 256.
+    // A tile carries its subdivision across sites. NaN in its native plane means unread; an outlet is -infinity.
     private static final int PENDING = 15;
     private final int[] owner, table;
     private final int[] directory = new int[DIRECTORY];
@@ -91,7 +90,7 @@ final class ReliefScan {
     // The search or the flood of the present low, which a pause interrupts: its columns around the anchor so far, how many
     // of them lie below the last crest, and the exits it has seen.
     private boolean seeking, flooding;
-    private int start, popped, inner, strict, ends;
+    private int start, popped, inner, strict;
     private float ceiling, spill;
     private final double[] change = new double[2], spline = new double[PRICED], fade = new double[PRICED];
 
@@ -247,11 +246,21 @@ final class ReliefScan {
             }
             while (rings[outmost] == 0) outmost--;
             long next = heap[rings[outmost] - 1];
+            int k = (int) next;
+            // Only seek() can take any witness. Follow the outward link first, leaving the
+            // other three on the stack for a dead end. The ordered flood still decides ties.
+            int dx = k % ROW - middleX, dz = k / ROW - middleZ;
+            int direction = Math.abs(dx) > Math.abs(dz) ? (dx < 0 ? -1 : 1) : (dz < 0 ? -ROW : ROW);
+            int previous = outmost;
+            int ahead = reach(k + direction);
+            if (ahead != DENSE) return ahead;
+            if (outmost > previous) continue;
             rings[outmost] = (int) (next >> 32);
             open--;
-            int k = (int) next;
             for (int side = 0; side < 4; side++) {
-                int answer = reach(side == 0 ? k - ROW : side == 1 ? k - 1 : side == 2 ? k + 1 : k + ROW);
+                int step = side == 0 ? -ROW : side == 1 ? -1 : side == 2 ? 1 : ROW;
+                if (step == direction) continue;
+                int answer = reach(k + step);
                 if (answer != DENSE) return answer;
             }
         }
@@ -293,7 +302,7 @@ final class ReliefScan {
         forget();
         ways = false;
         top = start / ROW;
-        popped = inner = strict = ends = size = crests = 0;
+        popped = inner = strict = size = crests = 0;
         offer(start);
     }
 
@@ -321,8 +330,17 @@ final class ReliefScan {
             }
             while (top <= below && (waiting[2 * top] | waiting[2 * top + 1]) == 0) top++;
             int k;
-            if (top <= below) k = first();
-            else {
+            if (top <= below) {
+                k = first();
+                // Only the first column below the ceiling can advance. Defer the heights beside
+                // a narrow escape until their turn. Before the heap can rise every waiting
+                // column has been priced, so it still contains every tied crest.
+                float level = elevation[fetch(k)];
+                if (level > ceiling) {
+                    if (!push(k, level)) return FULL;
+                    continue;
+                }
+            } else {
                 long next = pop();
                 k = (int) next & CODE;
                 float value = height(next);
@@ -334,7 +352,7 @@ final class ReliefScan {
             }
             popped++;
             if (inside(k)) list[inner++] = k;
-            if (ends > 0 && (rim(k) || !Float.isFinite(value(k)))) {
+            if (rim(k) || !Float.isFinite(value(k))) {
                 if (Float.isFinite(value(k))) dry = true;
                 return SETTLED;
             }
@@ -500,16 +518,11 @@ final class ReliefScan {
     }
 
     private boolean offer(int k) {
-        int p = fetch(k);
-        if (p < 0) return false;
+        int entry = k >> 15 << 7 | k >> 4 & 127;
+        if (directory[entry] < 0 && hold(entry) < 0) return false;
+        int p = slot(k);
         int bit = 1 << (p & 15);
         if ((marks[p >> 4] & bit) != 0) return true;
-        float value = elevation[p];
-        if (rim(k) || !Float.isFinite(value)) ends++;
-        if (value > ceiling) {
-            saw(k, p, bit);
-            return push(k, value);
-        }
         saw(k, p, bit | bit * WAITS);
         int row = k / ROW;
         waiting[2 * row + (k >> 10 & 1)] |= 1L << (k >> 4);
@@ -572,20 +585,20 @@ final class ReliefScan {
     // Only for columns whose tile the site already holds.
     private int slot(int k) { return (directory[k >> 15 << 7 | k >> 4 & 127] & ~PENDING) + (k >> 7 & 0xF0 | k & 15); }
 
+    private static final int ROWS = 1, COLUMNS = 2, QUARTER = 4;
+
     private int fetch(int k) {
         int entry = k >> 15 << 7 | k >> 4 & 127, start = directory[entry];
         if (start < 0 && (start = hold(entry)) < 0) return -1;
-        if ((start & PENDING) != 0) {
-            int x = k & 8, z = k / ROW & 8;
-            int quadrant = 1 << (x / 8 + 2 * (z / 8));
-            if ((start & quadrant) != 0) {
-                ((SplitGround) ground).quarter(((tileX + (entry & 127)) << 4) + x, ((tileZ + (entry >> 7)) << 4) + z,
-                    base, elevation, (start & ~PENDING) + z * EDGE + x);
-                owner[start / CELLS] ^= quadrant;
-                directory[entry] ^= quadrant;
-            }
+        int p = (start & ~PENDING) + (k >> 7 & 0xF0 | k & 15);
+        int shape = start & PENDING;
+        if (shape != 0 && Float.isNaN(base[p])) {
+            int width = shape == COLUMNS ? 1 : 8, height = shape == ROWS ? 1 : 8;
+            int x = k & (EDGE - width), z = k / ROW & (EDGE - height);
+            ((SplitGround) ground).part(((tileX + (entry & 127)) << 4) + x, ((tileZ + (entry >> 7)) << 4) + z,
+                width, height, base, elevation, (start & ~PENDING) + z * EDGE + x);
         }
-        return (start & ~PENDING) + (k >> 7 & 0xF0 | k & 15);
+        return p;
     }
 
     private int hold(int entry) {
@@ -606,9 +619,16 @@ final class ReliefScan {
             keys[tile] = key;
             table[at] = tile + 1;
             owner[tile] = site;
-            // A search follows a narrow way out. Floods and the square around the low usually fill a tile.
-            if (seeking && ground instanceof SplitGround split && split.divides(x << 4, z << 4)) owner[tile] |= PENDING;
-            else ground.load(x << 4, z << 4, base, elevation, tile * CELLS);
+            // A straight escape needs one strip. Once several columns have been visited
+            // per step outwards, take the wider batches of a flood.
+            if ((seeking || flooding) && ground instanceof SplitGround split && split.divides(x << 4, z << 4)) {
+                int dx = Math.abs((entry & 127) * EDGE + EDGE / 2 - middleX);
+                int dz = Math.abs((entry >> 7) * EDGE + EDGE / 2 - middleZ);
+                int reach = Math.max(dx, dz);
+                if (seeking && popped <= 4 * reach) owner[tile] |= dx > dz ? ROWS : COLUMNS;
+                else owner[tile] |= flooding && dz >= dx && popped <= 2 * dz ? COLUMNS : QUARTER;
+                Arrays.fill(base, tile * CELLS, (tile + 1) * CELLS, Float.NaN);
+            } else ground.load(x << 4, z << 4, base, elevation, tile * CELLS);
             held++;
         } else if ((owner[tile] & ~PENDING) != site) {
             owner[tile] = site | (owner[tile] & PENDING);

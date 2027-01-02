@@ -588,6 +588,32 @@ public final class GeodesicOwnershipStore implements AutoCloseable {
 			distance < 0 ? null : source, distance));
 	}
 
+	/** The other fifteen nodes of this cell and its ring must match the origin's owner and region. */
+	public boolean surrounds(int blockX, int blockZ, Point origin) throws IOException {
+		this.check();
+		aligned(blockX, blockZ);
+		if (origin.owner() == null) return false;
+		int step = GeodesicLandRegion.FINE_SPACING;
+		Page page = null;
+		long key = 0;
+		for (int dz = -step; dz <= 2 * step; dz += step) for (int dx = -step; dx <= 2 * step; dx += step) {
+			if (dx == 0 && dz == 0) continue;
+			int x = blockX + dx, z = blockZ + dz;
+			long next = pageKey(x, z);
+			if (page == null || key != next) {
+				key = next;
+				page = this.page(key);
+			}
+			var runs = page.runs;
+			int run = runs.find(localPoint(x, z));
+			if (run < 0 || runs.ownerAt(run) < 0) return false;
+			var owner = page.ownerRefs.get(runs.ownerAt(run));
+			var geometry = page.regions.get(runs.regionAt(run));
+			if (!owner.id.equals(origin.owner().id().value()) || !geometry.equals(origin.key())) return false;
+		}
+		return true;
+	}
+
 	/** -1 means unknown, never an assertion that a failed or absent field is unowned. */
 	public int coarseSample(int gridX, int gridZ) throws IOException {
 		this.check();

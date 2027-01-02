@@ -48,28 +48,6 @@ class PublicationProgressTest {
     }
 
     @Test
-    void shoreRecoveryReportsEachInteriorRow() {
-        var trace = new Trace();
-        var lake = GateFixtures.flatForm(0, new int[] {64, 64, 64, 64}, 72, 80);
-        var h = lake.header;
-        var lattice = new Lattice(h.width, h.height, h.spacing);
-        var ground = new float[lattice.size];
-        var land = new byte[lattice.size];
-        Arrays.fill(ground, 96f);
-        Arrays.fill(land, HydrologyInput.LAND);
-        var state = new ErosionState(lattice, ground, land, ground, ground, h.seaLevel);
-        state.lakeId.set(64 * h.width + 64, state.addLake(80, -1));
-
-        AdaptiveLakeShore.recover(new FluvialReader(lake), state, (x, z) -> 96, 1024, trace);
-
-        int rows = h.height - 2;
-        assertEquals(rows, trace.events.size());
-        for (int row = 1; row <= rows; row++) {
-            assertEquals(new Event(Step.SHORE, row, rows), trace.events.get(row - 1));
-        }
-    }
-
-    @Test
     void exactProfileReportsTheNextStationBatchDuringResolution() {
         var trace = new Trace();
         var flat = GateFixtures.flatForm(0, null, 0, 0, "c4Hydraulics", "1", "sideReach", "0", "freeboard", "2");

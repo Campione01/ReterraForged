@@ -2,6 +2,7 @@ package raccoonman.reterraforged.world.worldgen.biome.territory;
 
 import java.util.Comparator;
 import java.util.EnumSet;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -19,6 +20,8 @@ import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.biome.BiomeSource;
+import net.minecraft.world.level.biome.MultiNoiseBiomeSource;
 import net.minecraft.world.level.dimension.LevelStem;
 import raccoonman.reterraforged.data.worldgen.preset.PresetDimensionTypes;
 import raccoonman.reterraforged.data.worldgen.preset.PresetLevelStems;
@@ -33,9 +36,8 @@ import raccoonman.reterraforged.world.worldgen.cell.heightmap.Heightmap;
 
 /**
  * The biomes that the land of a new world can have, whose they are and where they would stand, before there is a world: read from the
- * registries of the Create World screen by the same code as in a world. A world can know more and less. Biomes that a mod offers only to a
- * running server are missing here, one that the world's biome source leaves out ({@link LandBiomes#within}) is still among these, and what a
- * mod places by a rule of its own ({@link LandBiomes.Kept}) stands in no place here.
+ * registries of the Create World screen by the same code as in a world. The list still names every installed offer. Where the source
+ * is known the preview draws only from its possible biomes, as the server does. Server-only rules remain unresolved.
  */
 final class InstalledBiomes implements BiomeOverview {
 	private static final String GAME = ResourceLocation.DEFAULT_NAMESPACE;
@@ -46,12 +48,12 @@ final class InstalledBiomes implements BiomeOverview {
 	private final List<Mod> mods;
 	private final boolean needsAServer;
 
-	private InstalledBiomes(LandBiomes land, HolderGetter<Biome> biomes, boolean needsAServer) {
+	private InstalledBiomes(LandBiomes installed, LandBiomes land, HolderGetter<Biome> biomes, boolean needsAServer) {
 		this.land = land;
 		this.biomes = biomes;
 		this.needsAServer = needsAServer;
 		// The list of the land knows whose table a biome comes from, so it goes before the names of the volcanic ones.
-		Map<ResourceKey<Biome>, List<LandBiome>> entries = Stream.concat(land.biomes().stream(), land.volcanic().stream())
+		Map<ResourceKey<Biome>, List<LandBiome>> entries = Stream.concat(installed.biomes().stream(), installed.volcanic().stream())
 			.collect(Collectors.groupingBy(LandBiome::biome, () -> new TreeMap<>(Comparator.comparing(biome -> biome.location().toString())), Collectors.toList()));
 		this.owners = entries.entrySet().stream().collect(Collectors.toUnmodifiableMap(Map.Entry::getKey, entry -> entry.getValue().getFirst().modId()));
 		Map<String, List<ResourceKey<Biome>>> byMod = new TreeMap<>(Map.of(GAME, List.of()));
@@ -64,12 +66,33 @@ final class InstalledBiomes implements BiomeOverview {
 	@Nullable
 	static InstalledBiomes read(RegistryAccess registries) {
 		var type = registries.registryOrThrow(Registries.DIMENSION_TYPE).getHolderOrThrow(PresetDimensionTypes.OVERWORLD);
-		BiomeOffers offers = LandBiomes.offers(registries, LevelStem.OVERWORLD, type, PresetLevelStems.overworldBiomes(registries));
+		BiomeSource source = PresetLevelStems.overworldBiomes(registries);
+		BiomeOffers offers = LandBiomes.offers(registries, LevelStem.OVERWORLD, type, source);
 		if (offers == null) {
 			return null;
 		}
 		LandBiomes land = BiomeHomes.find(registries.registryOrThrow(Registries.BIOME), offers);
-		return land.game().isEmpty() ? null : new InstalledBiomes(land, registries.lookupOrThrow(Registries.BIOME), offers.needsAServer());
+		if (land.game().isEmpty()) return null;
+		var possible = possible(registries, source, offers);
+		var preview = possible == null ? estimate(land, source, offers) : land.within(possible);
+		return new InstalledBiomes(land, preview, registries.lookupOrThrow(Registries.BIOME), possible == null);
+	}
+
+	/** Only the volcanic list can include biomes by name alone. A server rule for another biome gives them no place. */
+	private static LandBiomes estimate(LandBiomes land, BiomeSource source, BiomeOffers offers) {
+		if (land.volcanic().isEmpty()) return land;
+		var volcanic = land.volcanic().stream().filter(biome -> offers.places(biome.biome())
+			|| source.possibleBiomes().stream().anyMatch(holder -> holder.is(biome.biome()))).toList();
+		return new LandBiomes(land.biomes(), volcanic, land.game(), land.otherSurface(), land.kept(), land.caves());
+	}
+
+	@Nullable
+	private static Set<Holder<Biome>> possible(RegistryAccess registries, BiomeSource source, BiomeOffers offers) {
+		if (offers.needsAServer() || source.getClass() != MultiNoiseBiomeSource.class || !BiomeAuditSources.originalSource(registries, source)) return null;
+		var possible = new HashSet<>(source.possibleBiomes());
+		if (possible.isEmpty() || possible.stream().anyMatch(holder -> holder.unwrapKey().isEmpty())) return null;
+		offers.addRegionBiomes(registries.registryOrThrow(Registries.BIOME), possible);
+		return possible;
 	}
 
 	/** With the volcanic biomes, which obey the settings of their mod as well. */
@@ -102,7 +125,8 @@ final class InstalledBiomes implements BiomeOverview {
 
 			@Override
 			public ResourceKey<Biome> biome(Cell cell, BiomeGround.Frame frame, int x, int z) {
-				return key(surface.surfaceBiome(cell, heightmap, BiomeGround.preview(cell, heightmap, frame, x, z)));
+				return key(surface.surfaceBiome(cell, heightmap, BiomeGround.preview(cell, heightmap, frame, x, z),
+					false, frame.worldX(x), frame.worldZ(z)));
 			}
 
 			private ResourceKey<Biome> key(Holder<Biome> biome) {

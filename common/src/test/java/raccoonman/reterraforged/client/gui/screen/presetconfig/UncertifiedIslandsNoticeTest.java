@@ -9,6 +9,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -20,6 +21,7 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Presets;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialWorldPolicy;
+import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.hydrology.ComputationProfile;
 import raccoonman.reterraforged.world.worldgen.hydrology.FluvialInputFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.IslandDomainFingerprint;
@@ -42,6 +44,11 @@ import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPrep
  * and a skip that is left has no other mode to fall back to.
  */
 class UncertifiedIslandsNoticeTest {
+	@BeforeAll
+	static void bootstrap() {
+		TestContexts.bootstrapMinecraft();
+	}
+
 	private static final long SEED = 42L;
 
 	@Test

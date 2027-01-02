@@ -153,6 +153,9 @@ public final class SurfaceBiomesProbe {
 	public static void main(String[] args) throws Exception {
 		TestContexts.bootstrapMinecraft();
 		var program = new SurfaceBiomesProbe();
+		try (World planner = program.new World(TestContexts.withRules(TestContexts.preset(), WorldRules.CURRENT), false)) {
+			planner.coldPlannerRead();
+		}
 		try (World created = program.new World(managed(), false); World modded = program.new World(managed(), true)) {
 			program.temperateFootAndSnowySummit(SurfaceBiomes.of(created.state));
 			program.landIsShared(created);
@@ -168,14 +171,19 @@ public final class SurfaceBiomesProbe {
 			program.placingRingsLeavesNothingForGeneration(created);
 			program.otherModsKeepTheirPlacements(created, modded);
 			program.biomesInsideOthersStayWhereTheirModPutsThem(created, modded);
+			CaveBordersProbe.rebind(created.state, program.biomes.asLookup(), () -> program.chunksHaveWhatTheSourceSays(created));
 			created.close();
 			assertNull(SurfaceBiomes.of(created.state), "a closed dimension");
 		}
 		try (World withoutHydrology = program.new World(managed(), false, Level.OVERWORLD, null)) {
 			program.aFinishedTileCountsAtOnce(withoutHydrology);
+			withoutHydrology.ordinaryPlannerRead();
 		}
-		try (World existing = program.new World(TestContexts.preset(), false)) {
+		try (World existing = program.new World(TestContexts.preset(), false); World off = program.new World(CaveBordersProbe.unmanaged(), false, Level.OVERWORLD, null)) {
 			program.theBiomeSourceDecidesAlone(existing);
+			program.theBiomeSourceDecidesAlone(off);
+			existing.ordinaryPlannerRead();
+			off.ordinaryPlannerRead();
 		}
 		var elsewhere = ResourceKey.create(Registries.DIMENSION, ResourceLocation.parse("other_mod:land"));
 		try (World other = program.new World(managed(), false, elsewhere, new Lakes())) {
@@ -819,6 +827,40 @@ public final class SurfaceBiomesProbe {
 
 		Holder<Biome> biome(Place place) {
 			return this.source.getNoiseBiome(place.quartX(), place.quartY(), place.quartZ(), this.state.sampler());
+		}
+
+		void ordinaryPlannerRead() {
+			var place = new Place(917, 16, 302);
+			Holder<Biome> planned;
+			try (var call = HydrologySearch.roadBiome()) {
+				planned = this.biome(place);
+			}
+			assertSame(this.biome(place), planned);
+		}
+
+		void coldPlannerRead() {
+			var tiles = this.context().generatorContext().cache;
+			var climate = ManagedClimate.of(this.state.sampler());
+			assertNotNull(climate.biomes());
+			// Cross several climate belts. A whole row can have competing draws for the same height.
+			for (int i = 0; i < 4096; i++) {
+				int x = 128 + (i % 64) * 256, z = 1568 - (i / 64) * 256;
+				var place = new Place(x >> 2, 16, z >> 2);
+				Holder<Biome> planned;
+				try (var call = HydrologySearch.roadBiome()) {
+					var independent = climate.roadBiome(place.quartX(), place.quartY(), place.quartZ());
+					if (independent == null) continue;
+					planned = this.biome(place);
+					assertSame(independent, planned);
+				}
+				assertNull(tiles.provideAtChunkIfPresent(x >> 4, z >> 4), "planner generated a tile");
+				assertNotNull(HydrologySearch.roadCost(() -> this.biome(place)));
+				assertNull(tiles.provideAtChunkIfPresent(x >> 4, z >> 4), "path cost generated a tile");
+				assertSame(planned, this.biome(place));
+				assertNotNull(tiles.provideAtChunkIfPresent(x >> 4, z >> 4), "the ordinary reader must still load its tile");
+				return;
+			}
+			throw new AssertionError("No cold planner answer in the survey");
 		}
 
 		/** The surface of columns all over the land and the sea, one after the other: each takes a tile of its own, which is there while it is looked at. */

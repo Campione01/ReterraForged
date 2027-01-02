@@ -31,7 +31,7 @@ class EpochLedgerTest {
         var solved = HydrologySolver.solveForPublication(run.input);
         assertEquals(run.input.erosion.steps, run.epochs);
         assertTrue(run.conditioned > 0);
-        assertEquals(List.of("network", "belt planing", "stored form", "shore"), run.stages);
+        assertEquals(List.of("network", "belt planing", "stored form", "packed"), run.stages);
         run.count("result", solved.state);
         int n = run.input.rain.length;
         var routing = solved.solve.routing;
@@ -127,7 +127,7 @@ class EpochLedgerTest {
             if (fraction == 0 && (stage.equals("network") || stage.equals("belt planing") || stage.equals("stored form"))) look(stage);
         }
 
-        @Override void atShore() { look("shore"); }
+        @Override void atPack() { look("packed"); }
 
         private void look(String stage) {
             stages.add(stage);

@@ -25,6 +25,13 @@ public final class PresetEditorSession implements AutoCloseable {
 	/** The {@link PresetLibrary#key} of the preset the last editor had open, with which the next one opens; null before the first. */
 	@Nullable
 	String openPreset;
+	/** The seed of the last editor, if Create World did not get it; null for none. */
+	@Nullable
+	UnappliedSeed unappliedSeed;
+
+	/** A seed that only the editor had, and that of Create World at the time. With another seed there now, the player has gone on with that one. */
+	record UnappliedSeed(long editor, long createWorld) {
+	}
 
 	PresetEditorSession(FluvialPreviewCoordinator coordinator, Supplier<RealisticPreparation> preparations) {
 		this.coordinator = coordinator;

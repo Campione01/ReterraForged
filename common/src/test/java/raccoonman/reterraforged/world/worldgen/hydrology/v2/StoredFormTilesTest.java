@@ -70,6 +70,37 @@ class StoredFormTilesTest {
     }
 
     @Test
+    void theSupportOfABlockIsTheUnionOfItsSixteenNodes() {
+        int edge = StoredForm.EDGE;
+        var random = new Random(17);
+        for (int every : new int[]{1, 9, 400}) {
+            var marks = new byte[edge * edge];
+            for (int i = 0; i < marks.length; i++) if (random.nextInt(every) == 0) marks[i] = (byte) random.nextInt();
+            var expected = new byte[edge * edge];
+            for (int b = 0; b + 3 < edge; b++) {
+                for (int a = 0; a + 3 < edge; a++) {
+                    for (int k = 0; k < 16; k++) expected[b * edge + a] |= marks[(b + k / 4) * edge + a + k % 4];
+                }
+            }
+            assertArrayEquals(expected, StoredForm.supportOr(marks), "one of " + every);
+        }
+        // The belt adds its own bit, also to nodes without a mark.
+        for (var tile : build(null, true)) {
+            if (tile == null || tile.support2 == null) continue;
+            for (int b = 0; b + 3 < edge; b++) {
+                for (int a = 0; a + 3 < edge; a++) {
+                    int union = 0;
+                    for (int k = 0; k < 16; k++) {
+                        int e = (b + k / 4) * edge + a + k % 4;
+                        union |= (tile.flags2 == null ? 0 : tile.flags2[e]) | (tile.beltCorrection != null && tile.beltCorrection[e] != 0 ? StoredForm.SUPPORT_BELT : 0);
+                    }
+                    assertEquals((byte) union, tile.support2[b * edge + a]);
+                }
+            }
+        }
+    }
+
+    @Test
     void theFirstTileWithAValueOutOfRangeIsRefused() {
         dz[2 * StoredForm.TILE + 5] = 7.0e6f;
         dz[(StoredForm.TILE + 9) * WIDTH + 3] = 9.0e6f;

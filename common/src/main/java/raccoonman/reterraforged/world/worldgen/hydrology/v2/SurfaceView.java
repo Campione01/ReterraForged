@@ -21,7 +21,7 @@ public final class SurfaceView {
         }
     }
 
-    public enum Stage { SAMPLING, EVOLUTION, SHORE, FINAL, Q4_TRIAL, Q4_FINAL, PUBLISHED }
+    public enum Stage { SAMPLING, EVOLUTION, FINAL, Q4_TRIAL, Q4_FINAL, PUBLISHED }
 
     /** Filter and publication dependencies. The layout includes tile dimensions and boundary rules. */
     public record Context(Stage stage, String ownerKey, String overlayHash, String filterVersion, String layout,

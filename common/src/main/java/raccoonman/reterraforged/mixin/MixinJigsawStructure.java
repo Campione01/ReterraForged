@@ -23,6 +23,7 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
 import raccoonman.reterraforged.world.worldgen.structure.PresetStructurePlacement;
+import raccoonman.reterraforged.world.worldgen.structure.VillageSupport;
 
 @Mixin(JigsawStructure.class)
 abstract class MixinJigsawStructure {
@@ -35,9 +36,11 @@ abstract class MixinJigsawStructure {
 			Holder<StructureTemplatePool> pool, Optional<ResourceLocation> name, int depth, BlockPos origin,
 			boolean expand, Optional<Heightmap.Types> projection, int radius, PoolAliasLookup aliases,
 			DimensionPadding padding, LiquidSettings liquids, Operation<Optional<Structure.GenerationStub>> original) {
-		return PresetStructurePlacement.place((Structure) (Object) this, context, origin, padding,
+		Structure structure = (Structure) (Object) this;
+		return PresetStructurePlacement.place(structure, context, origin, padding,
 			() -> startHeight.sample(context.random(), new WorldGenerationContext(context.chunkGenerator(), context.heightAccessor())),
 			pos -> original.call(context, pool, name, depth, pos, expand, projection, radius,
-				origin.equals(pos) ? aliases : PoolAliasLookup.create(poolAliases, pos, context.seed()), padding, liquids));
+				origin.equals(pos) ? VillageSupport.forStart(structure, context, aliases) : PoolAliasLookup.create(poolAliases, pos, context.seed()),
+				padding, liquids));
 	}
 }

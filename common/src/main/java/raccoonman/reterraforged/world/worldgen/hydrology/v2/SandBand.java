@@ -11,6 +11,11 @@ public final class SandBand {
 
     static int cover(FluvialReader r, BlockSample out, int x, int z, int type, int stream, int q, double t,
                      double row, double width, int shift) {
+        if (width < 5 && FallRules.enabled(r.rp) && out.landform == BlockSample.BANK
+                && out.distanceToWater < 2 && out.height - out.edgeLevel < 2 && !out.cliffBand
+                && ColumnClass.place(out.columnClass) == ColumnClass.PLACE_NONE
+                && (out.columnClass & (ColumnClass.HARD_SIDE | ColumnClass.GULLY | ColumnClass.LEDGE)) == 0
+                && BrookCourse.low(r.v.table, stream, row, shift != 0)) return SOIL;
         if (type != RiverTypes.DESERT_GUEST && type != RiverTypes.MEANDERING
                 && type != RiverTypes.POOL_RIFFLE && type != RiverTypes.BRAIDED) return 0;
         if (!out.owned || out.waterSegment >= 0 || Double.isFinite(out.water) || !Double.isFinite(out.edgeLevel)
@@ -23,35 +28,39 @@ public final class SandBand {
                 && place != ColumnClass.PLACE_SCREE) return 0;
         var v = r.v;
         var table = v.table;
-        double across = RiverSection.offset(v, q, t, x, z);
+        double across = place == ColumnClass.PLACE_BAR ? RiverSection.offset(v, q, t, x, z) : 0;
         if (place == ColumnClass.PLACE_BAR && Double.isFinite(RiverSection.island(table, stream, row, across))) return 0;
+        double rise = Math.floor(out.height) - Math.floor(out.edgeLevel);
+        if (type != RiverTypes.DESERT_GUEST && (rise > 2 || width < 8 && place != ColumnClass.PLACE_SCREE)) return 0;
         boolean right = shift != 0;
         int cause = RiverSection.feature(table, stream, row, right);
         if (cause == RiverTable.CAUSE_SPIT || cause == RiverTable.CAUSE_ROCK || cause == RiverTable.CAUSE_ROOTS) return 0;
-        double rise = Math.floor(out.height) - Math.floor(out.edgeLevel);
-        if (type != RiverTypes.DESERT_GUEST && (rise > 2 || width < 8 && place != ColumnClass.PLACE_SCREE)) return 0;
 
         // An attached point bar is dry inside the nominal channel. Its stored distance is zero across the whole beach.
         double distance = out.distanceToWater;
         if (cause == RiverTable.CAUSE_BAR || place == ColumnClass.PLACE_BAR) {
             double half = RiverSection.halfWidth(width, r.rp.minHalfWidth);
+            if (place != ColumnClass.PLACE_BAR) across = RiverSection.offset(v, q, t, x, z);
             double edge = RiverSection.edge(table, stream, row, half, across, right);
             distance = Math.max(0, right ? across - edge : edge - across);
         }
+        boolean scree = place == ColumnClass.PLACE_SCREE && type != RiverTypes.DESERT_GUEST;
+        if (!scree && (rise < -1 || rise > 0)) return SOIL;
         double along = r.arcAt[q] + t * (r.arcAt[q + 1] - r.arcAt[q]);
         int first = v.start[stream], end = v.start[stream + 1];
-        int i = (int) row, j = Math.min(i + 1, table.start[stream + 1] - 1);
-        double deep = (table.deepAt[i] + (row - i) * (table.deepAt[j] - table.deepAt[i])) * RiverTable.DEEP_AT_SHARE;
-        double turn = turn(v, r.arcAt, first, end, q, t, along, width);
         int seed = Math.round(v.x[first]) * 73856093 ^ Math.round(v.z[first]) * 19349663 ^ shift * 977;
         double lobe = ValueNoise.along(seed, along / Math.clamp(width, 11, 32));
         double ripple = ValueNoise.at(seed + 73, (3.0 * x + 4.0 * z) / 28, (4.0 * x - 3.0 * z) / 28) - 0.5;
         // Keep the loose foot of a slope narrow where the apron meets a flat bank.
-        if (place == ColumnClass.PLACE_SCREE && type != RiverTypes.DESERT_GUEST) {
-            return distance > 2 + 3 * lobe + ripple ? SOIL : 0;
-        }
+        if (scree) return distance > 2 + 3 * lobe + ripple ? SOIL : 0;
+        int i = (int) row, j = Math.min(i + 1, table.start[stream + 1] - 1);
+        double deep = (table.deepAt[i] + (row - i) * (table.deepAt[j] - table.deepAt[i])) * RiverTable.DEEP_AT_SHARE;
+        double turn = turn(v, r.arcAt, first, end, q, t, along, width);
         double beach = width(width, right ? turn : -turn, right ? deep : -deep, lobe, ripple);
-        return rise >= -1 && rise <= 0 && distance < beach ? BEACH : SOIL;
+        if (rise >= -1 && rise <= 0 && distance < beach) return BEACH;
+        if (r.rp.softWaters && rise == 0 && distance <= 1 && place == ColumnClass.PLACE_NONE
+                && DepositEdge.isolated(r, stream, x, z, out)) return BEACH;
+        return SOIL;
     }
 
     // A positive turn puts the bar on the right. A pool toward this bank takes room away from the beach.

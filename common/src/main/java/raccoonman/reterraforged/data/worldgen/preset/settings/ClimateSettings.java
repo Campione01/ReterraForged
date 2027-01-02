@@ -12,6 +12,7 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.SnowLayerSettings.
 import raccoonman.reterraforged.world.worldgen.noise.NoiseUtil;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noises;
+import raccoonman.reterraforged.world.worldgen.noise.module.OctaveCount;
 
 public class ClimateSettings {
 	public static final Codec<ClimateSettings> CODEC = RecordCodecBuilder.create(instance -> instance.group(
@@ -160,7 +161,7 @@ public class ClimateSettings {
     	public static final Codec<BiomeNoise> CODEC = RecordCodecBuilder.create(instance -> instance.group(
     		EdgeType.CODEC.fieldOf("type").forGetter((o) -> o.type),
     		Codec.INT.fieldOf("scale").forGetter((o) -> o.scale),
-    		Codec.INT.fieldOf("octaves").forGetter((o) -> o.octaves),
+			OctaveCount.FIELD.forGetter((o) -> o.octaves),
     		Codec.FLOAT.fieldOf("gain").forGetter((o) -> o.gain),
     		Codec.FLOAT.fieldOf("lacunarity").forGetter((o) -> o.lacunarity),
     		Codec.INT.fieldOf("strength").forGetter((o) -> o.strength)

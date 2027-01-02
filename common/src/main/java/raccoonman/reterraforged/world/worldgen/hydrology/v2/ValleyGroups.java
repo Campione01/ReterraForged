@@ -144,6 +144,9 @@ class ValleyGroups {
     private final long limit;
     private int runs, prepared, dropped, most;
     private long columns, cells, cellBytes, trialBytes;
+    // Each window counts when it has been prepared for the first time and when its group is closed. The coordinator reads
+    // this without the lock.
+    private volatile int settled;
 
     ValleyGroups(ReliefCrew crew, ValleySection section, ValleyGradeProjection.Counts stats) {
         this.crew = crew;
@@ -184,7 +187,9 @@ class ValleyGroups {
         waiting.clear();
         waiting.addAll(ordered);
         long all = 0;
+        int windows = 0;
         for (var job : waiting) {
+            windows += job.panels.length;
             for (var window : job.group.windows) {
                 all += ValleyWindow.bytes(window.radius) + ValleyPanel.most(columns(window.radius));
             }
@@ -196,6 +201,20 @@ class ValleyGroups {
         borrow(lenses + free);
         free -= reused;
         for (int lane = 0; lane < lanes.length; lane++) lanes[lane] = new Lane(lane);
+        PublicationProgress.following(stats.inputs.control(), PublicationProgress.Step.GROUPS, () -> settled, 2 * windows, this::solveAll);
+        assert stored == 0 && room() == borrowed - lenses : "Valley groups end with " + room() + " free bytes";
+        idle.clear();
+        Arrays.fill(lanes, null);
+        crew.giveBack(borrowed);
+        stats.prefilled += columns;
+        if (stats.log) {
+            System.err.println("RTF_PITS_PROJECTION origin=" + section.origin() + " lanes=" + lanes.length + " runs=" + runs
+                + " prepared=" + prepared + " dropped=" + dropped + " atOnce=" + most + " columns=" + columns
+                + " cells=" + cells + " cellBytes=" + cellBytes + " trialBytes=" + trialBytes + " borrowed=" + borrowed);
+        }
+    }
+
+    private void solveAll() {
         while (!waiting.isEmpty() || !begun.isEmpty()) {
             borrow(loan);
             free += loan;
@@ -207,16 +226,6 @@ class ValleyGroups {
             // A lane ends its unit with every window it leaves, and a wide one has up to 25 strips. A unit that finds
             // nothing to do costs next to nothing.
             crew.run(lanes.length, 32 * open, (lane, unit) -> turn(lanes[lane]));
-        }
-        assert stored == 0 && room() == borrowed - lenses : "Valley groups end with " + room() + " free bytes";
-        idle.clear();
-        Arrays.fill(lanes, null);
-        crew.giveBack(borrowed);
-        stats.prefilled += columns;
-        if (stats.log) {
-            System.err.println("RTF_PITS_PROJECTION origin=" + section.origin() + " lanes=" + lanes.length + " runs=" + runs
-                + " prepared=" + prepared + " dropped=" + dropped + " atOnce=" + most + " columns=" + columns
-                + " cells=" + cells + " cellBytes=" + cellBytes + " trialBytes=" + trialBytes + " borrowed=" + borrowed);
         }
     }
 
@@ -551,6 +560,7 @@ class ValleyGroups {
             case COMPOSED -> {
                 visit.step = Step.TRY;
                 prepared++;
+                if (visit.window.trials == 0) settled++;
                 columns += columns(visit.window.radius);
                 cells += visit.cells;
                 cellBytes += visit.bytes;
@@ -618,6 +628,7 @@ class ValleyGroups {
 
     private void finish(Job job) {
         begun.remove(job);
+        settled += job.panels.length;
         for (long bytes : job.given) free += bytes;
         free += job.stored + job.group.rows.bytes();
         stored -= job.stored;

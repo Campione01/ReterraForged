@@ -30,7 +30,7 @@ public final class ChannelStarts {
             : environment.density;
         originX = in.originX;
         originZ = in.originZ;
-        base = environment != null && environment.strata != null ? in.baseElevation : null;
+        base = in.baseElevation;
         rock = in.erodibility;
         marked = new BitSet(draw ? in.width * in.height : 0);
     }
@@ -44,16 +44,19 @@ public final class ChannelStarts {
         if (state.starts == null) state.starts = new ChannelStarts(in, true);
         // The first selection identifies channels. A diverted reach may lose its last channel donor.
         do {
-            state.starts.rebuild(state, flow, in.control, pruneDrySinks);
+            state.starts.rebuild(state, flow, in.control, pruneDrySinks, null);
         } while (ChannelCrossings.join(state, flow, state.starts.marked, in.control));
     }
 
-    void rebuild(ErosionState state, FlowRouting flow, SolveControl control) {
-        rebuild(state, flow, control, false);
+    void reroute(ErosionState state, FlowRouting flow, SolveControl control, BitSet drainage) {
+        rebuild(state, flow, control, false, drainage);
+        SourceGround.gather(base, state, flow, control, drainage);
     }
 
-    private void rebuild(ErosionState state, FlowRouting flow, SolveControl control, boolean pruneDrySinks) {
-        marked.clear();
+    private void rebuild(ErosionState state, FlowRouting flow, SolveControl control, boolean pruneDrySinks, BitSet drainage) {
+        if (drainage == null) marked.clear();
+        else marked.andNot(drainage);
+        if (state.glaciers != null) state.glaciers.emerge(state, flow, marked);
         for (int i = flow.stackSize - 1; i >= 0; i--) {
             if ((i & 65535) == 0) control.check();
             int node = flow.stack[i], next = flow.receiver[node];
@@ -63,8 +66,10 @@ public final class ChannelStarts {
             }
             if (NodeFlags.fixed(state.flags[node])) continue;
             if (!marked.get(node)) {
+                if (drainage != null && !drainage.get(node)) continue;
                 double area = flow.area[node];
                 if (area < MIN_AREA / density || area < trunk() && area < threshold(state, node)) continue;
+                if (state.glaciers != null && state.glaciers.underneath(node)) continue;
                 marked.set(node);
             }
             if (!NodeFlags.fixed(state.flags[next])) marked.set(next);
@@ -101,6 +106,9 @@ public final class ChannelStarts {
 
     public boolean drawn(int node) { return marked.get(node); }
 
+    /** The marks themselves. Only {@link SourceGround} adds to them. */
+    BitSet nodes() { return marked; }
+
     public void drop(int node) { marked.clear(node); }
 
     double trunk() { return TRUNK / density; }
@@ -126,15 +134,16 @@ public final class ChannelStarts {
     }
 
     /** The derivative of the 3 by 3 smoothed ground across a lattice cell. */
-    public static double slope(ErosionState state, int node) {
-        int w = state.lattice.width;
-        float[] h = state.z;
+    public static double slope(ErosionState state, int node) { return slope(state.z, state.lattice, node); }
+
+    static double slope(float[] h, Lattice lattice, int node) {
+        int w = lattice.width;
         double east = 0, south = 0;
         for (int d = -1; d <= 1; d++) {
             east += (double) h[node + d * w + 1] - h[node + d * w - 1];
             south += (double) h[node + w + d] - h[node - w + d];
         }
-        return Math.sqrt(east * east + south * south) / (6 * state.lattice.spacing);
+        return Math.sqrt(east * east + south * south) / (6 * lattice.spacing);
     }
 
     private int x(ErosionState state, int i) { return (int) Math.round(originX + i % state.lattice.width * state.lattice.spacing); }
@@ -152,7 +161,7 @@ public final class ChannelStarts {
     }
 
     public boolean leaking(ErosionState state, int node) {
-        if (base == null) return false;
+        if (environment == null || environment.strata == null) return false;
         int top = (int) Math.floor(base[node]);
         int bed = (int) Math.floor(state.z[node] - 2);
         return environment.strata.blockAt(x(state, node), z(state, node), top, bed) == NativeStrata.Material.DIORITE;

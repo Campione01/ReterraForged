@@ -24,6 +24,7 @@ import com.mojang.serialization.Lifecycle;
 import net.minecraft.core.MappedRegistry;
 import net.minecraft.core.RegistrationInfo;
 import raccoonman.reterraforged.data.worldgen.preset.PresetTerrainTypeNoise;
+import raccoonman.reterraforged.data.worldgen.preset.settings.ContinentType;
 import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.IslandGenerationMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
@@ -37,6 +38,7 @@ import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.continent.Continent;
 import raccoonman.reterraforged.world.worldgen.cell.continent.ContinentLerper2;
 import raccoonman.reterraforged.world.worldgen.cell.continent.ContinentLerper3;
+import raccoonman.reterraforged.world.worldgen.cell.continent.advanced.AdvancedContinentGenerator;
 import raccoonman.reterraforged.world.worldgen.cell.rivermap.Rivermap;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.Blender;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
@@ -45,6 +47,7 @@ import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.OceanPopul
 import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.TerrainPopulator;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.region.RegionLerper;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.region.RegionSelector;
+import raccoonman.reterraforged.world.worldgen.noise.module.CensusNoiseBatch;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noises;
 
@@ -55,6 +58,46 @@ class CensusTerrainBatchTest {
     @BeforeAll
     static void bootstrap() {
         TestContexts.bootstrapMinecraft();
+    }
+
+    @Test
+    void bothContinentAxesUseTheWideSixthOctaveFromRulesNine() {
+        for (int rules : new int[] {8, 9}) {
+            var preset = TestContexts.withRules(TestContexts.preset(), rules);
+            var settings = preset.world().continent;
+            settings.continentType = ContinentType.MULTI_IMPROVED;
+            settings.continentScale = 100;
+            settings.continentNoiseOctaves = 6;
+            settings.continentNoiseLacunarity = 10;
+            settings.continentNoiseGain = 0.5F;
+            settings.continentSkipping = settings.continentSizeVariance = 0;
+            var world = context(preset, 0);
+            try {
+                var continent = (AdvancedContinentGenerator) world.generator.getHeightmap().continent();
+                var warp = continent.censusWarp();
+                float x = 13_500_000F;
+                float wx = warp.getX(x, 0, 0), wz = warp.getZ(x, 0, 0);
+                var cell = new Cell();
+                continent.apply(cell, x, 0);
+                if (rules == 8) {
+                    assertTrue(Float.isNaN(wx));
+                    assertTrue(Float.isNaN(wz));
+                    assertEquals(-1, cell.continentCellX);
+                    assertEquals(-1, cell.continentCellZ);
+                } else {
+                    assertTrue(Float.isFinite(wx));
+                    assertTrue(Float.isFinite(wz));
+                    assertTrue(Math.abs(cell.continentCellX - 33_750) <= 2);
+                    assertTrue(Math.abs(cell.continentCellZ) <= 2);
+                    float[] u = new float[1], v = new float[1];
+                    new CensusNoiseBatch(1).warp(warp, new float[] {x}, new float[] {0}, 0, 1, u, v);
+                    assertEquals(wx, u[0]);
+                    assertEquals(wz, v[0]);
+                }
+            } finally {
+                world.close();
+            }
+        }
     }
 
 	@Test
@@ -122,6 +165,22 @@ class CensusTerrainBatchTest {
 		org.junit.jupiter.api.Assumptions.assumeTrue(file != null && !file.isBlank());
 		var json = JsonParser.parseString(Files.readString(Path.of(file)));
 		compareNative(Preset.DIRECT_CODEC.parse(JsonOps.INSTANCE, json).getOrThrow());
+	}
+
+	@Test
+	void stretchedLandAndShelfMatchThePointSampler() throws Exception {
+		var preset = TestContexts.preset().forNewWorld();
+		preset.terrain().general.globalHorizontalScale = 4;
+		preset.terrain().general.extendedRelief = true;
+		preset.terrain().general.regionalMountainVariation = 0.5F;
+		preset.terrain().mountains.horizontalScale = 2.0F;
+		preset.terrain().volcano.horizontalScale = 2.0F;
+		preset.island().enableArchipelago = true;
+		preset.island().generationMode = IslandGenerationMode.ENHANCED;
+		preset.island().islandSize = 400;
+		preset.island().islandDensity = 0.9F;
+		assertTrue(preset.subOctaveDetailEnabled());
+		compareNative(preset);
 	}
 
 	private Cell[] compareNative(Preset preset) throws IllegalAccessException {

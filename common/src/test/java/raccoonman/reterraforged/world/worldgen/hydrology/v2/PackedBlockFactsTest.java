@@ -48,7 +48,7 @@ public class PackedBlockFactsTest {
 
     @FunctionalInterface
     interface Dressing {
-        List<Column> finish(StoredForm form, ErosionState state, List<Column> rows, AdaptiveLakeShore.OwnedBase base,
+        List<Column> finish(StoredForm form, ErosionState state, List<Column> rows, OwnedBase base,
                             Round6Contracts.Quantizer quantizer, SolveControl control);
     }
 
@@ -447,7 +447,7 @@ public class PackedBlockFactsTest {
         @Override public void stage(String name) {}
     }
 
-    private static class Ledger implements BlockCompositionAssembly.Lease, AdaptiveLakeShore.OwnedBase {
+    private static class Ledger implements BlockCompositionAssembly.Lease, OwnedBase {
         private final Map<String, Long> parts = new HashMap<>();
         private final List<Long> heights = new ArrayList<>();
         private int grants, deny = -1;

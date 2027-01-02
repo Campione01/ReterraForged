@@ -8,7 +8,7 @@ import java.util.function.LongConsumer;
 
 import static raccoonman.reterraforged.world.worldgen.hydrology.v2.CourseLine.*;
 
-/** Fit the last turns to the actual bed after both banks and the confluences have their final widths.
+/** Fit the last turns to the bed once the confluences are drawn. {@link CourseBanks} then asks the finished line where it bends.
  * A refused approach retains its receiving station, not a chain of fixed lattice links leading to it. */
 final class CourseRound {
     private final int river, end, tail;
@@ -22,7 +22,7 @@ final class CourseRound {
     private final BitSet moved = new BitSet();
     private int clearSegment = -1;
 
-    static CourseNeighbours finish(List<RiverCourses.River> original, Drawn[] drawn, CourseJoins joined, BitSet kept,
+    static void finish(List<RiverCourses.River> original, Drawn[] drawn, CourseJoins joined, BitSet kept,
                                     CourseRules rules, Ground ground, RowParallel workers, LongConsumer scratch, SolveControl control) {
         int count = original.size();
         long room = CourseBanks.bytes(original, drawn) + AdaptiveLeaves.arrayBytes(4L * count);
@@ -96,7 +96,6 @@ final class CourseRound {
             joined.rounding += CourseAngles.finish(original, joined, order, kept, control);
         }
         joined.checkContacts();
-        return bands;
     }
 
     static int apply(int k, RiverCourses.River river, CourseRules rules, Ground ground, CourseNeighbours bands, CourseJoins joined) {
@@ -135,6 +134,8 @@ final class CourseRound {
     private int round(int seed, double[][] ordinary) {
         CourseShoulders.plan(line, end, arc, seed, fixed, dx, dz);
         CourseCleft.betweenPins(line, fixed, end, arc, rules.node, dx, dz);
+        double[] room = new double[end + 1];
+        Arrays.fill(room, 1);
         for (int i = 1; i < end; i++) {
             double move = Math.hypot(dx[i], dz[i]);
             if (move == 0) continue;
@@ -142,10 +143,12 @@ final class CourseRound {
             var point = new CourseNeighbours.Station(river, arc[i], rules.farArm(w), line[X][i], line[Z][i], line[WATER][i]);
             double space = bands.free(point, half + 2 * move) - half;
             // Two neighbours may both advance. Each gets at most its own half of the gap.
-            share[i] = Math.clamp(space / (2 * move), 0, 1);
-            share[i] = Math.min(share[i], CourseCleft.share(ordinary, line, i, dx[i], dz[i], rules, ground));
-            place(i);
+            room[i] = Math.clamp(space / (2 * move), 0, 1);
+            room[i] = Math.min(room[i], CourseCleft.share(ordinary, line, i, dx[i], dz[i], rules, ground));
         }
+        // The walls of a cleft begin at one station. The line gives way to them over a width, not from one station to the next.
+        System.arraycopy(ChannelNetwork.envelope(room, Arrays.copyOf(arc, end + 1), line[WIDTH]), 0, share, 0, end + 1);
+        for (int i = 1; i < end; i++) if (dx[i] != 0 || dz[i] != 0) place(i);
         fit();
         for (int r = X; r <= BED; r++) if (trial[r] != line[r]) System.arraycopy(trial[r], 0, line[r], 0, end + 1);
         int elbows = 0;
@@ -180,14 +183,12 @@ final class CourseRound {
             if (check.isEmpty()) {
                 int bad = joined == null ? -1 : joined.conflict(river, trial, moved);
                 if (bad < 0) return;
+                cursor = end;
                 for (int j = bad; j <= bad + 1; j++) {
                     if (!moved.get(j)) continue;
-                    share[j] *= 0.5;
-                    place(j);
-                    if (tail >= 0 && j >= tail) recertify = true;
+                    recertify |= ease(j, 0.5 * share[j], check);
+                    cursor = Math.min(cursor, check.nextSetBit(0));
                 }
-                cursor = Math.max(0, bad - 1);
-                check.set(cursor, Math.min(end + 1, bad + 3));
             }
             if (recertify) {
                 recertify = false;
@@ -196,15 +197,12 @@ final class CourseRound {
                 boolean displaced = moved.nextSetBit(tail) >= 0;
                 if (!joined.contact(river, tail, trial, displaced)) {
                     if (!displaced) throw new IllegalStateException("Receiver moved past the kept end of river " + river);
-                    for (int j = moved.nextSetBit(tail); j >= 0; j = moved.nextSetBit(j + 1)) {
-                        share[j] *= 0.5;
-                        place(j);
-                    }
+                    halveTail(check);
                     recertify = true;
                     continue;
                 }
                 check.set(Math.max(0, tail - 1), end + 1);
-                cursor = Math.min(cursor, Math.max(0, tail - 1));
+                cursor = Math.min(cursor, check.nextSetBit(0));
             }
             int i = check.nextSetBit(cursor);
             cursor = i + 1;
@@ -216,37 +214,51 @@ final class CourseRound {
             if (clear(i, a, b)) continue;
             if (first < 0 || first > b) {
                 // A change of level without a change of position came from the contact downstream.
-                for (int j = moved.nextSetBit(tail); j >= 0; j = moved.nextSetBit(j + 1)) {
-                    share[j] *= 0.5;
-                    place(j);
-                }
+                halveTail(check);
                 check.set(tail, end + 1);
-                cursor = tail;
+                cursor = Math.min(tail, check.nextSetBit(0));
                 recertify = true;
                 continue;
             }
             int centre = moved.get(i) ? i : first;
-            double reach = 1.5 * line[WIDTH][centre];
-            int lo = Math.max(1, ChannelNetwork.atOrAfter(arc, arc[centre] - reach));
-            int hi = Math.min(end - 1, ChannelNetwork.atOrBefore(arc, arc[centre] + reach));
-            // Each wall sets an upper bound on the share next to it. Overlapping shoulders
-            // obey the tighter bound without multiplying the losses of successive stations.
-            double half = 0.5 * share[centre];
-            for (int j = lo; j <= hi; j++) {
-                if (!moved.get(j)) continue;
-                double limit = half + (1 - half) * Planform.smooth(Math.abs(arc[j] - arc[centre]) / reach);
-                if (share[j] <= limit) continue;
-                share[j] = limit;
-                place(j);
-                if (tail >= 0 && j >= tail) recertify = true;
-            }
-            check.set(lo - 1, hi + 2);
-            cursor = lo - 1;
+            recertify |= ease(centre, 0.5 * share[centre], check);
+            cursor = check.nextSetBit(0);
         }
+    }
+
+    /** Leaves a station this share of its move and eases both shoulders with it. Each wall sets an upper bound on the share next
+     * to it. Overlapping shoulders obey the tighter bound without multiplying the losses of successive stations.
+     * Returns whether a station of the kept tail moved. */
+    private boolean ease(int centre, double left, BitSet check) {
+        double reach = 1.5 * line[WIDTH][centre];
+        int lo = Math.max(1, ChannelNetwork.atOrAfter(arc, arc[centre] - reach));
+        int hi = Math.min(end - 1, ChannelNetwork.atOrBefore(arc, arc[centre] + reach));
+        boolean contact = false;
+        for (int j = lo; j <= hi; j++) {
+            if (!moved.get(j)) continue;
+            double limit = left + (1 - left) * Planform.smooth(Math.abs(arc[j] - arc[centre]) / reach);
+            if (share[j] <= limit) continue;
+            share[j] = limit;
+            place(j);
+            contact |= tail >= 0 && j >= tail;
+        }
+        check.set(lo - 1, hi + 2);
+        return contact;
+    }
+
+    /** The whole kept tail gives back half of its move, and the free reach above it eases over to that. */
+    private void halveTail(BitSet check) {
+        int first = moved.nextSetBit(tail);
+        for (int j = first; j >= 0; j = moved.nextSetBit(j + 1)) {
+            share[j] *= 0.5;
+            place(j);
+        }
+        if (moved.get(first)) ease(first, share[first], check);
     }
 
     private boolean clear(int i, int a, int b) {
         if (trial[WATER][a] < trial[WATER][i] || trial[WATER][i] < trial[WATER][b]) return false;
+        if (a < i && i < b && CourseShoulders.folds(trial[X], trial[Z], line[X], line[Z], i, arc, line[WIDTH][i])) return false;
         for (int q = a; q < b; q++) {
             // Adjacent stations share an edge. Any placement can change the result, even
             // when it moves the opposing edge, so reuse it only on the unchanged trial.

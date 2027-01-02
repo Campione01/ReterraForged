@@ -591,6 +591,106 @@ class RasterContainerTest {
 		}
 	}
 
+	/** The union of eight nodes at a time says and refuses what a walk from node to node does, on tiles of every width at the edge. */
+	@Test
+	void theCheckOfATileSeesEveryNode() throws IOException {
+		var random = new Random(27182);
+		Path path = this.directory.resolve("checked.raster");
+		int accepted = 0, refused = 0;
+		for (int edge : new int[] {1, 7, 8, 9, 13, 120, 127, 128}) {
+			Header header = new Header(HEADER.storedFormVersion(), HEADER.prodAlgorithmVersion(), DOMAIN, 0, 0, 12, 128 + edge, edge, 63.5, List.of(),
+				192, 128, 2, 3, 2, 1, HEADER.storedFormHash(), HEADER.inputContentHash());
+			for (int round = 0; round < 24; round++) {
+				Tile tile = marked(random, edge, round);
+				String expected = walked(tile, edge);
+				try {
+					RasterContainer.write(path, RASTER, header, (x, z) -> x == 1 ? tile : null, LIMITS);
+				} catch (ArtifactRejectedException refusal) {
+					assertEquals(expected, refusal.getMessage(), "width " + edge + " round " + round);
+					refused++;
+					continue;
+				}
+				try (RasterContainer raster = open(path)) {
+					assertEquals(expected, "" + raster.tileMetadata(1, 0).flags(), "width " + edge + " round " + round);
+					Tile read = raster.readTile(1, 0);
+					assertTileEquals(tile, read);
+					assertArrayEquals(tile.flags2(), read.flags2());
+					for (int i = 0; tile.landLaid() != null && i < NODES; i++) {
+						assertEquals(Float.floatToRawIntBits(tile.landLaid()[i]), Float.floatToRawIntBits(read.landLaid()[i]));
+					}
+				}
+				accepted++;
+			}
+		}
+		assertTrue(accepted > 60 && refused > 60, accepted + " accepted, " + refused + " refused");
+	}
+
+	/** The same refusals where a stored tile was damaged but its frame and checksum are whole. */
+	@Test
+	void refusesAStoredTileWithAWrongLakeIndexOrWithoutAnOwnedNode() throws IOException {
+		Fixture fixture = fixture();
+		byte[] raw = referenceTile(fixture.tiles()[LAST]);
+		int node = 2 * EDGE + 2, flags = 1 + 2 * NODES + node, lake = 1 + 5 * NODES + 2 * node;
+		var damages = List.of(flip(raw, lake + 1, 4), flip(raw, lake + 3, 4), flip(raw, lake, 0x80), flip(raw, flags, 1), flip(flip(raw, flags, 1), lake + 1, 4));
+		var words = List.of("Raster tile has an invalid lake index", "Raster tile has an invalid lake index", "Raster tile has an invalid lake index",
+			"Present raster tile has no owned interior node", "Present raster tile has no owned interior node");
+		for (int i = 0; i < damages.size(); i++) {
+			try (RasterContainer raster = openRepaired(replaceLastFrame(fixture, deflate(damages.get(i))))) {
+				var failure = assertThrows(ArtifactRejectedException.class, () -> readTile(raster, LAST));
+				assertEquals(words.get(i), failure.getMessage(), "damage " + i);
+			}
+		}
+	}
+
+	/** Mostly one kind of node with a single other one anywhere, the layers that such a tile needs, and now and then one that it does not. */
+	private static Tile marked(Random random, int edge, int round) {
+		byte[] flags = new byte[NODES], flags2 = round % 3 == 0 ? new byte[NODES] : null;
+		Arrays.fill(flags, (byte) (round % 4 == 0 ? 0 : round % 4 == 1 ? 64 : 65));
+		int node = random.nextInt(3) == 0 ? NODES - 1 - random.nextInt(9) : (2 + random.nextInt(edge)) * EDGE + 2 + random.nextInt(edge);
+		flags[node] ^= (byte) (1 << random.nextInt(8));
+		if (round % 4 == 0 && random.nextBoolean()) flags[(1 + edge) * EDGE + 1 + edge] |= 1;
+		if (flags2 != null) flags2[random.nextInt(NODES)] = (byte) (1 << random.nextInt(8));
+		boolean wet = false, floor = false;
+		for (int i = 0; i < NODES; i++) {
+			wet |= (flags[i] & 2) != 0;
+			floor |= (flags[i] & 14) != 0 || flags2 != null && (flags2[i] & (4 | 3 | 128)) != 0;
+		}
+		short[] lake = wet != (random.nextInt(9) == 0) ? new short[NODES] : null;
+		if (lake != null) for (int i = 0; i < NODES; i++) if ((flags[i] & 2) != 0) lake[i] = 7;
+		if (lake != null && random.nextInt(4) == 0) lake[random.nextInt(NODES)] = (short) random.nextInt(-2, 3);
+		float[] laid = round % 5 == 0 ? new float[NODES] : null;
+		if (laid != null) for (int i = 0; i < NODES; i++) laid[i] = Float.intBitsToFloat(random.nextInt());
+		short[] heights = new short[NODES];
+		for (int i = 0; i < NODES; i++) heights[i] = (short) random.nextInt();
+		return new Tile(heights, flags, floor != (random.nextInt(9) == 0) ? heights : null, lake, null, null, flags2, laid, null, null);
+	}
+
+	/** The check as it was read up to 0.0.13.1, one node after the other: the flags of the index, or the words of the refusal. */
+	private static String walked(Tile tile, int edge) {
+		boolean anyOwned = false, allOwned = true, allOcean = true;
+		for (int z = 2; z < 2 + edge; z++) {
+			for (int x = 2; x < 2 + edge; x++) {
+				int flags = tile.flags()[z * EDGE + x];
+				anyOwned |= (flags & 1) != 0;
+				allOwned &= (flags & 1) != 0;
+				allOcean &= (flags & 64) != 0;
+			}
+		}
+		if (!anyOwned) return "Present raster tile has no owned interior node";
+		boolean water = false, floor = false, lake = false;
+		for (int i = 0; i < NODES; i++) {
+			int flags = tile.flags()[i];
+			boolean lakeNode = (flags & 2) != 0;
+			water |= (flags & 18) != 0;
+			floor |= (flags & 14) != 0 || tile.flags2() != null && (tile.flags2()[i] & (4 | 3 | 128)) != 0;
+			lake |= lakeNode;
+			if (tile.lake() != null && (lakeNode ? tile.lake()[i] <= 0 : tile.lake()[i] != 0)) return "Raster tile has an invalid lake index";
+		}
+		if (floor != (tile.zFinal() != null) || lake != (tile.lake() != null)) return "Raster tile is missing a required layer or has an unused layer";
+		return "" + ((allOwned ? RasterContainer.ALL_OWNED : 0) | (water ? RasterContainer.HAS_WATER : 0) | (floor ? RasterContainer.HAS_FLOOR : 0)
+			| (allOcean ? RasterContainer.ALL_OCEAN : 0));
+	}
+
 	@Test
 	void failedWritePreservesTargetAndRemovesItsTemporaryFile() throws IOException {
 		Fixture fixture = fixture();

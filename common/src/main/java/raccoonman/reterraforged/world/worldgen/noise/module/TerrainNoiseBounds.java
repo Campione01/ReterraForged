@@ -120,12 +120,8 @@ public final class TerrainNoiseBounds {
             long alpha = n.slopeCurve() == Interpolation.LINEAR ? UNIT : NoiseRange.of(0, 3);
             return minus(point(1), plus(stepped, product(minus(reversed, stepped), alpha)));
         }
-        if (noise instanceof Erosion n && n.blendMode() == Erosion.BlendMode.CONSTANT && n.octaves() == 2
-                && n.amplitude() >= 0 && n.amplitude() <= 1 && n.gridSize() > 0 && Float.isFinite(n.gridSize())
-                && n.gridSize() * n.distanceFallOff() > 0 && Float.isFinite(n.gridSize() * n.distanceFallOff())) {
+        if (noise instanceof Erosion n && boundedErosion(n)) {
             long a = of(n.input(), boxX, boxZ, seed, local);
-            // Each octave clamps sqrt(minimum squared distance) / gridSize. NaN distances never replace
-            // the finite initial minimum. The positive weighted sum divided by its matching sum is <= 1.
             return blend(UNIT, a, point(1 - n.strength()));
         }
         if (noise instanceof WorleyEdge n) return worley(n, boxX, boxZ, seed, local);
@@ -148,6 +144,23 @@ public final class TerrainNoiseBounds {
         if (noise instanceof Cubic n &&
                 octaves(boxX, boxZ, n.frequency(), n.octaves(), n.lacunarity(), n.gain(), n.minValue(), n.maxValue())) return UNIT;
         return UNKNOWN;
+    }
+
+    // Each pass clamps sqrt(minimum squared distance) / grid into [0,1]. NaNs never replace
+    // the finite minimum. With nonnegative gains <= 1 the rounded sum cannot exceed the sum
+    // of the same gains, which starts with 1. Check the actual rounded grid at every pass.
+    static boolean boundedErosion(Erosion n) {
+        if (n.blendMode() != Erosion.BlendMode.CONSTANT || n.octaves() < 1
+                || !(n.amplitude() >= 0 && n.amplitude() <= 1)) return false;
+        float grid = n.gridSize();
+        if (!(grid > 0) || !Float.isFinite(grid)) return false;
+        for (int i = 1; i < n.octaves(); i++) {
+            float next = grid * n.distanceFallOff();
+            if (next == grid) break;
+            if (!(next > 0) || !Float.isFinite(next)) return false;
+            grid = next;
+        }
+        return true;
     }
 
     private static boolean unit(long a) {

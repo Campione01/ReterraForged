@@ -59,7 +59,8 @@ public record LinearSpline(Noise input, List<Pair<Float, Noise>> points, float m
 	@Override
 	public Noise mapAll(Visitor visitor) {
 		return visitor.apply(new LinearSpline(this.input.mapAll(visitor), this.points.stream().map((point) -> {
-			return Pair.of(point.getFirst(), visitor.apply(point.getSecond()));
+			Noise value = point.getSecond();
+			return Pair.of(point.getFirst(), visitor instanceof NoiseGraph ? value.mapAll(visitor) : visitor.apply(value));
 		}).toList()));
 	}
 

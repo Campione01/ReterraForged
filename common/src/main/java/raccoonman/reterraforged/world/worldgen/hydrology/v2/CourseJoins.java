@@ -310,8 +310,70 @@ final class CourseJoins extends CourseJoinState {
         return new Receiver(rivers.get(k).receiver(), pin, CourseApproach.MAX_BLOCKS + 2 * line[CourseLine.WIDTH][pin], line);
     }
 
-    private int firstWet(int k, int from, Receiver trunk) {
-        double[][] arm = rows[k];
+    /**
+     * Marks the banks that have to stay when all others still move, so that a tributary goes on to meet its receiver where it does now:
+     * its own two, of the receiver the one that faces it, and both around the place where they touch.
+     *
+     * @param reach blocks by which the two rivers may still close in on one another
+     * @param arm   stations of the tributary
+     * @param left  stations of the receiver by their left bank, looking downstream
+     * @param right the same by their right bank
+     */
+    void hold(int k, double reach, BitSet arm, BitSet left, BitSet right) {
+        double[][] line = rows[k];
+        var trunk = receiver(k, rows[rivers.get(k).receiver()]);
+        int wet = Math.min(contacts.accepted[k], line[0].length - 1);
+        arm.set(wet, line[0].length);
+        for (int i = trunk.first < trunk.last ? wet : -1; i >= 0; i--) {
+            double x = line[0][i], z = line[1][i];
+            trunk.locate(x, z);
+            boolean touch = i + 1 >= wet;
+            if (!touch && trunk.distance - trunk.half - rules.halfWidth(line[CourseLine.WIDTH][i]) > reach) return;
+            arm.set(i);
+            int q = trunk.before;
+            double width = trunk.line[CourseLine.WIDTH][q];
+            int from = ChannelNetwork.atOrBefore(trunk.along, trunk.along[q] - width);
+            int to = ChannelNetwork.atOrAfter(trunk.along, trunk.along[q + 1] + width);
+            double across = (trunk.line[0][q + 1] - trunk.line[0][q]) * (z - trunk.line[1][q])
+                - (trunk.line[1][q + 1] - trunk.line[1][q]) * (x - trunk.line[0][q]);
+            if (touch || across <= 0) left.set(from, to + 1);
+            if (touch || across >= 0) right.set(from, to + 1);
+        }
+    }
+
+    /** Whether a tributary with these rows touches a receiver with those for the first time where the two finished ones do. */
+    private boolean meets(int k, double[][] arm, double[][] trunk) {
+        int last = arm[0].length - 1, pin = joins[k];
+        return firstWet(arm, contacts.first[k], receiver(k, trunk)) == contacts.accepted[k]
+            && arm[0][last] == trunk[0][pin] && arm[1][last] == trunk[1][pin];
+    }
+
+    /**
+     * Takes back what moves two rivers whose join would not stay where it is. {@link #hold} leaves nothing to find here.
+     *
+     * @param moved new rows by river, null where a river keeps its own
+     * @return how many rivers keep their own rows for this reason
+     */
+    int agree(double[][][] moved) {
+        int withdrawn = 0;
+        for (boolean again = true; again; ) {
+            again = false;
+            for (int k = 0; k < moved.length; k++) {
+                int parent = rivers.get(k).receiver();
+                if (parent < 0 || moved[k] == null && moved[parent] == null) continue;
+                if (meets(k, moved[k] == null ? rows[k] : moved[k], moved[parent] == null ? rows[parent] : moved[parent])) continue;
+                again = true;
+                if (moved[k] != null) withdrawn++;
+                if (moved[parent] != null) withdrawn++;
+                moved[k] = moved[parent] = null;
+            }
+        }
+        return withdrawn;
+    }
+
+    private int firstWet(int k, int from, Receiver trunk) { return firstWet(rows[k], from, trunk); }
+
+    private int firstWet(double[][] arm, int from, Receiver trunk) {
         for (int i = from; i < arm[0].length; i++) {
             trunk.locate(arm[0][i], arm[1][i]);
             if (trunk.distance < trunk.half + rules.halfWidth(arm[CourseLine.WIDTH][i])) return i;

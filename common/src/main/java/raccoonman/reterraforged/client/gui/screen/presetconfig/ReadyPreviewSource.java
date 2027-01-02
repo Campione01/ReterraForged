@@ -41,6 +41,11 @@ interface ReadyPreviewSource extends AutoCloseable {
 	/** The side in blocks of the native tiles {@link #requestTiles} generates. */
 	int exactTileSide();
 
+	/** The rivers of the flow view that the samples of this view would miss; null where they miss none. */
+	default @Nullable FlowLines flowLines(ReadyPreviewBase.Viewport view, Runnable checkCurrent) {
+		return null;
+	}
+
 	@Override
 	void close();
 
@@ -50,7 +55,6 @@ interface ReadyPreviewSource extends AutoCloseable {
 	/** One worker's scratch for the point reads. */
 	final class Probe {
 		final ReadyPreviewBase.CoarsePoint coarse = new ReadyPreviewBase.CoarsePoint();
-		final ReadyPreviewBase.CoarsePoint stored = new ReadyPreviewBase.CoarsePoint();
 		final PreviewProjection.Pixel pixel = new PreviewProjection.Pixel();
 		final Round6Contracts.PointFacts point = new Round6Contracts.PointFacts();
 		final FluvialReader.PointDetail detail = new FluvialReader.PointDetail();

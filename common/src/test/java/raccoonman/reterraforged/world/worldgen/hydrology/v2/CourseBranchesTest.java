@@ -252,6 +252,18 @@ class CourseBranchesTest {
         assertEquals(reason, loop.refusal);
     }
 
+    @Test void anArmHasNoStepWhereItsMainRiverBecomesALargeOne() {
+        var parent = swamp(23).streams.getFirst();
+        // Now a little under and now a little over the 24 blocks of a large river.
+        for (int i = 0; i < parent.width.length; i++) parent.width[i] = 24 - 1.5 * StrictMath.cos((i - 72) / 5.0);
+        var course = new BranchCourse(parent, 40, 72, 104, 64, 42);
+        assertTrue(course.draw(1, ground(i -> 82), false), () -> String.valueOf(course.refusal));
+        for (int i = 1; i <= course.arm.mouthVertex; i++) {
+            assertEquals(course.arm.width[i - 1], course.arm.width[i], 0.6, "at " + i);
+            assertEquals(course.arm.baseWidth[i - 1], course.arm.baseWidth[i], 0.6, "at " + i);
+        }
+    }
+
     @Test void aLongArmChangesItsOwnDirectionBetweenTheContacts() {
         var parent = swamp(28.4).streams.getFirst();
         var course = new BranchCourse(parent, 15, 55, 95, 80, 42);

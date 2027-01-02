@@ -1,5 +1,6 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.landscape.store;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -51,6 +52,25 @@ class NewerLandmassMarkTest {
 		try (var files = Files.list(this.root)) {
 			assertEquals(1, files.count());
 		}
+	}
+
+	@Test
+	void aWriterBindsItsInputsWithoutChangingTheJournalReadByReleasedBuilds() throws IOException {
+		int producer = StoredFormFiles.SOFT_WATERS_PROD_ALGORITHM_VERSION;
+		Path journal = this.root.resolve(NewerLandmassMark.FILE_NAME);
+		NewerLandmassMark.write(this.root, producer);
+		byte[] versionOnly = Files.readAllBytes(journal);
+		var inputs = ArtifactFingerprint.hashUtf8("placement filter");
+		NewerLandmassMark.write(this.root, producer, inputs);
+		assertArrayEquals(versionOnly, Files.readAllBytes(journal));
+		assertEquals(inputs, NewerLandmassMark.readInput(this.root, producer));
+
+		Path file = this.root.resolve("writer-" + producer + ".input");
+		byte[] damaged = Files.readAllBytes(file);
+		damaged[damaged.length - 1] ^= 1;
+		Files.write(file, damaged);
+		var failure = assertThrows(NewerLandmassMark.DamagedMarkException.class, () -> NewerLandmassMark.readInput(this.root, producer));
+		assertEquals(new DamagedMark(file.getFileName().toString(), Damage.INVALID_CONTENT), failure.mark());
 	}
 
 	@Test

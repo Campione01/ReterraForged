@@ -122,7 +122,7 @@ public final class BiomeSettingsOfModsProbe {
 		RegistryAccess.Frozen game = registries(List.of());
 		program.theGameAloneLeavesTheSwitchAndTheSize(game);
 
-		RegistryAccess.Frozen modded = registries(List.of(modPack(Path.of("mods"))));
+		RegistryAccess.Frozen modded = registries(List.of(modPack(Path.of("mods"), BIOMES)));
 		placeTheBiomesOfTheMods(modded.registryOrThrow(Registries.BIOME));
 		program.theModsArriveInTheOpenTab(modded);
 		program.anEditorThatWasClosedGetsNothing(modded);
@@ -217,6 +217,10 @@ public final class BiomeSettingsOfModsProbe {
 	private void theSharesAreThoseOfTheLand(RegistryAccess.Frozen registries) {
 		BiomeOverview overview = BiomeOverview.read(registries);
 		Set<ResourceKey<Biome>> land = overview.mods().stream().flatMap(mod -> mod.biomes().stream()).collect(Collectors.toSet());
+		assertTrue(land.contains(key("biomeswevegone:crag_gardens")));
+		var estimate = overview.biomes(managed()).snapshot().land();
+		assertTrue(estimate.volcanic().isEmpty());
+		assertTrue(estimate.biomes().stream().anyMatch(biome -> biome.biome().equals(key("points_mod:red_desert"))));
 		Map<ResourceKey<Biome>, String> owners = new HashMap<>();
 		overview.mods().forEach(mod -> mod.biomes().forEach(biome -> owners.put(biome, mod.id())));
 		Preset changed = managed();
@@ -296,8 +300,8 @@ public final class BiomeSettingsOfModsProbe {
 	}
 
 	/** The mods' biomes as files, in the way a mod has them. */
-	private static PackResources modPack(Path folder) throws IOException {
-		for (Map.Entry<String, Float> biome : BIOMES.entrySet()) {
+	static PackResources modPack(Path folder, Map<String, Float> biomes) throws IOException {
+		for (Map.Entry<String, Float> biome : biomes.entrySet()) {
 			ResourceLocation name = ResourceLocation.parse(biome.getKey());
 			Path file = folder.resolve("data").resolve(name.getNamespace()).resolve("worldgen/biome").resolve(name.getPath() + ".json");
 			Files.createDirectories(file.getParent());

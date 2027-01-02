@@ -1,6 +1,11 @@
 package raccoonman.reterraforged.client.gui.screen.presetconfig;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.List;
+import java.util.function.DoubleSupplier;
 
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -8,9 +13,11 @@ import org.lwjgl.glfw.GLFW;
 
 import com.mojang.serialization.JsonOps;
 
+import net.minecraft.client.gui.components.AbstractWidget;
 import raccoonman.reterraforged.client.data.RTFTranslationKeys;
 import raccoonman.reterraforged.client.gui.widget.Slider;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
+import raccoonman.reterraforged.data.worldgen.preset.settings.ShoreProfileMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.WorldHeight;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 
@@ -104,6 +111,96 @@ class WorldHeightSliderTest {
 			drag(depth, 0);
 			assertEquals(WorldHeight.MIN, WorldHeight.span(world));
 		}
+	}
+
+	@Test
+	void aLoadedDepthBeyondTheUsualEndGoesOneStepAndComesBack() {
+		var preset = tall();
+		var world = preset.world().properties;
+		world.worldHeight = 2032;
+		world.worldDepth = 2032;
+		assertTrue(WorldHeight.valid(world.worldHeight, world.worldDepth));
+		var rows = EditorStandIn.rows(new WorldGroup(new EditorStandIn(preset)));
+		var depth = (Slider) EditorStandIn.row(rows, RTFTranslationKeys.GUI_SLIDER_WORLD_DEPTH);
+		var ocean = (Slider) EditorStandIn.row(rows, RTFTranslationKeys.GUI_SLIDER_OCEAN_DEPTH);
+		assertEquals(2032, depth.scaleValue(depth.getValue()));
+		assertEquals(2032, world.worldDepth);
+		depth.setWidth(400);
+		depth.keyPressed(GLFW.GLFW_KEY_ENTER, 0, 0);
+		depth.keyPressed(GLFW.GLFW_KEY_LEFT, 0, 0);
+		assertEquals(2016, world.worldDepth);
+		assertEquals(world.maximumOceanDepth(), ocean.getMax());
+		depth.keyPressed(GLFW.GLFW_KEY_RIGHT, 0, 0);
+		assertEquals(2032, world.worldDepth);
+		depth.keyPressed(GLFW.GLFW_KEY_RIGHT, 0, 0);
+		assertEquals(2032, world.worldDepth, "and no further");
+	}
+
+	@Test
+	void aFloorAboveZeroLeavesTheLeastHeightUnderATopThatHasComeDown() {
+		var preset = tall();
+		var world = preset.world().properties;
+		world.worldHeight = 512;
+		world.worldDepth = -128;
+		assertTrue(WorldHeight.valid(world.worldHeight, world.worldDepth));
+		var rows = EditorStandIn.rows(new WorldGroup(new EditorStandIn(preset)));
+		var height = (Slider) EditorStandIn.row(rows, RTFTranslationKeys.GUI_SLIDER_WORLD_HEIGHT);
+		var depth = (Slider) EditorStandIn.row(rows, RTFTranslationKeys.GUI_SLIDER_WORLD_DEPTH);
+		drag(depth, depth.getSliderValue(64));
+		drag(height, height.getSliderValue(128));
+		assertEquals(64, world.worldDepth);
+		assertEquals(128, world.worldHeight);
+		drag(depth, 0.0D);
+		assertEquals(-112, world.worldDepth);
+		assertEquals(-112, depth.scaleValue(depth.getValue()), "the slider stands at the depth it has set");
+		assertTrue(WorldHeight.valid(world.worldHeight, world.worldDepth));
+	}
+
+	@Test
+	void aDepthNoWorldCanHaveKeepsTheUsualEnd() {
+		var preset = tall();
+		preset.world().properties.worldDepth = WorldGroup.GREATEST_DEPTH + WorldHeight.STEP;
+		var rows = EditorStandIn.rows(new WorldGroup(new EditorStandIn(preset)));
+		assertEquals(1024, ((Slider) EditorStandIn.row(rows, RTFTranslationKeys.GUI_SLIDER_WORLD_DEPTH)).getMax());
+	}
+
+	@Test
+	void everyOtherLoadedValueBeyondTheUsualEndsIsShownAndMovesByOneKeyOnly() {
+		var preset = tall();
+		var properties = preset.world().properties;
+		var continent = preset.world().continent;
+		properties.shoreProfile = ShoreProfileMode.LEGACY_DEPTH;
+		properties.seaLevel = 300;
+		properties.shoreDepth = 48;
+		continent.continentScale = 20_000;
+		continent.continentJitter = 0.25F;
+		continent.continentSizeVariance = 0.9F;
+		continent.continentNoiseOctaves = 8;
+		continent.continentNoiseGain = 0.75F;
+		continent.continentNoiseLacunarity = 12.0F;
+		var rows = EditorStandIn.rows(new WorldGroup(new EditorStandIn(preset)));
+		beyond(rows, RTFTranslationKeys.GUI_SLIDER_SEA_LEVEL, () -> properties.seaLevel);
+		beyond(rows, RTFTranslationKeys.GUI_SLIDER_SHORE_DEPTH, () -> properties.shoreDepth);
+		beyond(rows, RTFTranslationKeys.GUI_SLIDER_CONTINENT_SCALE, () -> continent.continentScale);
+		beyond(rows, RTFTranslationKeys.GUI_SLIDER_CONTINENT_JITTER, () -> continent.continentJitter);
+		beyond(rows, RTFTranslationKeys.GUI_SLIDER_CONTINENT_SIZE_VARIANCE, () -> continent.continentSizeVariance);
+		beyond(rows, RTFTranslationKeys.GUI_SLIDER_CONTINENT_NOISE_OCTAVES, () -> continent.continentNoiseOctaves);
+		beyond(rows, RTFTranslationKeys.GUI_SLIDER_CONTINENT_NOISE_GAIN, () -> continent.continentNoiseGain);
+		beyond(rows, RTFTranslationKeys.GUI_SLIDER_CONTINENT_NOISE_LACUNARITY, () -> continent.continentNoiseLacunarity);
+	}
+
+	private static void beyond(List<AbstractWidget> rows, String name, DoubleSupplier setting) {
+		double loaded = setting.getAsDouble();
+		var slider = (Slider) EditorStandIn.row(rows, name);
+		assertEquals(loaded, slider.scaleValue(slider.getValue()), 1.0E-6D, name);
+		assertTrue(loaded == slider.getMin() || loaded == slider.getMax(), name);
+		slider.setWidth(400);
+		slider.keyPressed(GLFW.GLFW_KEY_ENTER, 0, 0);
+		slider.keyPressed(loaded == slider.getMax() ? GLFW.GLFW_KEY_LEFT : GLFW.GLFW_KEY_RIGHT, 0, 0);
+		assertNotEquals(loaded, setting.getAsDouble(), name);
+		// A key moves a slider without steps by one pixel, and a whole number goes down to the next one.
+		double pixel = (slider.getMax() - slider.getMin()) / (slider.getWidth() - 8);
+		assertEquals(loaded, setting.getAsDouble(), pixel + 1.0D, name);
 	}
 
 	@Test

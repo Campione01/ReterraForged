@@ -80,9 +80,11 @@ final class RiverCourses {
         if (rules.valley == null) return drawPass(rivers, drawn, rules, ground, certificate, workers, scratch, control, false);
         try {
             var base = CourseBasis.fit(rivers, rules, ground, certificate, workers, scratch, control);
+            PublicationProgress.report(control, PublicationProgress.Step.COURSES, 1, 3);
             var courses = drawPass(base.rivers(), drawn, rules, ground, certificate, workers,
                 bytes -> { if (bytes != 0) scratch.accept(base.bytes() + bytes); }, control, true);
             base.restoreIndices(courses.joins(), drawn);
+            PublicationProgress.report(control, PublicationProgress.Step.COURSES, 1, 1);
             return courses;
         } finally {
             scratch.accept(0);
@@ -128,8 +130,9 @@ final class RiverCourses {
                 if (lost.size() == refused.cardinality()) {
                     CourseNeighbours bands = null;
                     if (rules.valley != null && lost.isEmpty()) {
-                        CourseBanks.finish(round, drawn, joins, rules, ground, workers, scratch);
-                        bands = CourseRound.finish(rivers, drawn, joins, kept, rules, ground, workers, scratch, control);
+                        PublicationProgress.report(control, PublicationProgress.Step.COURSES, 2, 3);
+                        CourseRound.finish(rivers, drawn, joins, kept, rules, ground, workers, scratch, control);
+                        bands = CourseBanks.finish(round, drawn, joins, rules, ground, workers, scratch);
                     }
                     return new Network(joins, kept, refusedBends, lost, bands);
                 }

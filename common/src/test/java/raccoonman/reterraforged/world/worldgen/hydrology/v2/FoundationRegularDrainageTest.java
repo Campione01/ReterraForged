@@ -130,7 +130,7 @@ class FoundationRegularDrainageTest {
     @Test void rawPageDoesNotConferFilteredValuesOrWriteRights() {
         var v = revision(Arm.A0, 0);
         assertThrows(IllegalStateException.class, () -> v.require(revision(Arm.A_PRIME, 0)));
-        var context = new SurfaceView.Context(SurfaceView.Stage.SHORE, "owner", "frozen", "filter",
+        var context = new SurfaceView.Context(SurfaceView.Stage.FINAL, "owner", "frozen", "filter",
             "tile", 1, "hybrid", 1, 1, 0);
         var key = new SurfaceView.Key(v, SurfaceView.Layer.RAW, SurfaceView.Unit.NORMALIZED_FLOAT, context, 2);
         assertThrows(IllegalArgumentException.class, () -> new SurfaceView.Key(v, SurfaceView.Layer.RAW,

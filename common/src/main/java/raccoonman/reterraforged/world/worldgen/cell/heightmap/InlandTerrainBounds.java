@@ -6,6 +6,7 @@ import java.util.function.Supplier;
 import java.util.function.ToLongFunction;
 
 import com.google.common.base.Suppliers;
+import org.jetbrains.annotations.Nullable;
 import raccoonman.reterraforged.data.worldgen.preset.settings.IslandSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.WorldSettings.ControlPoints;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
@@ -20,6 +21,7 @@ import raccoonman.reterraforged.world.worldgen.cell.terrain.region.RegionCrossFa
 import raccoonman.reterraforged.world.worldgen.cell.terrain.region.RegionFadeBounds;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.region.RegionModule;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.region.RegionSelector;
+import raccoonman.reterraforged.world.worldgen.cell.terrain.volcano.VolcanoField;
 import raccoonman.reterraforged.world.worldgen.noise.NoiseUtil;
 import raccoonman.reterraforged.world.worldgen.noise.domain.AffineDomain;
 import raccoonman.reterraforged.world.worldgen.noise.function.DistanceFunction;
@@ -241,6 +243,7 @@ public final class InlandTerrainBounds implements Heightmap.OceanCoverage {
     }
 
     private boolean certifies(Heightmap map, int x0, int z0, int x1, int z1, boolean filterInput, DryPaths paths) {
+        if (filterInput && map.volcanoes() != null && map.volcanoes().intersects(x0, z0, x1, z1)) return false;
         if (!matches(map)) return false;
         // ShoreProfile.deepen only changes depths d in (0, shoreDepth). Even twice that
         // depth leaves room above zero after rounding, and the result stays below water.
@@ -373,7 +376,7 @@ public final class InlandTerrainBounds implements Heightmap.OceanCoverage {
     public static Query newQuery(Heightmap map) {
         if (map == null || !(map.oceanCoverage() instanceof InlandTerrainBounds bounds)
                 || !bounds.matches(map) || !bounds.supportsQuery()) return null;
-        return bounds.new Query();
+        return bounds.new Query(map.volcanoes());
     }
 
     private boolean supportsQuery() { return supportsQuery(false); }
@@ -476,8 +479,12 @@ public final class InlandTerrainBounds implements Heightmap.OceanCoverage {
         private boolean regionKnown, fadeKnown;
         // Bounds of the height proved by the last LAND decision. NaN after every other one.
         private float landLow, landHigh;
+        /** Null in a world without large volcanoes. The recipes bounded here know nothing of them. */
+        @Nullable private final VolcanoField volcanoes;
 
-        private Query() {}
+        private Query(@Nullable VolcanoField volcanoes) {
+            this.volcanoes = volcanoes;
+        }
 
         /** Whether the last waterline() proved LAND with each sampled height inside [low, high], in normalized units. */
         public boolean provedWithin(float low, float high) {
@@ -528,7 +535,12 @@ public final class InlandTerrainBounds implements Heightmap.OceanCoverage {
             this.blocks.blocks(x, z, side);
             this.terrainBox.set(this.blocks).scale(terrainFrequency);
             this.regionKnown = false;
-            return fastClassify();
+            var decision = fastClassify();
+            if (!decision.proved() || volcanoes == null || !volcanoes.intersects(x, z, x + side, z + side)) return decision;
+            // A cone only ever raises the ground it stands on.
+            if (decision == Decision.WATER) return Decision.NOISE;
+            this.landHigh = Math.max(this.landHigh, volcanoes.top());
+            return decision;
         }
 
         private Decision fastClassify() {
@@ -741,7 +753,8 @@ public final class InlandTerrainBounds implements Heightmap.OceanCoverage {
             regionHeight(broad, out);
             if (selection.hi() < low || !out.finite()) return out;
             var top = relief(mountains, broad, work.form());
-            out.blend(top, work.form().set(selection).map(low, high, land.censusRange()), work);
+            var weight = work.form().set(selection).map(low, high, land.censusRange());
+            out.blend(top, land.heightWeights(weight), work);
             return selection.hi() > high ? out.hull(top) : out;
         }
 

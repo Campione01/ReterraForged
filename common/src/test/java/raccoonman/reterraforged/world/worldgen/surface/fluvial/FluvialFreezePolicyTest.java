@@ -313,6 +313,51 @@ class FluvialFreezePolicyTest {
 	}
 
 	@Test
+	void aMarkedCourseSurvivesTheFinalBrookIceAndWeatherWhileQuietBanksFreeze() {
+		var levels = brookLevels(WorldRules.RIVER_ICE_EDGE);
+		var snow = biomes.getOrThrow(Biomes.FROZEN_RIVER);
+		var manager = new BiomeManager((x, y, z) -> snow, 0L);
+		var cell = new Cell();
+		FluvialWaterPlanner.ColumnSampler brook = (x, z) -> {
+			cell.reset();
+			if (z < 5 || z > 9) return cell;
+			int top = x < 16 ? 112 : 80;
+			cell.height = levels.scale(top - 1) + levels.unit * .25F;
+			cell.fluvialWaterLevel = levels.scale(top) + levels.unit * .25F;
+			cell.fluvialLandform = FluvialLandform.CHANNEL;
+			cell.fluvialFlags = Cell.RIVER_SURFACE;
+			int place = z == 7 ? ColumnClass.PLACE_POOL : ColumnClass.PLACE_BED;
+			cell.fluvialClass = ColumnClass.of(ColumnClass.GRAIN_ROCK, place, 0, 0);
+			if (z == 7) cell.fluvialClass |= ColumnClass.OPEN_WATER;
+			return cell;
+		};
+		for (int minX : new int[] { 0, 16 }) {
+			var plan = FluvialWaterPlanner.plan(levels, brook, minX, 0, FluvialWaterPlacement.freezer(manager));
+			var chunk = newFreezeChunk(new ChunkPos(minX >> 4, 0));
+			FluvialWaterPlacement.apply(chunk, manager, plan, Blocks.STONE.defaultBlockState());
+			var field = chunk.reader();
+			for (int x = minX; x < minX + 16; x++) {
+				var top = new BlockPos(x, x <= 16 ? 112 : 80, 7);
+				assertTrue(chunk.getBlockState(top).is(Blocks.WATER), top.toString());
+				assertFalse(FluvialFreezePolicy.allowsVanillaFreeze(field, top));
+			}
+			var far = minX == 0 ? new BlockPos(0, 112, 7) : new BlockPos(31, 80, 7);
+			assertTrue(snow.value().shouldFreeze(field, far, false), "the exposed source needs a weather veto");
+			// These are inside the rims. Counting the path as a mouth would make this narrow brook look wide.
+			assertTrue(chunk.getBlockState(far.north()).is(Blocks.ICE));
+			assertTrue(chunk.getBlockState(far.south()).is(Blocks.ICE));
+			if (minX == 16) {
+				for (int y = 81; y < 112; y++) {
+					var state = chunk.getBlockState(new BlockPos(16, y, 7));
+					assertTrue(state.is(Blocks.WATER));
+					assertEquals(8, state.getValue(LiquidBlock.LEVEL));
+				}
+				assertTrue(chunk.getBlockState(new BlockPos(16, 80, 7)).getFluidState().isSource());
+			}
+		}
+	}
+
+	@Test
 	void oneLongChordOnALevelRiverDoesNotSplitTheIceAtAChunkBoundary() {
 		Levels old = brookLevels(WorldRules.RIVER_FACE_COVER), now = brookLevels(WorldRules.RIVER_ICE_EDGE);
 		var cell = new Cell();

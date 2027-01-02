@@ -85,6 +85,50 @@ class EditorSpawnSelectionTest {
 	}
 
 	@Test
+	void fallsSwitchedOffAndOnAgainAskForAPictureEachTime() {
+		var preset = Presets.makeRTFDefault().forNewWorld();
+		preset.rivers().hydrologyMode = HydrologyMode.REALISTIC;
+		preset.rivers().waterfalls.enabled = true;
+		var initial = RealisticPreparation.draft(preset, 42);
+		var held = new HeldResult(new FluvialResultIdentity("manifest", "content", initial.seed(), initial.inputFingerprint(), initial.settingsFingerprint(),
+			initial.islands(), initial.policy(), initial.fastMode(), initial.rillsEnabled(), initial.timeBudgetSeconds(), initial.filterFingerprint()));
+		var requests = new ViewportRequests();
+		var coordinator = new FluvialPreviewCoordinator(Runnable::run, () -> 0L);
+		try {
+			coordinator.setPreviewsOnDisplay(true, false);
+			coordinator.updateDraft(true, initial);
+			assertTrue(coordinator.start((draft, progress) -> new FluvialComputation.Job() {
+				@Override public CompletableFuture<FluvialResult> completion() { return CompletableFuture.completedFuture(held); }
+				@Override public void cancel() { }
+			}));
+			coordinator.frameShown(false, "content");
+			assertEquals(FluvialPreviewState.READY, coordinator.state());
+			Runnable edited = () -> EditorHydrology.updateDraft(() -> coordinator.updateDraft(true, RealisticPreparation.draft(preset, 42)),
+				coordinator::drawnIdentity, () -> requests.changed(0L));
+
+			preset.rivers().waterfalls.enabled = false;
+			edited.run();
+			assertEquals(FluvialPreviewState.STALE, coordinator.state());
+			assertTrue(requests.poll(ViewportRequests.DEBOUNCE_MILLIS));
+			assertEquals(FluvialPreviewCoordinator.NO_OVERLAY, coordinator.drawnIdentity(), "the picture that is made now has no computed water");
+			requests.finished();
+
+			preset.rivers().waterfalls.tallFalls = !preset.rivers().waterfalls.tallFalls;
+			edited.run();
+			assertFalse(requests.waiting(), "still outdated, so the picture stays");
+			preset.rivers().waterfalls.tallFalls = !preset.rivers().waterfalls.tallFalls;
+
+			preset.rivers().waterfalls.enabled = true;
+			edited.run();
+			assertEquals(FluvialPreviewState.READY, coordinator.state());
+			assertTrue(requests.poll(ViewportRequests.DEBOUNCE_MILLIS));
+			assertEquals("content", coordinator.drawnIdentity(), "and this one has it again");
+		} finally {
+			coordinator.close();
+		}
+	}
+
+	@Test
 	void flatSelectionLeavesTheRealisticCoordinatorUntouched() {
 		var preset = Presets.makeRTFDefault();
 		preset.rivers().hydrologyMode = HydrologyMode.FLAT;

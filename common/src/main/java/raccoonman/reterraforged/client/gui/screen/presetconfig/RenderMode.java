@@ -131,7 +131,18 @@ public enum RenderMode {
     FLUVIAL_PALEOCHANNEL,
     FLUVIAL_DEPOSIT,
     // Where the water goes: channels by how much they carry, the depressions that hold lakes, and the river mouths.
-    FLUVIAL_FLOW;
+    FLUVIAL_FLOW,
+    ATLAS {
+        @Override
+        public boolean handlesWater() {
+            return true;
+        }
+
+        @Override
+        public int getColor(Cell cell, Levels levels, float scale, float bias) {
+            return AtlasRelief.ground(cell, (PreviewSurfaceHeight.top(cell, true) - levels.water) * levels.worldHeight, 0);
+        }
+    };
 
     /** Into how many steps of height the colours of the land are divided. */
     private static final float HEIGHT_BANDS = 10.0F;
@@ -194,9 +205,14 @@ public enum RenderMode {
         return this.fluvialFacts() || this.showsBiomes() && asked != this;
     }
 
+    /** A finished Atlas can be recoloured. Leaving one in progress cancels its biome and relief passes. */
+    boolean needsFrame(RenderMode asked, boolean pending) {
+        return this.needsFrame(asked) || pending && asked == ATLAS && this != ATLAS;
+    }
+
     /** Whether the biomes of the world come with the frame, as a {@link BiomeMap} in the colours of this view. */
     boolean showsBiomes() {
-        return this == BIOME_TYPE || this == BIOME_MOD;
+        return this == BIOME_TYPE || this == BIOME_MOD || this == ATLAS;
     }
 
     /** A channel of this width in blocks; the width stands for how much water it carries, since wider channels carry more. */
@@ -217,13 +233,14 @@ public enum RenderMode {
 
     /**
      * What the line under the map reads where the colour does not tell it: the blocks worn away or laid down, as the bits of a float, or the
-     * {@link Round6Contracts.Material#code} of the landform, below zero.
+     * {@link Round6Contracts.Material#code} of the landform, below zero, or the presence of an old channel.
      */
     int fluvialReading(PreviewProjection.Pixel pixel) {
         return switch (this) {
             case FLUVIAL_EROSION -> Float.floatToIntBits((float) pixel.erosionDepth());
             case FLUVIAL_DEPOSIT -> Float.floatToIntBits((float) pixel.deposited());
             case FLUVIAL_LANDFORM -> -pixel.legend().code;
+            case FLUVIAL_PALEOCHANNEL -> pixel.relict() == Round6Contracts.NO_KEY ? 0 : 1;
             default -> 0;
         };
     }

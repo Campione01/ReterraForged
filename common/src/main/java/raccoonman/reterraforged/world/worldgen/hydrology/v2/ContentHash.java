@@ -186,6 +186,26 @@ public final class ContentHash {
                 shorts(md, v.deltas.cellMouths());
             }
         }
+        if (v.fans != null) {
+            md.update((byte) 'F');
+            ints(md, v.fans.words);
+        }
+        if (v.tapers != null) {
+            md.update((byte) 'U');
+            floats(md, v.tapers);
+        }
+        if (v.glaciers != null) {
+            md.update((byte) 'I');
+            ByteBuffer bytes = ByteBuffer.allocate(8192);
+            for (long word : v.glaciers.words()) {
+                if (!bytes.hasRemaining()) {
+                    md.update(bytes.array());
+                    bytes.clear();
+                }
+                bytes.putLong(word);
+            }
+            md.update(bytes.array(), 0, bytes.position());
+        }
         if (v.table != null) {
             md.update((byte) 'T');
             // Their number tells a landmass with second islands from one without.

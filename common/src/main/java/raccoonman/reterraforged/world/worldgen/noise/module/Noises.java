@@ -25,7 +25,7 @@ public class Noises {
         if (noise instanceof Constant constant) {
             return Either.left(constant.value());
         }
-        return Either.right(noise);
+        return Either.right(noise instanceof WideLattice wide ? wide.source() : noise);
     });
     
 	public static void bootstrap() {

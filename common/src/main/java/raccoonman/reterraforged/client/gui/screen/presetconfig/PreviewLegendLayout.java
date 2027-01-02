@@ -1,15 +1,12 @@
 package raccoonman.reterraforged.client.gui.screen.presetconfig;
 
 import java.util.List;
-import java.util.Locale;
 import java.util.function.ToIntFunction;
 
 import raccoonman.reterraforged.client.gui.fluvialui.FluvialText;
-import raccoonman.reterraforged.client.gui.screen.LineBreaking;
 
-/** How the small texts over a preview are sized, wrapped and cut. */
+/** How the small texts over a preview are sized and cut. */
 final class PreviewLegendLayout {
-	static final int LINE_HEIGHT = 10;
 	// How tall a line's glyphs are in GUI pixels, in either font.
 	static final int GLYPH_HEIGHT = 8;
 	private static final String ELLIPSIS = "\u2026";
@@ -25,16 +22,6 @@ final class PreviewLegendLayout {
 	/** How tall the legend's glyphs are on screen, in screen pixels, at this scale. */
 	static double glyphHeight(float scale, double guiScale) {
 		return GLYPH_HEIGHT * scale * guiScale;
-	}
-
-	/** The lines of the key in a preview's corner: one if it fits, else two at the language's breaks, the second cut short with an ellipsis if need be. */
-	static List<String> keyLines(String text, ToIntFunction<String> width, int maxWidth, Locale locale) {
-		List<String> wrapped = LineBreaking.wrap(text, width, maxWidth, locale);
-		if (wrapped.size() <= 2) {
-			return wrapped;
-		}
-		String first = wrapped.getFirst();
-		return List.of(first, shorten(text.substring(first.length()).strip(), maxWidth, width));
 	}
 
 	/** The text, or as much of its beginning as fits with an ellipsis. */

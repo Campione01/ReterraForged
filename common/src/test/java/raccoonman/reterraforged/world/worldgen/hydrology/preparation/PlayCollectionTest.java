@@ -295,6 +295,7 @@ class PlayCollectionTest {
 	/** Such a solve begins with less than its peak. However much a later step lacks, it can be garbage. */
 	@Test
 	void aSolveThatAPlayerWaitsForCollectsBeforeItGivesUpALargeStep() {
+		TestContexts.bootstrapMinecraft();
 		long max = 8L * GIB, allowance = 32L * MIB;
 		var game = new PlayHeap(max);
 		game.freeBytes.set(Origin.OTHER.headroom(max) + GIB);

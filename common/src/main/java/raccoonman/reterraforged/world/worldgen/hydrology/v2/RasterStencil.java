@@ -19,6 +19,16 @@ final class RasterStencil {
         }
     }
 
+    // Neighbouring blocks can share all sixteen immutable nodes even when their weights differ.
+    static int footprintFlags(byte[] flags, int first, BlockSample scratch) {
+        if (scratch.flagSource != flags || scratch.flagFirst != first) {
+            scratch.flagUnion = footprintFlags(flags, first);
+            scratch.flagFirst = first;
+            scratch.flagSource = flags;
+        }
+        return scratch.flagUnion;
+    }
+
     static int footprintFlags(byte[] flags, int first) {
         int union = 0;
         for (int b = 0; b < 4; b++) {
@@ -89,7 +99,12 @@ final class RasterStencil {
 
     /** Share of the stored change that a column takes, 0 .. 1. The offsets lead from its nearest node, in node spacings. */
     static double support(ReadParameters read, StoredForm.Tile tile, int nearest, double offsetX, double offsetZ) {
-        return read.confinedTerrainWrites ? writeSupport(tile, nearest, offsetX, offsetZ) : 1.0;
+        return read.confinedTerrainWrites ? writeSupport(tile, nearest, offsetX, offsetZ, read.softWaters, 0) : 1.0;
+    }
+
+    /** As above, without the nodes that {@link ThinCuts#around} names. */
+    static double supportWithout(ReadParameters read, StoredForm.Tile tile, int nearest, double offsetX, double offsetZ, int without) {
+        return writeSupport(tile, nearest, offsetX, offsetZ, read.softWaters, without);
     }
 
     private static boolean writeSupported(StoredForm.Tile tile, int index) {
@@ -99,14 +114,29 @@ final class RasterStencil {
 
     /** Fade inside the last admitted cell so the restored terrain meets the untouched base continuously. */
     static double writeSupport(StoredForm.Tile tile, int nearest, double offsetX, double offsetZ) {
-        if (!writeSupported(tile, nearest)) return 0.0;
+        return writeSupport(tile, nearest, offsetX, offsetZ, false, 0);
+    }
+
+    private static double writeSupport(StoredForm.Tile tile, int nearest, double offsetX, double offsetZ, boolean roundCorners, int without) {
+        if (!writeSupported(tile, nearest) || (without & ThinCuts.CENTRE) != 0) return 0.0;
         int acrossX = offsetX < 0.0 ? -1 : 1;
         int acrossZ = offsetZ < 0.0 ? -StoredForm.EDGE : StoredForm.EDGE;
+        // Places of the three neighbours among the nine nodes.
+        int besideX = acrossX, besideZ = offsetZ < 0.0 ? -3 : 3;
         double fx = 2.0 * Math.abs(offsetX);
         double fz = 2.0 * Math.abs(offsetZ);
-        double weight = writeSupported(tile, nearest + acrossX) ? 1.0 : 1.0 - fx;
-        if (!writeSupported(tile, nearest + acrossZ)) weight = Math.min(weight, 1.0 - fz);
-        if (!writeSupported(tile, nearest + acrossX + acrossZ)) weight = Math.min(weight, 1.0 - fx * fz);
+        double weight = writeSupported(tile, nearest + acrossX) && (without >> 4 + besideX & 1) == 0 ? 1.0 : 1.0 - fx;
+        if (!writeSupported(tile, nearest + acrossZ) || (without >> 4 + besideZ & 1) != 0) {
+            // Two exposed land faces meet in a curve. Their product already vanishes on either face.
+            if (roundCorners && weight < 1.0
+                    && (tile.flags[nearest] & (StoredForm.OCEAN | StoredForm.LAKE | StoredForm.CHANNEL)) == 0) {
+                return weight * (1.0 - fz);
+            }
+            weight = Math.min(weight, 1.0 - fz);
+        }
+        if (!writeSupported(tile, nearest + acrossX + acrossZ) || (without >> 4 + besideX + besideZ & 1) != 0) {
+            weight = Math.min(weight, 1.0 - fx * fz);
+        }
         return weight;
     }
 

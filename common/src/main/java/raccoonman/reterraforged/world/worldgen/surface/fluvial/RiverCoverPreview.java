@@ -43,13 +43,15 @@ public final class RiverCoverPreview {
 		WetBed.apply(cell, layers, mark == FluvialLandform.CHANNEL && rill == null);
 		cell.fluvialGorgeWall = Double.isNaN(sample.water) && sample.entrenched >= 0 && sample.sideCut > 0.0;
 		if (rill != null) {
-			FluvialMarks.rill(cell, rill, (float) (rill.waterY() / (double) levels.worldHeight));
+			FluvialMarks.rill(cell, rill, WaterSurfaceResolver.encodedWater(rill.waterY(), levels.worldHeight, reader.header().read.gradedFills));
 			if (plan.usesSteps() && rill.isWet() && rill.role() != RillPlan.Role.PLUNGE) cell.fluvialLandform = FluvialLandform.CREEK;
 			y = rill.bedY();
 		} else {
 			cell.fluvialBlock = sample.exactColumn;
 			if (mark != FluvialLandform.SEA) cell.fluvialClass = RiverDeposit.cover(sample.columnClass, deposit);
-			if (FluvialLandform.holdsWater(mark)) cell.fluvialWaterLevel = (float) (sample.water / levels.worldHeight);
+			if (FluvialLandform.holdsWater(mark)) {
+				WaterSurfaceResolver.publishWater(cell, sample.water, levels.worldHeight, reader.header().read.gradedFills, reader.header().seaLevel);
+			}
 			if (mark == FluvialLandform.SEA || mark == FluvialLandform.CHANNEL || mark == FluvialLandform.DELTA) {
 				int zone = RiverCoast.zone(reader, x, z);
 				cell.fluvialReach = RiverCoast.reach(cell.fluvialReach, zone, mark != FluvialLandform.DELTA);

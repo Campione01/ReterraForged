@@ -160,7 +160,7 @@ class FoundationMaterialSettlementTest {
         var state = state();
         var before = SparseColumns.plain(state.supply);
         // One funded proposal has no cardinal exit and forces the guarded pass.
-        AdaptiveLakeShore.OwnedBase base = (x,z) ->
+        OwnedBase base = (x,z) ->
             Math.max(Math.abs(x - X - 32), Math.abs(z - Z - 32)) == 1 ? 108.25 : 105.25;
         var levels = new Round6Contracts.Quantizer() {
             public int solidTopY(double height) { return (int) height; }

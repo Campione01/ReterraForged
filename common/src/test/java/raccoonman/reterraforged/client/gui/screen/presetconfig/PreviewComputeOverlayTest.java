@@ -14,6 +14,7 @@ import java.util.function.Consumer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
+import net.minecraft.client.gui.navigation.ScreenRectangle;
 import net.minecraft.locale.Language;
 import net.minecraft.network.chat.Component;
 import raccoonman.reterraforged.client.data.RTFTranslationKeys;
@@ -58,7 +59,11 @@ class PreviewComputeOverlayTest {
 	}
 
 	private static PreviewComputeOverlay overlay(String code, FluvialPreviewState state, FluvialProgressSnapshot progress, int size) {
-		return PreviewComputeOverlay.running(state, progress, X, Y, size, GameFontWidth.INSTANCE, GameLanguage.locale(code));
+		return PreviewComputeOverlay.running(state, progress, square(size), GameFontWidth.INSTANCE, GameLanguage.locale(code));
+	}
+
+	private static ScreenRectangle square(int size) {
+		return new ScreenRectangle(X, Y, size, size);
 	}
 
 	private static List<String> texts(PreviewComputeOverlay overlay) {
@@ -107,6 +112,18 @@ class PreviewComputeOverlayTest {
 		assertEquals("BLUE 182 74", overlay.bar().color() + " " + overlay.bar().width() + " " + overlay.bar().filled());
 		assertEquals(X + (LARGE - 182) / 2, overlay.bar().x());
 		assertEquals(SMALL - 24, overlay("zh_cn", FluvialPreviewState.COMPUTING, running(MemoryDecision.GUARANTEED), SMALL).bar().width());
+	}
+
+	@Test
+	void overTwoPreviewsItStandsOnceInTheMiddleOfBoth() throws Exception {
+		GameLanguage.use("zh_cn");
+		var layout = EditorLayout.split(640, 400);
+		var both = new ScreenRectangle(layout.mapX(), layout.mapY(), layout.pair().solidMapX() + layout.mapSize() - layout.mapX(), layout.mapSize());
+		var overlay = PreviewComputeOverlay.running(FluvialPreviewState.COMPUTING, running(MemoryDecision.GUARANTEED), both, GameFontWidth.INSTANCE, GameLanguage.locale("zh_cn"));
+		assertEquals("BLUE 182", overlay.bar().color() + " " + overlay.bar().width());
+		assertEquals(220 + (412 - 182) / 2, overlay.bar().x());
+		assertTrue(overlay.lines().getFirst().y() > both.top() && overlay.lines().getLast().y() + GLYPH < both.bottom());
+		for (Line line : overlay.lines()) assertEquals(both.left() + both.width() / 2.0D, line.x() + GameFontWidth.INSTANCE.applyAsInt(line.text()) / 2.0D, 1.0D);
 	}
 
 	@Test
@@ -185,13 +202,13 @@ class PreviewComputeOverlayTest {
 			GameLanguage.use(code);
 			String title = Component.translatable(PreviewStatus.titleKey(false, true)).getString();
 			for (int size : new int[] { LARGE, SMALL }) {
-				var whole = PreviewComputeOverlay.stopped(title, LONG_FAILURE, X, Y, size, GameFontWidth.INSTANCE, GameLanguage.locale(code));
+				var whole = PreviewComputeOverlay.stopped(title, LONG_FAILURE, square(size), GameFontWidth.INSTANCE, GameLanguage.locale(code));
 				assertInside(whole, size, code + " " + size);
 				assertFalse(whole.cut());
 				assertEquals(title, texts(whole).getFirst());
 				assertTrue(texts(whole).stream().anyMatch(text -> text.contains("2400\u00A0MiB") || text.contains("2400 MiB")), texts(whole)::toString);
 				assertNull(whole.bar());
-				var endless = PreviewComputeOverlay.stopped(title, LONG_FAILURE.repeat(6), X, Y, size, GameFontWidth.INSTANCE, GameLanguage.locale(code));
+				var endless = PreviewComputeOverlay.stopped(title, LONG_FAILURE.repeat(6), square(size), GameFontWidth.INSTANCE, GameLanguage.locale(code));
 				assertInside(endless, size, code + " " + size);
 				assertTrue(endless.cut(), "the rest is on hover");
 			}

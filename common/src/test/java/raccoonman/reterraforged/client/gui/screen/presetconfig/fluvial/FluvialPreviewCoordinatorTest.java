@@ -324,6 +324,30 @@ class FluvialPreviewCoordinatorTest {
 	}
 
 	@Test
+	void afterAFailedPictureTheOlderResultFitsAgainOnceItsSettingsAreBack() {
+		FakeResult older = this.readyWith("hash-1");
+		this.coordinator.updateDraft(true, OTHER_SETTINGS);
+		assertTrue(this.coordinator.start(this.computation));
+		this.computation.last().completion.complete(new FakeResult("hash-2", OTHER_SETTINGS, true));
+		this.coordinator.frameFailed(new IOException("overlay could not be opened"));
+		assertEquals(FluvialPreviewState.FAILED, this.coordinator.state());
+		assertTrue(this.coordinator.display().previewFailed(), "the picture has failed, not the computation");
+		this.coordinator.updateDraft(true, OTHER_SETTINGS);
+		assertEquals(FluvialPreviewState.FAILED, this.coordinator.state(), "the reason stays while nothing is changed");
+
+		this.coordinator.updateDraft(true, DRAFT);
+		assertEquals(FluvialPreviewState.READY, this.coordinator.state());
+		assertSame(older, this.coordinator.readyResult(DRAFT));
+		assertEquals("hash-1", this.coordinator.drawnIdentity());
+		assertEquals(0, older.released.get());
+
+		this.coordinator.updateDraft(true, OTHER_SETTINGS);
+		assertEquals(FluvialPreviewState.STALE, this.coordinator.state());
+		assertTrue(this.coordinator.failedWithThisDraft(), "and is there again for the settings that failed");
+		assertTrue(this.coordinator.display().previewFailed(), "with the same title");
+	}
+
+	@Test
 	void verifiedTimeoutPromotesOnlyTheMatchingDraftAndClearsAfterBothFrames() {
 		var previous = this.readyWith("old");
 		var current = publishUntilTimeout(true);
@@ -479,6 +503,8 @@ class FluvialPreviewCoordinatorTest {
 		var forecast = new FluvialEstimateSession.Forecast(new WallSeconds(1800, 2100, 3000), 1);
 		this.now.set(0);
 		this.coordinator.start(this.computation, forecast);
+		assertEquals(forecast.islands(), this.coordinator.liveProgress().islandCount());
+		assertEquals(2_100_000, this.coordinator.liveProgress().estimatedRemainingMillis());
 		FakeJob run = this.computation.last();
 		this.now.set(29_000);
 		run.progress.accept(new FluvialProgressSnapshot(0, 1, FluvialPreparationStage.DOMAIN, 0, 0.01, 29_000, -1));
@@ -616,6 +642,19 @@ class FluvialPreviewCoordinatorTest {
 		assertEquals(1, late.released.get(), "a result arriving after close is released");
 		assertNull(this.coordinator.drawnOverlay());
 		assertFalse(this.coordinator.start(this.computation));
+	}
+
+	@Test
+	void anAuditFinishesItsTileBeforeTheClosedEditorDropsTheResult() {
+		FakeResult result = this.readyWith("hash-1");
+		var facts = this.coordinator.readyFacts();
+		this.coordinator.readForAudit(facts, () -> null, overlay -> {
+			this.coordinator.close();
+			assertEquals(0, result.released.get());
+			assertTrue(overlay.owns(1, 1));
+		});
+		assertEquals(1, result.released.get());
+		assertThrows(CancellationException.class, () -> this.coordinator.readForAudit(facts, () -> null, overlay -> {}));
 	}
 
 	@Test

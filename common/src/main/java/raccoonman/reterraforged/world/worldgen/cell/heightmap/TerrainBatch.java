@@ -46,6 +46,11 @@ public final class TerrainBatch {
         kernel.sample(cells, x, z, n, false, true);
     }
 
+    /** Same as filters for a complete row-major chunk. The two corners bound all block coordinates. */
+    public void chunkFilters(Cell[] cells, float[] x, float[] z) {
+        kernel.sample(cells, x, z, cells.length, false, true, null, false, true);
+    }
+
     /** Reuse the sampling scratch once the terrain has been written back. */
     public boolean locate(ClimateModule.Batch climate, float[] x, float[] z, int n) {
         return kernel.locate(climate, x, z, n);

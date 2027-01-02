@@ -107,7 +107,7 @@ final class ReadyPreviewProgressiveTest {
 				var reference = new ReadyPreviewBase(referenceTerrain, new CountingOverlay(), () -> true)) {
 			var blocks = NativeAdaptivePlacementBase.serverLayout(terrain).blocks();
 			int side = blocks.size();
-			var view = new Viewport(-3 * side, -side, 2 * side, 3, 1);
+			var view = new Viewport(-2 * side, 0, 2 * side, 3, 1);
 			var updates = new ArrayList<TileUpdate>();
 			preview.requestTiles(view, update -> {
 				assertTrue(Double.isFinite(preview.exactHeightIfReady(update.minX(), update.minZ())));

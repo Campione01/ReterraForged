@@ -76,6 +76,14 @@ class LatestInBackgroundTest {
 	}
 
 	@Test
+	void aFailureIsToldToTheOneWhoAskedLast() {
+		this.ask("broken", "a");
+		this.ask("broken", "b");
+		this.run();
+		assertEquals(List.of("b: cannot be made"), this.events);
+	}
+
+	@Test
 	void aClosedEditorHearsNothing() {
 		this.ask("first", "a");
 		this.latest.forget();

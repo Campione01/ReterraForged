@@ -60,6 +60,7 @@ public final class HydrologyArtifactStore {
 	private final CompressionCodec preferredCodec;
 	private final Mode mode;
 	private final HydrologyArtifactStore stagingOwner;
+	private @Nullable FileChannel stagingLock;
 	private final AtomicReplacement replacement;
 	private final HydrologyPreviewCache previewCache;
 	private final @Nullable MessageDigest requiredReadDigest;
@@ -119,7 +120,10 @@ public final class HydrologyArtifactStore {
 		this.previewCache = stagingOwner == null ? HydrologyPreviewCache.forStore(directory) : null;
 		if (this.mode == Mode.PREVIEW) {
 			Files.createDirectories(this.directory);
-			if (this.previewCache != null) this.previewCache.enforceQuota(HydrologyPreviewCache.QUOTA_BYTES);
+			if (this.previewCache != null) {
+				this.previewCache.cleanStaging();
+				this.previewCache.enforceQuota(HydrologyPreviewCache.QUOTA_BYTES);
+			}
 		}
 	}
 
@@ -130,11 +134,24 @@ public final class HydrologyArtifactStore {
 	public HydrologyArtifactStore createStaging() throws IOException {
 		this.requireWritable();
 		Path parent = this.directory.toAbsolutePath().getParent().toRealPath();
-		Path stagingRoot = Files.createTempDirectory(parent, ".staging-");
+		Path stagingRoot = Files.createTempDirectory(parent, HydrologyPreviewCache.STAGING);
+		FileChannel lock = null;
 		try {
-			return new HydrologyArtifactStore(versioned(stagingRoot), this.limits, this.compressions, this.preferredCodec, Mode.PREVIEW, this,
+			if (this.previewCache != null) {
+				this.previewCache.activeStages.add(stagingRoot);
+				lock = FileChannel.open(stagingRoot.resolve(HydrologyPreviewCache.OWNER), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+				if (lock.tryLock() == null) throw new IOException("Preview staging directory in use");
+			}
+			var staging = new HydrologyArtifactStore(versioned(stagingRoot), this.limits, this.compressions, this.preferredCodec, Mode.PREVIEW, this,
 				this.replacement);
+			staging.stagingLock = lock;
+			return staging;
 		} catch (IOException | RuntimeException failure) {
+			if (this.previewCache != null) this.previewCache.activeStages.remove(stagingRoot);
+			if (lock != null) {
+				lock.close();
+				deleteOnFailure(stagingRoot.resolve(HydrologyPreviewCache.OWNER), failure);
+			}
 			deleteOnFailure(stagingRoot, failure);
 			throw failure;
 		}
@@ -290,11 +307,24 @@ public final class HydrologyArtifactStore {
 
 	/** Removes only a staging directory created by createStaging, not a preview or world repository. */
 	public synchronized void discardStaging() throws IOException {
-		Path root = this.requireStagingRoot();
-		if (Files.notExists(root, LinkOption.NOFOLLOW_LINKS)) return;
-		if (!Files.notExists(this.directory, LinkOption.NOFOLLOW_LINKS)) {
-			requireDirectDirectory(this.directory);
-			try (var paths = Files.newDirectoryStream(this.directory)) {
+		try {
+			Path root;
+			try (var lock = this.stagingLock) {
+				root = this.requireStagingRoot();
+				if (Files.notExists(root, LinkOption.NOFOLLOW_LINKS)) return;
+				deleteStagedFiles(this.directory);
+			}
+			if (this.stagingLock != null) Files.deleteIfExists(root.resolve(HydrologyPreviewCache.OWNER));
+			Files.delete(root);
+		} finally {
+			if (this.stagingLock != null) this.stagingOwner.previewCache.activeStages.remove(this.directory.getParent());
+		}
+	}
+
+	static void deleteStagedFiles(Path directory) throws IOException {
+		if (!Files.notExists(directory, LinkOption.NOFOLLOW_LINKS)) {
+			requireDirectDirectory(directory);
+			try (var paths = Files.newDirectoryStream(directory)) {
 				for (Path path : paths) {
 					if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
 						throw new IOException("Staging contains a non-file entry: " + path);
@@ -302,9 +332,8 @@ public final class HydrologyArtifactStore {
 					Files.delete(path);
 				}
 			}
-			Files.delete(this.directory);
+			Files.delete(directory);
 		}
-		Files.delete(root);
 	}
 
 	public synchronized void discard() {
@@ -687,7 +716,7 @@ public final class HydrologyArtifactStore {
 		return root;
 	}
 
-	private static void requireDirectDirectory(Path path) throws IOException {
+	static void requireDirectDirectory(Path path) throws IOException {
 		if (!Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS) || !path.equals(path.toRealPath())) {
 			throw new IOException("Not a direct store directory: " + path);
 		}

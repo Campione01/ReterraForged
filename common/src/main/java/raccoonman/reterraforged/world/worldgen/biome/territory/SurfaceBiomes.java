@@ -9,6 +9,7 @@ import org.jetbrains.annotations.Nullable;
 
 import com.mojang.serialization.Codec;
 
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.HolderGetter;
 import net.minecraft.core.QuartPos;
@@ -104,20 +105,27 @@ public final class SurfaceBiomes {
 			var usage = preset.miscellaneous();
 			ClimateSettings.BiomeShape biomes = preset.climate().biomeShape;
 			Caves caves = preset.rulesVersion() < WorldRules.CAVE_BIOMES ? null : new Caves(biomes.undergroundBiomeSize, biomes.undergroundBiomeVerticalSize,
-				perMille(biomes.undergroundBiomeCoverage), perMille(biomes.undergroundBiomeClimateInfluence), biomes.undergroundBiomeBanding);
+				perMille(biomes.undergroundBiomeCoverage), perMille(biomes.undergroundBiomeClimateInfluence), biomes.undergroundBiomeBanding,
+				preset.rulesVersion() >= WorldRules.CAVE_BORDERS ? Math.max(0, shape.worldDepth) : -1);
 			return new Snapshot(land, preset.biomes().copy(), shape.terrainScaler(), shape.seaLevel, perMille(usage.mountainBiomeUsage), perMille(usage.volcanoBiomeUsage), caves);
 		}
 
 		/**
 		 * How the cave biomes lie, see {@link CaveChoice}.
 		 *
-		 * @param squareBlocks the side of a square, and {@code layerBlocks} the height of a layer
-		 * @param coveragePerMille the part of the squares that have cave biomes, from 0 to {@link #PER_MILLE}
+		 * @param squareBlocks the side of a square of the mean cell area, and {@code layerBlocks} the mean height of a layer
+		 * @param coveragePerMille the part of the cells that have cave biomes, from 0 to {@link #PER_MILLE}
 		 * @param climateInfluencePerMille from 0, where every cave biome can be in every square, to {@link #PER_MILLE}, where it is the one that
 		 *     fits the climate best
 		 * @param layered whether another one can follow below
+		 * @param worldDepth blocks below zero for curved borders, or -1 for the original squares and level layers
 		 */
-		public record Caves(int squareBlocks, int layerBlocks, int coveragePerMille, int climateInfluencePerMille, boolean layered) {
+		public record Caves(int squareBlocks, int layerBlocks, int coveragePerMille, int climateInfluencePerMille, boolean layered, int worldDepth) {
+			/** @deprecated The five settings alone identify the original layout. Pass the world's depth for curved borders. */
+			@Deprecated
+			public Caves(int squareBlocks, int layerBlocks, int coveragePerMille, int climateInfluencePerMille, boolean layered) {
+				this(squareBlocks, layerBlocks, coveragePerMille, climateInfluencePerMille, layered, -1);
+			}
 		}
 
 		private static int perMille(float share) {
@@ -233,20 +241,24 @@ public final class SurfaceBiomes {
 	/**
 	 * What RTF says about a column.
 	 *
+	 * @param caveSeed the same world draw as for questions at a single height
 	 * @param point its climate; depth is ignored
 	 * @param ground its height, in a cell's units; under water that of the bed
 	 * @param height of the land, in a cell's units; the four numbers behind it are those of {@link LandChoice#biome}
 	 * @param chain see {@link #resolve}, with the sampler that it is to be asked with
 	 */
-	Column column(int quartX, int quartZ, Climate.TargetPoint point, float ground, float height, float territory, float area, float formation, float warmth,
+	Column column(int quartX, int quartZ, long caveSeed, Climate.TargetPoint point, float ground, float height, float territory, float area, float formation, float warmth,
 			BiomeResolver chain, Climate.Sampler sampler, @Nullable CellSampler cells, @Nullable BiomeGround facts) {
 		LandChoice.Site site = this.site(point, height, formation, warmth);
 		if (site.lower() != null && height * this.levels.worldHeight <= SnowCaps.HIGH && cells != null
 				&& cells.deferredLookup().get().smallSummit(quartX, quartZ)) site = site.lower();
-		Holder<Biome> chosen = site.land() ? this.adjusted(site, point, height, territory, area, formation, warmth, facts) : null;
+		int x = QuartPos.toBlock(quartX), z = QuartPos.toBlock(quartZ);
+		Holder<Biome> chosen = site.land() ? this.adjusted(site, point, height, territory, area, formation, warmth, facts, x, z) : null;
 		Holder<Biome> own = site.land() ? chosen : site.game(), biome = own, found = null;
 		// A conditional placement still belongs to the source column on which its mod requested it.
-		if (facts != null && facts != BiomeGround.UNCHANGED && !this.kept.isEmpty() && site.land()) {
+		if ((formation == Formation.CROWN || Formation.flank(formation) || formation == Formation.GLACIER) && site.land() && !this.kept.isEmpty()) {
+			own = this.landBiome(point, height, territory, area, Formation.NONE, warmth);
+		} else if (facts != null && facts != BiomeGround.UNCHANGED && !this.kept.isEmpty() && site.land()) {
 			own = this.landBiome(point, height, territory, area, formation, warmth);
 		}
 		List<Biome> keptBelow = List.of();
@@ -269,7 +281,9 @@ public final class SurfaceBiomes {
 				}
 			}
 		}
-		return new Column(quartX, quartZ, chosen != null, biome, point, this.levels.scale(ground), keptBelow);
+		long cell = this.caves == null ? 0 : this.caves.cell(caveSeed, x, z);
+		double phase = this.caves == null ? 0 : this.caves.phase(cell, x, z);
+		return new Column(quartX, quartZ, chosen != null, biome, point, this.levels.scale(ground), keptBelow, cell, phase);
 	}
 
 	/** The biome that RTF chooses for the land of a column, whatever other mods place in it; null where it is no land. See {@link #column}. */
@@ -279,27 +293,60 @@ public final class SurfaceBiomes {
 		return site.land() ? this.choice.biome(site, territory, area, formation, warmth) : null;
 	}
 
+	/** A planner may skip depth only if every filtered height and possible ground vote give the same managed biome. */
+	@Nullable
+	Holder<Biome> independentLand(Climate.TargetPoint point, Cell cell, Heightmap map) {
+		float territory = CellSampler.Field.TERRITORY.read(cell, map);
+		float area = CellSampler.Field.BIOME_REGION.read(cell, map);
+		float warmth = CellSampler.Field.WARMTH.read(cell, map);
+		// On ordinary land, height selects the high draw, its lower (including small summits), or wet lowland.
+		var high = this.choice.site(point, Float.POSITIVE_INFINITY, Formation.NONE, warmth);
+		if (!high.land()) return null;
+		var answer = this.choice.biome(high, territory, area, Formation.NONE, warmth);
+		if (answer == null || !this.sameGround(high, answer, point, cell, map, territory, area, warmth)) return null;
+		if (high.lower() != null && !this.sameGround(high.lower(), answer, point, cell, map, territory, area, warmth)) return null;
+		if (LandChoice.wetLowland(point, 1, Formation.NONE)) {
+			var wet = this.choice.site(point, 1, Formation.NONE, warmth);
+			if (!wet.land() || this.choice.biome(wet, territory, area, Formation.NONE, warmth) != answer) return null;
+			if (wet.lower() != null && this.choice.biome(wet.lower(), territory, area, Formation.NONE, warmth) != answer) return null;
+		}
+		for (Kept placement : this.kept) if (placement.isPossibleIn(answer.value(), point)) return null;
+		return answer;
+	}
+
+	private boolean sameGround(LandChoice.Site site, Holder<Biome> answer, Climate.TargetPoint point, Cell cell, Heightmap map,
+			float territory, float area, float warmth) {
+		if (!site.land() || this.choice.biome(site, territory, area, Formation.NONE, warmth) != answer) return false;
+		if (site.mountains() || point.continentalness() <= BiomeHomes.LAND) return true;
+		var rules = map.levels().biomeRules;
+		if (rules.borders() && BiomeGround.atEdge(cell) && BiomeHomes.temperatureLevel(point.temperature()) != 0) return false;
+		if (!rules.sites()) return true;
+		// Site.candidate excludes the coldest belt, and open ground can only carry a strip.
+		int belt = BiomeHomes.temperatureLevel(Climate.quantizeCoord(cell.temperature));
+		if (belt == 0) return true;
+		int rain = BiomeHomes.humidityLevel(Climate.quantizeCoord(cell.moisture));
+		var climate = LandClimate.of(belt, rain);
+		if (!climate.isWooded() && climate != LandClimate.HOT_AND_DRY && rain >= 2) return true;
+		// Green strips and valleys take the same draw. A hollow can also select a specialist.
+		return GroundChoice.choose(this.choice, site, point, territory, area, Formation.NONE, warmth, BiomeGround.site(Site.VALLEY_FLOOR.ordinal())) == answer
+			&& (!climate.isWooded() || GroundChoice.choose(this.choice, site, point, territory, area, Formation.NONE, warmth, BiomeGround.site(Site.WET_HOLLOW.ordinal())) == answer);
+	}
+
 	/**
 	 * The biome on the surface of a column for whoever has no biome source to ask, as the map of the biome mods: {@link #landBiome}, and where it
 	 * is no land what the game's own table has there. Null where a mod took that biome out of the world.
 	 */
 	@Nullable
 	Holder<Biome> surfaceBiome(Climate.TargetPoint point, float height, float territory, float area, float formation, float warmth) {
-		return this.surfaceBiome(point, height, territory, area, formation, warmth, null);
+		return this.surfaceBiome(point, height, territory, area, formation, warmth, null, false, 0, 0);
 	}
 
 	@Nullable
 	private Holder<Biome> surfaceBiome(Climate.TargetPoint point, float height, float territory, float area, float formation, float warmth,
-			@Nullable BiomeGround facts) {
-		return this.surfaceBiome(point, height, territory, area, formation, warmth, facts, false);
-	}
-
-	@Nullable
-	private Holder<Biome> surfaceBiome(Climate.TargetPoint point, float height, float territory, float area, float formation, float warmth,
-			@Nullable BiomeGround facts, boolean smallSummit) {
+			@Nullable BiomeGround facts, boolean smallSummit, int x, int z) {
 		LandChoice.Site site = this.site(point, height, formation, warmth);
 		if (smallSummit && site.lower() != null && height * this.levels.worldHeight <= SnowCaps.HIGH) site = site.lower();
-		return site.land() ? this.adjusted(site, point, height, territory, area, formation, warmth, facts) : site.game();
+		return site.land() ? this.adjusted(site, point, height, territory, area, formation, warmth, facts, x, z) : site.game();
 	}
 
 	/**
@@ -310,26 +357,26 @@ public final class SurfaceBiomes {
 	@Nullable
 	public Holder<Biome> surfaceBiome(Cell cell, Heightmap map, int x, int z, boolean solved, @Nullable CellLookup neighbours) {
 		return this.surfaceBiome(cell, map, map.levels().biomeRules.active() ? BiomeGround.read(cell, map, x, z, solved, neighbours) : null,
-			neighbours instanceof Tile tile && tile.smallSummit(QuartPos.fromBlock(x), QuartPos.fromBlock(z)));
+			neighbours instanceof Tile tile && tile.smallSummit(QuartPos.fromBlock(x), QuartPos.fromBlock(z)), x, z);
 	}
 
 	/** A map can compare the same column under separate rules without changing any live sampler. */
 	@Nullable
 	public Holder<Biome> surfaceBiome(Cell cell, Heightmap map, int x, int z, boolean solved, boolean sites, boolean borders,
 			@Nullable CellLookup neighbours, Site site) {
-		return this.surfaceBiome(cell, map, BiomeGround.decide(cell, map, x, z, solved, sites, borders, neighbours, 1, site));
+		return this.surfaceBiome(cell, map, BiomeGround.decide(cell, map, x, z, solved, sites, borders, neighbours, 1, site), false, x, z);
 	}
 
 	@Nullable
 	Holder<Biome> surfaceBiome(Cell cell, Heightmap map, @Nullable BiomeGround facts) {
-		return this.surfaceBiome(cell, map, facts, false);
+		return this.surfaceBiome(cell, map, facts, false, 0, 0);
 	}
 
 	@Nullable
-	private Holder<Biome> surfaceBiome(Cell cell, Heightmap map, @Nullable BiomeGround facts, boolean smallSummit) {
+	Holder<Biome> surfaceBiome(Cell cell, Heightmap map, @Nullable BiomeGround facts, boolean smallSummit, int x, int z) {
 		return this.surfaceBiome(FluvialMarks.landClimate(cell, map), CellSampler.Field.LAND.read(cell, map),
 			CellSampler.Field.TERRITORY.read(cell, map), CellSampler.Field.BIOME_REGION.read(cell, map),
-			CellSampler.Field.FORMATION.read(cell, map), CellSampler.Field.WARMTH.read(cell, map), facts, smallSummit);
+			CellSampler.Field.FORMATION.read(cell, map), CellSampler.Field.WARMTH.read(cell, map), facts, smallSummit, x, z);
 	}
 
 	/** Rarity for comparisons uses the same climate and mod as the leadership draw. */
@@ -338,7 +385,17 @@ public final class SurfaceBiomes {
 	}
 
 	private Holder<Biome> adjusted(LandChoice.Site base, Climate.TargetPoint point, float height, float territory, float area,
-			float formation, float warmth, @Nullable BiomeGround facts) {
+			float formation, float warmth, @Nullable BiomeGround facts, int x, int z) {
+		if (formation == Formation.GLACIER) return this.choice.biome(base, territory, area, formation, warmth);
+		if (formation == Formation.CROWN || Formation.flank(formation)) {
+			Holder<Biome> selected = formation == Formation.CROWN ? this.choice.biome(base, territory, area, Formation.NONE, warmth)
+				: this.choice.special(formation, point);
+			Holder<Biome> local = formation == Formation.CROWN ? this.landBiome(point, height, territory, area, Formation.NONE, warmth)
+				: this.choice.biome(base, territory, area, Formation.NONE, warmth);
+			if (selected == null || local == selected) return local;
+			if (local != null && local.value().coldEnoughToSnow(new BlockPos(x, this.levels.scale(height) + 1, z))) return local;
+			return selected;
+		}
 		if (facts == null || facts == BiomeGround.UNCHANGED || LandChoice.wetLowland(point, height * this.levels.worldHeight - this.levels.waterY, formation)) {
 			return this.choice.biome(base, territory, area, formation, warmth);
 		}
@@ -359,8 +416,11 @@ public final class SurfaceBiomes {
 	 * @param groundY the block height of its ground; under water that of the bed
 	 * @param keptBelow the biomes that other mods can have placed below the surface here by rules of their own, see {@link LandBiomes.Kept}: only
 	 *     the chain knows whether and where they have
+	 * @param caveCell the seed of the nearest cave cell
+	 * @param cavePhase the local shift of its layers, in layer heights
 	 */
-	record Column(int quartX, int quartZ, boolean land, @Nullable Holder<Biome> biome, Climate.TargetPoint climate, int groundY, List<Biome> keptBelow) {
+	record Column(int quartX, int quartZ, boolean land, @Nullable Holder<Biome> biome, Climate.TargetPoint climate, int groundY, List<Biome> keptBelow,
+			long caveCell, double cavePhase) {
 	}
 
 	/**

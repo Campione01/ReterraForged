@@ -1,10 +1,14 @@
 package raccoonman.reterraforged.world.worldgen.feature;
 
+import org.jetbrains.annotations.Nullable;
+
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.QuartPos;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.WorldGenRegion;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.Biomes;
@@ -18,9 +22,15 @@ import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
 import net.minecraft.world.level.levelgen.feature.Feature;
 import net.minecraft.world.level.levelgen.feature.FeaturePlaceContext;
 import net.minecraft.world.level.levelgen.feature.configurations.FeatureConfiguration;
+import raccoonman.reterraforged.data.worldgen.preset.settings.WorldRules;
+import raccoonman.reterraforged.world.worldgen.GeneratorContext;
+import raccoonman.reterraforged.world.worldgen.RTFRandomState;
+import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.feature.SwampSurfaceFeature.Config;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noises;
+import raccoonman.reterraforged.world.worldgen.surface.fluvial.FluvialFeatureGuard;
 
 public class SwampSurfaceFeature extends Feature<Config> {
 	private static final Noise MATERIAL_NOISE = makeMaterialNoise();
@@ -31,6 +41,13 @@ public class SwampSurfaceFeature extends Feature<Config> {
 
 	@Override
 	public boolean place(FeaturePlaceContext<Config> ctx) {
+		var level = ctx.level();
+		GeneratorContext context = (level instanceof WorldGenRegion || level instanceof ServerLevel)
+			&& (Object) level.getLevel().getChunkSource().randomState() instanceof RTFRandomState state ? state.generatorContext() : null;
+		return this.place(ctx, context);
+	}
+
+	boolean place(FeaturePlaceContext<Config> ctx, @Nullable GeneratorContext context) {
 		Config config = ctx.config();
 		BlockPos origin = ctx.origin();
 		ChunkPos chunkPos = new ChunkPos(origin);
@@ -38,6 +55,10 @@ public class SwampSurfaceFeature extends Feature<Config> {
 		ChunkGenerator generator = ctx.chunkGenerator();
 		BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
 		int waterY = generator.getSeaLevel() - 1;
+		boolean worldFloor = context != null && context.preset.rulesVersion() >= WorldRules.COASTAL_COLUMNS;
+		FluvialOverlay overlay = worldFloor ? context.fluvialOverlay() : null;
+		Cell cell = overlay != null && overlay.intersects(chunkPos.getMinBlockX(), chunkPos.getMinBlockZ(),
+			chunkPos.getMaxBlockX(), chunkPos.getMaxBlockZ()) ? new Cell() : null;
 		
 		for(int x = 0; x < 16; x++) {
 			for(int z = 0; z < 16; z++) {
@@ -48,6 +69,9 @@ public class SwampSurfaceFeature extends Feature<Config> {
 				BlockState filler = getMaterial(worldX, waterY, worldZ, waterY, config);
 
 				if(chunk.getNoiseBiome(QuartPos.fromBlock(x), QuartPos.fromBlock(surfaceY), QuartPos.fromBlock(z)).is(Biomes.SWAMP)) {
+					if (cell != null && FluvialFeatureGuard.wetted(context, cell, worldX, worldZ, true)) {
+						continue;
+					}
 			        if (noise > 0.0D) {
 			            for (int y = surfaceY; y >= surfaceY - 10; --y) {
 			                pos.set(x, y, z);
@@ -64,7 +88,8 @@ public class SwampSurfaceFeature extends Feature<Config> {
 			        
 			        int y = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, x, z);
 			        if (y <= waterY) {
-			            chunk.setBlockState(pos.set(x, y, z), getMaterial(x, y, z, waterY, config), false);
+			            BlockState floor = worldFloor ? getMaterial(worldX, y, worldZ, waterY, config) : getMaterial(x, y, z, waterY, config);
+			            chunk.setBlockState(pos.set(x, y, z), floor, false);
 			        }					
 				}
 			}	

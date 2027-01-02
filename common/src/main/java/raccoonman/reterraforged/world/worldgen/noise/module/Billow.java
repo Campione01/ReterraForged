@@ -10,7 +10,7 @@ import raccoonman.reterraforged.world.worldgen.noise.function.Interpolation;
 record Billow(float frequency, int octaves, float lacunarity, float gain, Interpolation interpolation, float[] spectralWeights, float min, float max) implements Noise {
 	public static final MapCodec<Billow> CODEC = RecordCodecBuilder.mapCodec(instance -> instance.group(
 		Codec.FLOAT.fieldOf("frequency").forGetter(Billow::frequency),
-		Codec.INT.fieldOf("octaves").forGetter(Billow::octaves),
+		OctaveCount.FIELD.forGetter(Billow::octaves),
 		Codec.FLOAT.fieldOf("lacunarity").forGetter(Billow::lacunarity),
 		Codec.FLOAT.fieldOf("gain").forGetter(Billow::gain),
 		Interpolation.CODEC.fieldOf("interpolation").forGetter(Billow::interpolation)
@@ -19,11 +19,11 @@ record Billow(float frequency, int octaves, float lacunarity, float gain, Interp
 	public Billow(float frequency, int octaves, float lacunarity, float gain, Interpolation interpolation) {
 		this(frequency, octaves, lacunarity, gain, interpolation, calculateSpectralWeights(octaves, lacunarity));
 	}
-	
+
 	private Billow(float frequency, int octaves, float lacunarity, float gain, Interpolation interpolation, float[] spectralWeights) {
 		this(frequency, octaves, lacunarity, gain, interpolation, spectralWeights, 0.0F, calculateMaxBound(spectralWeights, gain));
 	}
-	
+
 	public Billow {
 		octaves = Math.min(octaves, 30);
 	}
@@ -74,7 +74,7 @@ record Billow(float frequency, int octaves, float lacunarity, float gain, Interp
 	public boolean equals(Object o) {
 		return o instanceof Billow other && other.frequency == this.frequency && other.octaves == this.octaves && other.lacunarity == this.lacunarity && other.gain == this.gain && other.interpolation.equals(this.interpolation);
 	}
-	
+
 	private static float[] calculateSpectralWeights(int octaves, float lacunarity) {
 		float frequency = 1.0F;
 		float[] spectralWeights = new float[octaves];
@@ -84,7 +84,7 @@ record Billow(float frequency, int octaves, float lacunarity, float gain, Interp
 		}
 		return spectralWeights;
 	}
-	
+
 	private static float calculateMaxBound(float[] spectralWeights, float gain) {
         float amp = 2.0F;
         float value = 0.0F;

@@ -83,7 +83,7 @@ final class GeometryRows {
     }
 
     /** The accepted rows are still ordered and addressable. Write the final station directory directly. */
-    static BlockFacts pack(BlockCompositionAssembly.Rows rows, AdaptiveLakeShore.OwnedBase base, SolveControl control) {
+    static BlockFacts pack(BlockCompositionAssembly.Rows rows, OwnedBase base, SolveControl control) {
         if (rows.size == 0) return BlockFacts.EMPTY;
         var survey = base instanceof PublicationSurvey s && s.hybrid() ? s : null;
         try (var writer = new DressedRows.Writer(rows.size, Lease.of(base), true)) {

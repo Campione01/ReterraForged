@@ -67,11 +67,13 @@ class FluvialTransportIdentitiesTest {
 		var pools = FluvialTransportIdentities.World.forProducer(preset, active, StoredFormFiles.POOL_LIPS_PROD_ALGORITHM_VERSION);
 		assertEquals(active, FluvialTransportIdentities.World.forProducer(preset, active, StoredFormFiles.PROD_ALGORITHM_VERSION).transport());
 		var plan = FluvialTransportIdentities.World.forProducer(preset, active, StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION);
-		assertEquals(plan.transport().terrain(), active.terrain());
+		var previous = FluvialInputFingerprint.forProducer(preset, strata, StoredFormFiles.OPEN_MOUTHS_PROD_ALGORITHM_VERSION);
+		assertNotEquals(previous, active.terrain());
+		assertEquals(previous, plan.transport().terrain());
 		assertNotEquals(plan.transport().shaping(), active.shaping());
 		assertNotEquals(plan.transport().shaping(), pools.transport().shaping());
 		assertEquals(plan, FluvialTransportIdentities.World.forProducer(preset, plan.transport(), StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION));
-		assertEquals(pools.transport().terrain(), active.terrain());
+		assertEquals(previous, pools.transport().terrain());
 		assertNotEquals(active.shaping(), pools.transport().shaping());
 		assertEquals(pools, FluvialTransportIdentities.World.forProducer(preset, pools.transport(), StoredFormFiles.POOL_LIPS_PROD_ALGORITHM_VERSION));
 		assertEquals(extended.transport().terrain(), pools.transport().terrain());
@@ -97,6 +99,26 @@ class FluvialTransportIdentitiesTest {
 	}
 
 	@Test
+	void aRulesEightSealRejectsWideLatticesWithEveryFeatureOff() throws IOException {
+		var preset = Presets.makeRTFDefault();
+		preset.rivers().hydrologyMode = HydrologyMode.REALISTIC;
+		preset.fluvialErosion().runoffProfile = FluvialRunoffProfile.CLIMATE_REDISTRIBUTED_V1;
+		preset.terrain().general.globalHorizontalScale = 0.005F;
+		preset.terrain().stratovolcano.enabled = false;
+		preset.terrain().subOctaveDetail = false;
+		preset.rivers().waterfalls.enabled = false;
+		preset.glaciers().enabled = false;
+		var previous = active(TestContexts.withRules(preset, WorldRules.BEACH_TURF));
+		var current = active(TestContexts.withRules(preset, WorldRules.WIDE_LATTICES));
+		assertEquals(previous.noiseRegistry(), current.noiseRegistry());
+		assertEquals(previous.shaping(), current.shaping());
+		assertNotEquals(previous.preset(), current.preset());
+		assertNotEquals(previous.terrain(), current.terrain());
+		var failure = assertThrows(FluvialOverlayUnavailableException.class, () -> FluvialTransportIdentities.requireMatch(previous, current));
+		assertEquals(FluvialOverlayUnavailableException.BindingMismatch.Field.PRESET, failure.bindingMismatch());
+	}
+
+	@Test
 	void climateRunoffTransportUsesTheTerrainProjection() throws IOException {
 		var preset = Presets.makeRTFDefault();
 		preset.rivers().hydrologyMode = HydrologyMode.REALISTIC;
@@ -117,6 +139,36 @@ class FluvialTransportIdentitiesTest {
 		var changedClimate = active(edited);
 		assertNotEquals(original.preset(), changedClimate.preset());
 		assertNotEquals(original.terrain(), changedClimate.terrain());
+	}
+
+	@ParameterizedTest
+	@org.junit.jupiter.params.provider.ValueSource(booleans = { false, true })
+	void aSealRejectsAnotherSurveyFloorEvenWithTheSameRain(boolean ice) throws IOException {
+		var preset = Presets.makeRTFDefault().forNewWorld();
+		preset.rivers().hydrologyMode = HydrologyMode.REALISTIC;
+		preset.fluvialErosion().runoffProfile = FluvialRunoffProfile.CLIMATE_REDISTRIBUTED_V1;
+		preset.glaciers().enabled = ice;
+		preset.filters().smoothing.iterations = 0;
+		var original = active(preset);
+		var edited = preset.copy();
+		edited.filters().smoothing.iterations = 5;
+		edited.filters().smoothing.smoothingRadius = 3;
+		edited.filters().smoothing.smoothingRate = 1;
+		var changed = active(edited);
+		assertEquals(original.preset(), changed.preset());
+		assertEquals(original.shaping(), changed.shaping());
+		assertNotEquals(original.terrain(), changed.terrain());
+		for (int producer : new int[] { StoredFormFiles.OPEN_MOUTHS_PROD_ALGORITHM_VERSION, StoredFormFiles.SOFT_WATERS_PROD_ALGORITHM_VERSION,
+				StoredFormFiles.WATERFALLS_PROD_ALGORITHM_VERSION }) {
+			var before = FluvialTransportIdentities.World.forProducer(preset, original, producer).transport();
+			var after = FluvialTransportIdentities.World.forProducer(edited, changed, producer).transport();
+			if (producer == StoredFormFiles.OPEN_MOUTHS_PROD_ALGORITHM_VERSION) {
+				assertEquals(before, after);
+			} else {
+				var failure = assertThrows(FluvialOverlayUnavailableException.class, () -> FluvialTransportIdentities.requireMatch(before, after));
+				assertEquals(FluvialOverlayUnavailableException.BindingMismatch.Field.PRESET, failure.bindingMismatch());
+			}
+		}
 	}
 
 	@Test

@@ -73,7 +73,7 @@ final class RegularForecast {
 		boolean hybrid = PublicationMode.selected() == PublicationMode.HYBRID;
 		long survey = NativePublicationSurvey.requiredBytes(layout, tile, Math.min(read, Math.ceilDiv(rows, COLUMNS_PER_TILE)), read, 0L,
 			BlockCompositionAssembly.dryBufferBytes(), hybrid);
-		if (hybrid) survey += FullModeWorkspace.shoreBytes(frame, layout.blocks().size());
+		if (hybrid) survey += FullModeWorkspace.hybridBytes(layout.blocks().size());
 		long tables = TABLE_BYTES_PER_COLUMN * rows;
 		// The graph has gone. The rills are planned behind the survey, beside the tables.
 		long publication = surroundings + arrays + SolverColumns.published(n, regions) + solve.published() + tables

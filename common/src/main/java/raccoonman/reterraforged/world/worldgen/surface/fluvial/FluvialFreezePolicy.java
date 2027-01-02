@@ -48,7 +48,7 @@ public final class FluvialFreezePolicy {
 		if (freezer == FluvialWaterPlanner.Freezer.NEVER) return freezer;
 		return (x, y, z) -> {
 			var column = columns.at(x, z);
-			if (column.legacyRill() || column.mouthWater() || !freezer.freezes(x, y, z)) return false;
+			if (column.legacyRill() || column.noIce(columns, x, z) || !freezer.freezes(x, y, z)) return false;
 			return !column.riverSurface() || keepsChannelIce(column.smallPool(), y, columns, x, z)
 				&& freezer.keepsIce(x, y, z, column.landform(), column.lakeLandBiome());
 		};

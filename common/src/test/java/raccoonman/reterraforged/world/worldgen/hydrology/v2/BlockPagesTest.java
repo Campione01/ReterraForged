@@ -125,12 +125,22 @@ class BlockPagesTest {
         assertArrayEquals(bytes, encoded(facts));
         assertTrue(facts.unattachedAt(-4, -9));
 
+        var contact = new BlockPages.Contact();
         int next = 0;
         for (int z = NORTH - 40; z < SOUTH + 40; z++) {
             for (int x = WEST - 100; x < EAST + 100; x++) {
                 Column row = next < rows.size() && rows.get(next).x() == x && rows.get(next).z() == z ? rows.get(next++) : null;
                 Column found = facts.column(x, z);
                 if (row == null ? found != null : !row.equals(found)) fail(found + " instead of " + row + " at " + x + ", " + z);
+                contact.read(facts, x, z);
+                if (row == null || !row.overridesPlacement()) assertNull(contact.wet);
+                else {
+                    assertEquals(row.wet(), contact.wet);
+                    assertEquals(row.waterTopY(), contact.top);
+                    assertEquals(row.geometrySource(), contact.geometry);
+                    assertEquals(row.material(), contact.material);
+                    assertEquals(row.section() != null, contact.section);
+                }
             }
         }
         assertEquals(rows.size(), next);

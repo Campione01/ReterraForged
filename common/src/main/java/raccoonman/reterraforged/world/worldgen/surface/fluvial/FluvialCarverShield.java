@@ -8,6 +8,7 @@ import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.levelgen.Heightmap;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.GlacierIce;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.WorldLookup;
@@ -95,6 +96,12 @@ public final class FluvialCarverShield implements CarvingMask.Mask {
 		}
 		FluvialCarverShield shield = plan(context, minX, minZ, (x, z) -> chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, minX + x, minZ + z), overlay::owns,
 			surfaces(overlay));
+		if (context.preset.glaciersEnabled()) {
+			for (int i = 0; i < shield.bottom.length; ++i) {
+				long ice = overlay.glacier(minX + i % SIZE, minZ + i / SIZE);
+				if (ice != 0) shield.bottom[i] = Math.min(shield.bottom[i], GlacierIce.rock(ice) - MARGIN);
+			}
+		}
 		return shield.closesAnything() ? shield : null;
 	}
 

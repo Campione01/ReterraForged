@@ -1,5 +1,6 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.v2;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
 import java.util.List;
@@ -38,11 +39,14 @@ class CourseMotionTest {
         var held = new BitSet();
         held.set(100);
         var river = new RiverCourses.River(rows, 200, held, 42, -1, -1);
-        float[] room = new float[201];
-        Arrays.fill(room, 64);
+        // The ground opens on the right alone, above and below the held station.
+        float[] left = new float[201], right = new float[201];
+        Arrays.fill(left, 16);
+        Arrays.fill(right, 16);
+        Arrays.fill(right, 90, 111, 64);
         int[] index = new int[201];
         Arrays.setAll(index, i -> i);
-        var trace = new CourseMotion.Trace(new CourseLog(), new int[0], List.of(), null, room, room);
+        var trace = new CourseMotion.Trace(new CourseLog(), new int[0], List.of(), null, left, right);
         var drawn = new Drawn[] {new Drawn(rows, index, new Census(), trace)};
         var joins = new CourseJoins(List.of(river), drawn, data, valley, (k, r, from) -> true,
             new int[CourseJoins.Refusal.values().length], SolveControl.NONE);
@@ -53,10 +57,16 @@ class CourseMotionTest {
             assertEquals(16, rows[WIDTH][q]);
             assertEquals(0, rows[Z][q]);
         }
-        double range = Arrays.stream(rows[WIDTH]).max().orElseThrow() - Arrays.stream(rows[WIDTH]).min().orElseThrow();
-        assertTrue(range >= 0.3 * 16 && range <= 0.55 * 16);
-        assertTrue(Arrays.stream(rows[Z]).anyMatch(z -> Math.abs(z) > 0.01));
-        for (int q = 0; q <= 200; q++) assertEquals(2, rows[WATER][q] - rows[BED][q], 1e-9);
+        assertTrue(rows[WIDTH][94] > 16.5 && rows[WIDTH][106] > 16.5);
+        double wider = 0;
+        for (int q = 0; q <= 200; q++) {
+            // The left bank has no reason to go out. It only pays its part of what the right one wins, and the mean width stays.
+            double left0 = rows[Z][q] - 0.5 * rows[WIDTH][q];
+            assertTrue(left0 >= -8 - 1e-9 && left0 < -7.6, left0 + " at " + q);
+            wider += rows[WIDTH][q] - 16;
+            assertEquals(2, rows[WATER][q] - rows[BED][q], 1e-9);
+        }
+        assertEquals(0, wider / 201, 0.01 * 16);
         assertEquals(-1, new ChannelNetwork.Stream().forkStation);
     }
 
@@ -81,6 +91,34 @@ class CourseMotionTest {
         Arrays.fill(land.freeRight, 0);
         Arrays.fill(land.freeLeft, 0);
         assertFalse(new PlanformStream(land, 0, 42, rows, new PlanformGeometry.MeshBuffer()).prepare());
+    }
+
+    @Test void aBrookWindsOnItsOwnInSoftGentleGroundAndStaysStraightInRock() {
+        for (int width : new int[] {3, 4}) {
+            var soft = new CourseValley(1200, width, 2);
+            for (var brook : soft.draw(2, true)) {
+                assertTrue(way(brook.rows()) > 1.3, width + " wide: " + way(brook.rows()));
+                var turns = new ArrayList<Double>();
+                double[][] rows = brook.rows();
+                double[] arc = ChannelNetwork.arc(rows);
+                for (int i = 1; i < arc.length; i++) {
+                    if ((rows[Z][i - 1] - rows[Z][0]) * (rows[Z][i] - rows[Z][0]) < 0) turns.add(arc[i]);
+                }
+                double[] runs = new double[turns.size() - 1];
+                Arrays.setAll(runs, i -> turns.get(i + 1) - turns.get(i));
+                double mean = Arrays.stream(runs).average().orElseThrow();
+                double spread = Math.sqrt(Arrays.stream(runs).map(run -> (run - mean) * (run - mean)).average().orElseThrow());
+                assertTrue(spread > 0.25 * mean, "Bends of one length: " + spread + " of " + mean);
+            }
+            var hard = new CourseValley(1200, width, 2);
+            Arrays.fill(hard.rules.valley.rock(), 0.25F);
+            for (var brook : hard.draw(2, true)) assertTrue(way(brook.rows()) < 1.12, width + " wide in rock: " + way(brook.rows()));
+        }
+    }
+
+    private static double way(double[][] rows) {
+        int last = rows[X].length - 1;
+        return ChannelNetwork.arc(rows)[last] / Math.hypot(rows[X][last] - rows[X][0], rows[Z][last] - rows[Z][0]);
     }
 
     @Test void aCornerOneWidthBeforeTheMouthUsesTheLongerUpstreamShoulder() {
@@ -225,20 +263,82 @@ class CourseMotionTest {
         double crown = Arrays.stream(lake.width).max().orElseThrow();
         assertEquals(0.45, crown / 16, 1e-9);
         assertTrue(lake.length >= 6 * crown);
-        var arc = ChannelNetwork.arc(new double[][] {lake.x, lake.z});
         for (int i = 0; i < lake.width.length; i++) {
-            assertTrue(lake.width[i] >= 4);
-            if (arc[i] >= 0.25 * lake.length && arc[i] <= 0.75 * lake.length) assertEquals(crown, lake.width[i]);
             assertTrue(lake.z[i] - rules().halfWidth(lake.width[i]) >= 8 + 4);
             assertTrue(lake.depth[i] >= 1);
         }
-        assertTrue(lake.width[0] < crown && lake.width[lake.width.length - 1] < crown);
+        assertTrue(lake.width[0] < 0.1 && lake.width[lake.width.length - 1] < 0.1);
+        assertEquals(1, pools(lake).size());
         var older = new CourseOxbows(rules(), ground, null);
         var small = horseshoe(6);
         small.iteration = 350;
         older.loop(small, new double[] {6, 6});
         assertEquals(1, older.channels().size());
         assertHollow(older.channels().getFirst());
+    }
+
+    /** First and last point of every stretch of open water. */
+    private static List<int[]> pools(Planform.Relict lake) {
+        var pools = new java.util.ArrayList<int[]>();
+        for (int i = 0; i < lake.width.length; i++) {
+            if (lake.width[i] < LoopSilt.OPEN) continue;
+            int from = i;
+            while (i + 1 < lake.width.length && lake.width[i + 1] >= LoopSilt.OPEN) i++;
+            pools.add(new int[] {from, i});
+        }
+        return pools;
+    }
+
+    @Test void aYoungLoopIsOpenAndSandClosesTheEndsAndTheStraightStretchOfAnOldOne() {
+        var valley = new CourseValley(800, 16, 1);
+        var found = new Planform.Relict[2];
+        double upper = 0, lower = 0;
+        for (int k = 0; k < 40; k++) {
+            boolean old = k > 0;
+            var pools = new CourseOxbows(valley.rules, valley, null);
+            var cut = new Planform.Cutoff();
+            cut.width = 16;
+            // Two bends with a straight stretch between them.
+            cut.loopX = new double[] {-8, -60, -110, -128, -110, -60, 0, 60, 110, 128, 110, 60, 8};
+            cut.loopZ = new double[] {0, 20, 45, 80, 115, 125, 126, 125, 115, 80, 45, 20, 0};
+            for (int i = 0; i < cut.loopX.length; i++) cut.loopX[i] += 37 * k;
+            cut.loopT = new double[cut.loopX.length];
+            Arrays.setAll(cut.loopT, i -> i / (cut.loopX.length - 1.0));
+            cut.iteration = old ? 365 : 476;
+            pools.loop(cut, new double[] {16, 16});
+            var lake = pools.channels().getFirst();
+            assertEquals(Planform.OXBOW, lake.kind);
+            var open = pools(lake);
+            assertEquals(1, open.size(), "The water stays one piece");
+            var arc = ChannelNetwork.arc(new double[][] {lake.x, lake.z});
+            int n = arc.length - 1;
+            if (old) {
+                upper += arc[open.getFirst()[0]];
+                lower += arc[n] - arc[open.getFirst()[1]];
+            } else assertTrue(arc[open.getFirst()[1]] - arc[open.getFirst()[0]] > 0.9 * arc[n]);
+            if (k < 2) found[k] = lake;
+        }
+        assertTrue(upper > 1.1 * lower, upper + " / " + lower);
+        assertTrue(upper / 39 > 16 && upper / 39 < 64, "upper end " + upper / 39);
+
+        var young = found[0];
+        var old = found[1];
+        int middle = young.x.length / 2, bend = young.x.length / 4;
+        assertTrue(young.width[middle] > 0.9 * young.width[bend]);
+        double pool = 0;
+        for (int i = bend / 2; i < middle; i++) pool = Math.max(pool, old.width[i]);
+        assertTrue(old.width[middle] < 0.7 * pool, old.width[middle] + " beside " + pool);
+        // Within the bed that was tested for the loop of this age, the pool of a bend lies at the outer bank.
+        double tested = 16 * (0.55 - 0.20 * old.fill), aside = 0;
+        for (int i = 0; i < old.x.length; i++) {
+            double gap = Double.POSITIVE_INFINITY;
+            for (int j = 1; j < young.x.length; j++) {
+                gap = Math.min(gap, ShoreCurve.distance(old.x[i] - 37, old.z[i], young.x[j - 1], young.z[j - 1], young.x[j], young.z[j]));
+            }
+            aside = Math.max(aside, gap);
+            assertTrue(gap + 0.5 * old.width[i] <= 0.5 * tested + 0.2, "At " + i + ": " + gap + " and " + old.width[i]);
+        }
+        assertTrue(aside > 0.25, "aside " + aside);
     }
 
     @Test void anOldLoopNeverStandsBelowTheSea() {

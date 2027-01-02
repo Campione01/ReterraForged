@@ -5,6 +5,7 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.IntPredicate;
 import java.util.function.LongSupplier;
@@ -15,9 +16,11 @@ import org.jetbrains.annotations.Nullable;
 import com.google.common.base.Suppliers;
 
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.cell.CellPopulator;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.DeltaShore;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.LandTemperature;
+import raccoonman.reterraforged.world.worldgen.cell.heightmap.Heightmap;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.PendingTile;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationRefusedException;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.PreviewProjection;
@@ -37,6 +40,7 @@ public final class FluvialPreviewCoordinator implements AutoCloseable {
 	private final Executor callbacks;
 	private final LongSupplier clock;
 	private final Consumer<String> failureLog, refusalLog;
+	private volatile BooleanSupplier startsHeld = () -> false;
 	private String preset = "";
 	// Since the last draft; what the state says is still about the preset before.
 	private boolean anotherPreset;
@@ -65,6 +69,7 @@ public final class FluvialPreviewCoordinator implements AutoCloseable {
 	private long startedAt;
 	private long reportedAt;
 	private long initialEstimate;
+	private int initialIslands;
 	private String error = "";
 	@Nullable
 	private Throwable failure;
@@ -138,7 +143,9 @@ public final class FluvialPreviewCoordinator implements AutoCloseable {
 		boolean another = this.anotherPreset;
 		this.anotherPreset = false;
 		if (!wasEnabled || another || this.state == FluvialPreviewState.READY || this.state == FluvialPreviewState.STALE
-			|| this.state == FluvialPreviewState.NO_RESULT && this.result != null) {
+			|| this.state == FluvialPreviewState.NO_RESULT && this.result != null
+			// The picture of a newer result has failed. Its reason stays while its settings do.
+			|| this.state == FluvialPreviewState.FAILED && this.hasResult() && !this.failedWithThisDraft()) {
 			this.setState(this.evaluate());
 		}
 	}
@@ -175,17 +182,31 @@ public final class FluvialPreviewCoordinator implements AutoCloseable {
 		this.notifyIfDrawnChanged(before);
 	}
 
-	public synchronized boolean canStart() {
+	/** @param startsHeld whether no run may start now, as while a result is written into a datapack; client thread. A run that is under way can still be cancelled */
+	public void holdStarts(BooleanSupplier startsHeld) {
+		this.startsHeld = startsHeld;
+	}
+
+	public boolean canStart() {
+		// Asked before this object is locked, as what holds the starts has a lock of its own.
+		return !this.startsHeld.getAsBoolean() && this.startable();
+	}
+
+	private synchronized boolean startable() {
 		return !this.closed && this.realisticEnabled && this.draft != null && !this.state.busy();
 	}
 
 	/** Start (or Recompute): freezes the current draft. The current result stays held as the previous one but is not drawn. */
-	public synchronized boolean start(FluvialComputation computation) {
+	public boolean start(FluvialComputation computation) {
 		return start(computation, null);
 	}
 
-	public synchronized boolean start(FluvialComputation computation, @Nullable FluvialEstimateSession.Forecast forecast) {
-		if (!this.canStart() || computation == null) {
+	public boolean start(FluvialComputation computation, @Nullable FluvialEstimateSession.Forecast forecast) {
+		return !this.startsHeld.getAsBoolean() && this.begin(computation, forecast);
+	}
+
+	private synchronized boolean begin(FluvialComputation computation, @Nullable FluvialEstimateSession.Forecast forecast) {
+		if (!this.startable() || computation == null) {
 			return false;
 		}
 		long run = ++this.generation;
@@ -202,6 +223,7 @@ public final class FluvialPreviewCoordinator implements AutoCloseable {
 		this.startedAt = this.clock.getAsLong();
 		this.reportedAt = this.startedAt;
 		this.initialEstimate = forecast == null ? 0L : Math.round(forecast.seconds().unmeasuredSeconds() * 1000);
+		this.initialIslands = forecast == null ? 0 : forecast.islands();
 		FluvialComputation.Job started;
 		try {
 			started = computation.start(frozen, (snapshot) -> this.callbacks.execute(() -> this.progressed(run, snapshot)));
@@ -218,8 +240,12 @@ public final class FluvialPreviewCoordinator implements AutoCloseable {
 	 * A Start the editor's own memory admission already refuses: nothing is submitted. The refusal is shown and logged as a refused
 	 * run would be, and a previous result stays as it was.
 	 */
-	public synchronized boolean refuse(String quality, FluvialPreparationRefusedException refusal) {
-		if (!this.canStart()) {
+	public boolean refuse(String quality, FluvialPreparationRefusedException refusal) {
+		return !this.startsHeld.getAsBoolean() && this.refused(quality, refusal);
+	}
+
+	private synchronized boolean refused(String quality, FluvialPreparationRefusedException refusal) {
+		if (!this.startable()) {
 			return false;
 		}
 		++this.generation;
@@ -410,10 +436,12 @@ public final class FluvialPreviewCoordinator implements AutoCloseable {
 			return reported;
 		}
 		long now = this.clock.getAsLong();
+		int islands = reported.islandCount();
 		long remaining = this.timedProgress.estimatedRemainingMillis();
 		long suffix = this.timedProgress.suffixMillis();
 		if (remaining == FluvialProgressSnapshot.ETA_ESTIMATING && this.initialEstimate > 0L) {
 			remaining = this.initialEstimate;
+			if (islands == 0) islands = this.initialIslands;
 		}
 		if (remaining >= 0L) {
 			// Only the active phase can spend its estimate between reports.
@@ -423,7 +451,7 @@ public final class FluvialPreviewCoordinator implements AutoCloseable {
 				? Math.round(0.25 * current * current / age) : Math.max(0L, current - age);
 			remaining = Math.max(1_000L, suffix + left);
 		}
-		return new FluvialProgressSnapshot(reported.islandIndex(), reported.islandCount(), reported.stage(), reported.stageProgress(),
+		return new FluvialProgressSnapshot(reported.islandIndex(), islands, reported.stage(), reported.stageProgress(),
 			reported.totalProgress(), Math.max(reported.elapsedMillis(), now - this.startedAt), remaining, suffix, reported.memoryDecision());
 	}
 
@@ -449,8 +477,9 @@ public final class FluvialPreviewCoordinator implements AutoCloseable {
 			this(state, error, failure, draftBound, null);
 		}
 
+		/** Whether {@link #failure} is that of a picture and the computation behind it has succeeded. Not whether it belongs to the settings as they are now. */
 		public boolean previewFailed() {
-			return this.state == FluvialPreviewState.FAILED && this.failure instanceof PreviewFailure frame && frame.verified;
+			return this.failure instanceof PreviewFailure frame && frame.verified;
 		}
 	}
 
@@ -487,12 +516,40 @@ public final class FluvialPreviewCoordinator implements AutoCloseable {
 			new PreviewProjection.Identity(identity.contentHash(), this.result.generation, identity.manifestKey()));
 	}
 
+	/**
+	 * The READY result a picture may be made of. None while the pictures of its publication are still awaited: those were asked for before it was
+	 * READY, and one with its facts would take their place.
+	 */
+	@Nullable
+	public synchronized ReadyFacts pictureFacts() {
+		return this.awaitingFrames() ? null : this.readyFacts();
+	}
+
 	public synchronized boolean isReady(ReadyFacts facts) {
 		return !this.closed && this.realisticEnabled && this.state == FluvialPreviewState.READY && this.result != null
 			&& this.result.result == facts.result() && this.result.generation == facts.identity().generation();
 	}
 
 	public record ReadyFacts(FluvialResult result, PreviewProjection.Identity identity) {}
+
+	/** A scan can outlast the editor. Pin the exact generation it was asked about until its last tile has closed. */
+	public void readForAudit(ReadyFacts ready, Supplier<LandTemperature> land, Consumer<FluvialOverlay> scan) {
+		Held held;
+		FluvialOverlay overlay;
+		synchronized (this) {
+			if (!this.isReady(ready)) throw new CancellationException();
+			held = this.result;
+			overlay = this.drawnOverlay(land);
+			held.readers++;
+		}
+		try {
+			scan.accept(overlay);
+		} finally {
+			synchronized (this) {
+				if (--held.readers == 0 && held.released) held.result.release();
+			}
+		}
+	}
 
 	/** Whether a result is held that was computed for this preset, or for exactly the same land. */
 	public synchronized boolean hasResult() {
@@ -694,6 +751,7 @@ public final class FluvialPreviewCoordinator implements AutoCloseable {
 		@Nullable
 		private Throwable notice;
 		private boolean released;
+		private int readers;
 
 		Held(FluvialResult result, long generation, String preset) {
 			this.result = result;
@@ -706,7 +764,7 @@ public final class FluvialPreviewCoordinator implements AutoCloseable {
 		void release() {
 			if (!this.released) {
 				this.released = true;
-				this.result.release();
+				if (this.readers == 0) this.result.release();
 			}
 		}
 	}
@@ -760,6 +818,16 @@ public final class FluvialPreviewCoordinator implements AutoCloseable {
 		}
 
 		@Override
+		public long glacier(int x, int z) {
+			return this.delegate.glacier(x, z);
+		}
+
+		@Override
+		public boolean iceLake(int x, int z, Heightmap map) {
+			return this.delegate.iceLake(x, z, map);
+		}
+
+		@Override
 		public boolean owns(float x, float z) {
 			return this.delegate.owns(x, z);
 		}
@@ -787,6 +855,11 @@ public final class FluvialPreviewCoordinator implements AutoCloseable {
 		@Override
 		public void mark(Cell cell, float x, float z, Object scratch) {
 			this.delegate.mark(cell, x, z, scratch);
+		}
+
+		@Override
+		public boolean wetsFootprint(Cell cell, int x, int z, Object scratch, @Nullable CellPopulator incoming) {
+			return this.delegate.wetsFootprint(cell, x, z, scratch, incoming);
 		}
 
 		@Override

@@ -5,7 +5,10 @@ import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.nio.file.Files;
+import java.util.List;
+import java.util.function.Supplier;
 
+import org.jetbrains.annotations.Nullable;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.tree.ClassNode;
@@ -14,10 +17,13 @@ import org.objectweb.asm.tree.MethodNode;
 
 import com.mojang.logging.LogUtils;
 
+import net.minecraft.core.Vec3i;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import raccoonman.reterraforged.platform.ModLoaderUtil;
+import raccoonman.reterraforged.world.worldgen.RTFRandomState;
+import raccoonman.reterraforged.world.worldgen.RoadPrediction;
 
 /** RoadWeaver's public entry points and the host mixin that calls them together. */
 public final class RoadWeaverHooks {
@@ -42,6 +48,26 @@ public final class RoadWeaverHooks {
 	/** Called while configuring mixins, before the optional host classes are loaded. */
 	public static boolean available() {
 		return loaded() && Shape.AVAILABLE;
+	}
+
+	public static List<Object> predict(ServerLevel level, Supplier<List<Object>> host) {
+		if ((Object) level.getChunkSource().randomState() instanceof RTFRandomState state) {
+			var context = state.generatorContext();
+			if (context != null && context.fluvialOverlay() != null) return RoadPrediction.run(host, RoadWeaverHooks::position);
+		}
+		return host.get();
+	}
+
+	/** StructureInfo.pos() is a block position. An unknown shape requires the host's ordinary pass. */
+	static @Nullable Vec3i position(Object info) {
+		try {
+			Object pos = info.getClass().getMethod("pos").invoke(info);
+			return pos instanceof Vec3i block ? block : null;
+		} catch (NoSuchMethodException changed) {
+			return null;
+		} catch (ReflectiveOperationException failure) {
+			throw new IllegalStateException("Cannot read RoadWeaver's structure position", failure);
+		}
 	}
 
 	private static final class Shape {

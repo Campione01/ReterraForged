@@ -33,12 +33,14 @@ import net.minecraft.world.level.block.LiquidBlock;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.material.Fluid;
 import net.minecraft.world.level.material.Fluids;
+import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.biome.type.BiomeType;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
+import raccoonman.reterraforged.world.worldgen.cell.heightmap.Heightmap;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.TestTiles;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.RealisticFluvialOverlay;
@@ -186,6 +188,37 @@ class RiverPlantsTest {
 			assertFalse(p.reeds());
 		} finally {
 			ctx.close();
+		}
+	}
+
+	@Test void glacierLakeRefusesPadsAndSubmergedPlantsButStillSuppliesCane() {
+		var preset = TestContexts.preset().forNewWorld();
+		preset.rivers().hydrologyMode = HydrologyMode.REALISTIC;
+		preset.glaciers().enabled = true;
+		for (boolean contact : new boolean[] {true, false}) {
+			var ctx = GeneratorContext.makeUncached(preset, TestContexts.noise(preset), 42, TestContexts.TILE_SIZE, 1,
+				TestContexts.BATCH_COUNT, new FluvialOverlay() {
+					@Override public boolean owns(float x, float z) { return true; }
+					@Override public void mark(Cell cell, float x, float z) { cell.fluvialLandform = FluvialLandform.LAKE; }
+					@Override public boolean compose(Cell cell, float x, float z) { return false; }
+					@Override public boolean iceLake(int x, int z, Heightmap map) {
+						return contact && z == WATER.getZ() && (x == WATER.getX() || x == SOIL.getX());
+					}
+				});
+			try {
+				var p = new Bank(new FreezeTestChunk(new ChunkPos(0, 0), plains), ctx);
+				assertTrue(p.reeds());
+				assertTrue(p.chunk.getBlockState(SOIL.above()).is(Blocks.SUGAR_CANE));
+				assertEquals(!contact, p.put(9, 65, 8, Blocks.LILY_PAD.defaultBlockState()));
+				assertTrue(p.chunk.getBlockState(WATER.above()).is(contact ? Blocks.AIR : Blocks.LILY_PAD));
+				assertEquals(!contact, p.immerse(9, 64, 8, Blocks.SEAGRASS.defaultBlockState()));
+				assertTrue(p.chunk.getBlockState(WATER).is(contact ? Blocks.WATER : Blocks.SEAGRASS));
+				var roots = new Bank(new FreezeTestChunk(new ChunkPos(0, 0), plains), ctx);
+				assertEquals(!contact, RiverVegetation.root(roots, 9, 64, 8));
+				assertTrue(roots.chunk.getBlockState(WATER).is(contact ? Blocks.WATER : Blocks.MANGROVE_ROOTS));
+			} finally {
+				ctx.close();
+			}
 		}
 	}
 

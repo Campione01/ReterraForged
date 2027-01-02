@@ -19,6 +19,7 @@ import raccoonman.reterraforged.server.RTFMinecraftServer;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.biome.type.BiomeType;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
+import raccoonman.reterraforged.world.worldgen.feature.ConeCover;
 import raccoonman.reterraforged.world.worldgen.feature.chance.ChanceFeature;
 import raccoonman.reterraforged.world.worldgen.feature.template.TemplateFeature;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ColumnClass;
@@ -46,6 +47,7 @@ final class RiverTrees {
 				if (!fringe(p, cell, x, z)) continue;
 			} else if (!site(cell)) continue;
 			if (p.water(x, z) != WaterSurfaceResolver.NO_WATER) continue;
+			if (ConeCover.bare(cell)) continue;
 			int y = p.floor(x, z) + 1;
 			if (!p.earth(p.state(x, y - 1, z)) || !p.clear(x, y, z)) continue;
 			Biome biome = p.biome(x, z).value();

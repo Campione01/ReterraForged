@@ -1,5 +1,7 @@
 package raccoonman.reterraforged.client.gui.screen.presetconfig;
 
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiGraphics;
 import raccoonman.reterraforged.client.gui.fluvialui.FluvialCanvas;
 import raccoonman.reterraforged.client.gui.fluvialui.FluvialUiPalette;
 
@@ -16,6 +18,19 @@ final class SpawnCross {
 	static final int ARM = 5;
 
 	private SpawnCross() {
+	}
+
+	/** Draws the cross with its middle on a pixel of the window, counted from a widget at (left, top): a unit of the GUI can lie over several samples of the map. */
+	static void drawAtPixel(GuiGraphics graphics, int left, int top, int x, int y, int scale, int color) {
+		graphics.pose().pushPose();
+		graphics.pose().translate(left + start(x, scale) / (float) scale, top + start(y, scale) / (float) scale, 0.0F);
+		draw(FluvialCanvas.of(graphics, Minecraft.getInstance().font), 0, 0, color);
+		graphics.pose().popPose();
+	}
+
+	/** The first pixel of the middle square, which is one unit wide, so that its middle lies on this pixel. */
+	static int start(int pixel, int scale) {
+		return pixel - scale / 2;
 	}
 
 	/** Draws the cross centred on the pixel (x, y): first the outline of both arms, then the arms over it. */

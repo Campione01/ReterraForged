@@ -461,6 +461,11 @@ final class ReliefPatch {
         if (used == held.length) throw full();
         int start = used * CELLS, left = (entry & 127) * EDGE, top = (entry >> 7) * EDGE;
         int width = Math.min(EDGE, edge - left);
+        // Local labels cover entire parts. Test before any direct neighbour reads.
+        if (Float.isNaN(levels[top * edge + left])
+                || Float.isNaN(levels[(Math.min(edge, top + EDGE) - 1) * edge + left + width - 1])) {
+            throw new ReliefBasin.Outside();
+        }
         for (int z = top; z < Math.min(edge, top + EDGE); z++) {
             for (int i = z * edge + left, p = start + (z - top) * EDGE, end = i + width; i < end; i++, p++) {
                 ground[p] = order(surface[i]);

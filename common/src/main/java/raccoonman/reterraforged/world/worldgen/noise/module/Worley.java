@@ -41,6 +41,9 @@ record Worley(float frequency, float distance, CellFunction cellFunction, Distan
 
 	@Override
 	public Noise mapAll(Visitor visitor) {
+		if (visitor instanceof NoiseGraph graph) {
+			return visitor.apply(new Worley(this.frequency, this.distance, this.cellFunction, this.distanceFunction, graph.lookup(this)));
+		}
 		return visitor.apply(new Worley(this.frequency, this.distance, this.cellFunction, this.distanceFunction, this.lookup.mapAll(visitor)));
 	}
 

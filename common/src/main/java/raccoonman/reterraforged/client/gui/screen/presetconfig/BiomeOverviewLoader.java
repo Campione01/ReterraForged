@@ -4,11 +4,17 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 import org.jetbrains.annotations.Nullable;
 
+import com.google.common.base.Suppliers;
+
 import net.minecraft.core.RegistryAccess;
+import net.minecraft.core.registries.Registries;
 import raccoonman.reterraforged.RTFCommon;
+import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
+import raccoonman.reterraforged.world.worldgen.biome.territory.BiomeAuditCatalogue;
 import raccoonman.reterraforged.world.worldgen.biome.territory.BiomeOverview;
 
 /** Reads the biome mods for one editor screen: once, in the background, and again only when the screen has other registries. Belongs to the client thread. */
@@ -22,6 +28,9 @@ final class BiomeOverviewLoader {
 	/** Null until a preview asks. */
 	@Nullable
 	private CompletableFuture<PreviewBiomes> biomes;
+	@Nullable
+	private Preset atlasRevision;
+	private CompletableFuture<Supplier<BiomeAtlasColors>> atlas;
 
 	/** @param reader may give null; asked in the background */
 	BiomeOverviewLoader(Function<RegistryAccess, BiomeOverview> reader, Executor background, Executor client) {
@@ -44,6 +53,24 @@ final class BiomeOverviewLoader {
 		}
 	}
 
+	CompletableFuture<BiomeOverview> overview(RegistryAccess registries) {
+		this.ask(registries);
+		return this.overview;
+	}
+
+	/** Only a current Atlas frame builds the palette. Both workers share it for the same immutable preset copy. */
+	CompletableFuture<Supplier<BiomeAtlasColors>> atlas(RegistryAccess registries, Preset revision) {
+		this.ask(registries);
+		if (revision != this.atlasRevision) {
+			this.atlasRevision = revision;
+			this.atlas = this.overview.thenApply(known -> Suppliers.memoize(() -> {
+				var entries = BiomeAuditCatalogue.read(registries, revision, known);
+				return new BiomeAtlasColors(registries.registryOrThrow(Registries.BIOME), AtlasClimate.read(entries));
+			}));
+		}
+		return this.atlas;
+	}
+
 	/** For the frames of the previews, which wait for it on threads of their own. It is never cancelled. In it is null where nothing can be read. */
 	CompletableFuture<PreviewBiomes> biomes(RegistryAccess registries) {
 		this.ask(registries);
@@ -56,6 +83,8 @@ final class BiomeOverviewLoader {
 		this.registries = registries;
 		this.overview = CompletableFuture.supplyAsync(() -> this.read(registries), this.background);
 		this.biomes = null;
+		this.atlasRevision = null;
+		this.atlas = null;
 	}
 
 	@Nullable

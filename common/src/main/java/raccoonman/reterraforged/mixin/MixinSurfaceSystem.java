@@ -41,6 +41,7 @@ import raccoonman.reterraforged.world.worldgen.feature.SurfaceErosion;
 import raccoonman.reterraforged.world.worldgen.surface.DeepRock;
 import raccoonman.reterraforged.world.worldgen.surface.FluvialPlanSlot;
 import raccoonman.reterraforged.world.worldgen.surface.RTFSurfaceSystem;
+import raccoonman.reterraforged.world.worldgen.surface.VolcanoCaldera;
 import raccoonman.reterraforged.world.worldgen.surface.fluvial.FluvialFeatureGuard;
 import raccoonman.reterraforged.world.worldgen.surface.fluvial.FluvialSurfaceRule;
 import raccoonman.reterraforged.world.worldgen.surface.fluvial.FluvialWaterPlacement;
@@ -103,8 +104,7 @@ class MixinSurfaceSystem {
 	}
 
 	// REALISTIC: the surface rules may have dressed seals with blocks water passes (powder snow); close them again. Placement leaves
-	// its plan on the chunk only when it has seals; without a fluvial overlay this is a type test and a null check. Last comes the erosion,
-	// which works on the finished surface; without RTF terrain, in an older world or with the erosion switched off that is a type test and one check.
+	// its plan on the chunk only when it has seals. Erosion works on the finished surface before lava seals the crater.
 	@Inject(
 		method = "buildSurface",
 		at = @At("TAIL")
@@ -116,7 +116,9 @@ class MixinSurfaceSystem {
 			FluvialWaterPlacement.closeSeals(chunk, (WaterPlan) plan, this.defaultBlock);
 		}
 		if((Object) randomState instanceof RTFRandomState rtfRandomState) {
-			SurfaceErosion.apply(rtfRandomState.generatorContext(), chunk, biomeManager, this.defaultBlock);
+			GeneratorContext generator = rtfRandomState.generatorContext();
+			SurfaceErosion.apply(generator, chunk, biomeManager, this.defaultBlock);
+			VolcanoCaldera.build(generator, chunk);
 		}
 	}
 

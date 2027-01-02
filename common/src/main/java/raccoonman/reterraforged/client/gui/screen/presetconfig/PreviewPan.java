@@ -41,18 +41,12 @@ final class PreviewPan {
 
 	/** The view centre after dragging the isometric view by (dx, dy) widget pixels from a centre of (startX, startZ). */
 	static Centre isometricDrag(FitIslandView.Projection projection, float sampleScale, double dx, double dy, int width, int height, int startX, int startZ) {
-		float isoX = projection.isometricX(dx, width);
-		float isoZ = projection.isometricZ(dy, height);
-		return new Centre(startX - NoiseUtil.round((isoX + isoZ) * 0.5F * sampleScale), startZ - NoiseUtil.round((isoZ - isoX) * 0.5F * sampleScale));
+		return Lens.isometric(projection, sampleScale, 0.0F, width, height).drag(dx, dy, startX, startZ);
 	}
 
 	/** Widget pixels at which an isometric frame centred on (frameX, frameZ) is drawn while the view is centred on (viewX, viewZ). */
 	static Offset isometricOffset(FitIslandView.Projection projection, float sampleScale, int frameX, int frameZ, int viewX, int viewZ, int width, int height) {
-		double cellsX = (viewX - frameX) / (double) sampleScale;
-		double cellsZ = (viewZ - frameZ) / (double) sampleScale;
-		double rasterX = -(cellsX - cellsZ) * projection.halfWidth();
-		double rasterY = -(cellsX + cellsZ) * projection.halfHeight();
-		return new Offset((float) (rasterX * width / projection.width()), (float) (rasterY * height / projection.height()));
+		return Lens.isometric(projection, sampleScale, 0.0F, width, height).offset(frameX, frameZ, viewX, viewZ);
 	}
 
 	record Offset(float x, float y) {
@@ -76,22 +70,40 @@ final class PreviewPan {
 
 	/**
 	 * How a picture lays the land out in its widget: the pixel, from the widget's middle, at which it shows a point some blocks east and south
-	 * of its centre and some height up. {@code shiftX}: how far right of the middle its painter puts the centre; {@code rise}: pixels up per
-	 * unit of height.
+	 * of its centre and some height up. The shifts place the middle sample at its painted centre after a turn. Rise is pixels up per unit of height.
 	 */
-	record Lens(double eastX, double southX, double eastY, double southY, double shiftX, double rise) {
+	record Lens(double eastX, double southX, double eastY, double southY, double shiftX, double shiftY, double rise) {
 		/** The map, {@code span} blocks from one side to the other. */
 		static Lens map(int span, int width, int height) {
 			double blocks = Math.max(1, span);
-			return new Lens(width / blocks, 0.0D, 0.0D, height / blocks, 0.0D, 0.0D);
+			return new Lens(width / blocks, 0.0D, 0.0D, height / blocks, 0.0D, 0.0D, 0.0D);
 		}
 
 		static Lens isometric(FitIslandView.Projection projection, float sampleScale, float heightScaleFactor, int width, int height) {
+			return isometric(projection, sampleScale, heightScaleFactor, width, height, PreviewTurn.SOUTH);
+		}
+
+		static Lens isometric(FitIslandView.Projection projection, float sampleScale, float heightScaleFactor, int width, int height, PreviewTurn turn) {
 			double cellX = (double) projection.halfWidth() * width / projection.width();
 			double across = cellX / sampleScale;
 			double down = (double) projection.halfHeight() * height / projection.height() / sampleScale;
 			double rise = 2.0D * projection.halfWidth() * heightScaleFactor * height / projection.height();
-			return new Lens(across, -across, down, down, cellX, rise);
+			int difference = turn.cosine - turn.sine, sum = turn.cosine + turn.sine;
+			int size = PreviewScale.ISOMETRIC_SAMPLE_RESOLUTION;
+			var middle = turn.column(projection, size / 2, size / 2, size, 0);
+			double shiftX = (middle.left() + middle.halfWidth() - projection.width() / 2.0D) * width / projection.width();
+			double shiftY = (middle.top() + middle.halfHeight() - projection.height() / 2.0D) * height / projection.height();
+			return new Lens(across * difference, -across * sum, down * sum, down * difference, shiftX, shiftY, rise);
+		}
+
+		Centre drag(double dx, double dy, int startX, int startZ) {
+			return new Centre(startX - NoiseUtil.round((float) this.blocksX(dx + this.shiftX, dy + this.shiftY, 0.0D)),
+				startZ - NoiseUtil.round((float) this.blocksZ(dx + this.shiftX, dy + this.shiftY, 0.0D)));
+		}
+
+		Offset offset(int frameX, int frameZ, int viewX, int viewZ) {
+			double east = (double) frameX - viewX, south = (double) frameZ - viewZ;
+			return new Offset((float) (this.screenX(east, south) - this.shiftX), (float) (this.screenY(east, south, 0.0D) - this.shiftY));
 		}
 
 		double screenX(double east, double south) {
@@ -99,17 +111,17 @@ final class PreviewPan {
 		}
 
 		double screenY(double east, double south, double height) {
-			return this.eastY * east + this.southY * south - this.rise * height;
+			return this.eastY * east + this.southY * south + this.shiftY - this.rise * height;
 		}
 
 		/** Blocks east of the centre of the point at that height which is shown at (x, y). */
 		double blocksX(double x, double y, double height) {
-			return (this.southY * (x - this.shiftX) - this.southX * (y + this.rise * height)) / this.determinant();
+			return (this.southY * (x - this.shiftX) - this.southX * (y - this.shiftY + this.rise * height)) / this.determinant();
 		}
 
 		/** Blocks south of it. */
 		double blocksZ(double x, double y, double height) {
-			return (this.eastX * (y + this.rise * height) - this.eastY * (x - this.shiftX)) / this.determinant();
+			return (this.eastX * (y - this.shiftY + this.rise * height) - this.eastY * (x - this.shiftX)) / this.determinant();
 		}
 
 		private double determinant() {
@@ -163,7 +175,7 @@ final class PreviewPan {
 				view.drag(centre.x(), centre.z());
 			} else {
 				Lens lens = scale.get();
-				view.drag(this.fromX - lens.blocksX(dx + lens.shiftX(), dy, 0.0D), this.fromZ - lens.blocksZ(dx + lens.shiftX(), dy, 0.0D));
+				view.drag(this.fromX - lens.blocksX(dx + lens.shiftX(), dy + lens.shiftY(), 0.0D), this.fromZ - lens.blocksZ(dx + lens.shiftX(), dy + lens.shiftY(), 0.0D));
 			}
 			this.away = view.centerX() != startX || view.centerZ() != startZ;
 		}

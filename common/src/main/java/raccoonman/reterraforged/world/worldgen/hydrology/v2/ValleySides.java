@@ -13,8 +13,20 @@ final class ValleySides {
 
         SideField f = out.sides;
         if (f == null) out.sides = f = new SideField(SideSteps.rowSize(out));
-        f.sample(r, x, z);
+        f.sample(r, x, z, r.rp.softWaters ? q : -1);
         if (f.allow <= 0) return;
+        // At a fall the nearest chord can swap between a pinned lip and a
+        // free bank. Where the common water profile spans the drop, use the
+        // moving distance saved by locateBank, before the chord's allowance
+        // for a returning wall. A steady grade still needs that allowance.
+        double remaining = window.remaining;
+        if (r.rp.softWaters && f.steep > 0 && width > 8) {
+            double water = r.v.water[q] + window.nearestT * (r.v.water[q + 1] - r.v.water[q]);
+            double drop = Planform.smooth((Math.abs(f.level - water) - 1) / 2);
+            double move = drop * f.steep * Planform.smooth((width - 8) / 4) * (out.highEdge - edge);
+            edge += move;
+            remaining -= move;
+        }
         // Follow the local plane at the water. Farther up the bank the common profile
         // spreads a plunge or a short, high spring across the neighbouring sections.
         double level = f.level;
@@ -24,6 +36,9 @@ final class ValleySides {
             double slack = 1.75 + 0.7 * edge;
             double local = Math.clamp(level, plane - slack, plane + slack);
             level = local + Planform.smooth((edge - 1) / 7) * (level - local);
+            // The first dry creek step rises from the actual water block. Even a
+            // flat reach can average just below its integer level at the controls.
+            if (r.rp.softWaters && width < 8 && edge == 0) level = Math.max(level, Math.floor(plane));
         }
         double relief = surface - level;
         double creek = Planform.smooth((8 - f.width) * 0.5);
@@ -35,14 +50,14 @@ final class ValleySides {
         if (active <= 0) return;
         // A nearer, narrower tributary does not end the wider valley. Both the closest
         // distance and the remaining run vary continuously across the handoff.
-        double reach = edge + window.remaining;
-        double protectedLand = protection(tile, out);
+        double reach = edge + remaining;
+        double protectedLand = r.rp.softWaters && unprotected(tile, out.rockRow) ? 0 : protection(tile, out);
         double strength = active * f.allow * (1 - protectedLand * Planform.smooth(edge / Math.max(12, relief)));
         if (strength <= 0) return;
         if (r.v.table != null && edge < 3 && surface <= plane + 3) {
             double row = RiverSection.row(r.v, r.arcAt, r.streamAt[q], q, window.nearestT);
-            if (RiverSection.motion(r.v.table, r.streamAt[q], row, width * 0.5,
-                    RiverSection.right(r.v, q, x, z)) > edge) return;
+            if (BankLobe.at(r, r.streamAt[q], q, row, width * 0.5,
+                    RiverSection.right(r.v, q, x, z), x, z) > edge) return;
         }
 
         double rock = tile.rock == null ? 0 : RasterStencil.hardness(tile, out.rockRow, out.wu, out.wv);
@@ -51,7 +66,7 @@ final class ValleySides {
         strip += (CreekSides.REACH - strip) * creek;
         double crest = 1 + (1 - creek) * 2 * Math.max(0, f.face);
         double grade = 0.35 + 0.15 * f.face;
-        grade += creek * (CreekSides.grade(x, z) - grade);
+        if (creek > 0) grade += creek * (CreekSides.grade(x, z) - grade);
         double toe = level + crest + grade * strip;
         double d = edge - strip, run = reach - strip;
         double apron = f.apron;
@@ -59,14 +74,18 @@ final class ValleySides {
         if (d > 0) {
             double slope = 1.2 + 0.2 * f.face + hard * (0.9 + 0.1 * f.face);
             double rise = rise(d, apron, slope);
-            if (hard > 0 && d > apron) {
+            double plain = rise;
+            // No ledge starts before the lowest possible start at drift zero.
+            if (hard > 0 && d > apron && d >= Math.max(3, apron + 0.18 * (run - apron))) {
                 double drift = ValueNoise.at(617, x / 42.0, z / 42.0);
                 double shelf = ledge(out, d, run, toe, surface - toe, apron, slope, rise, drift);
                 rise += hard * (shelf - rise);
                 if (hard < 0.5) out.columnClass &= ~ColumnClass.LEDGE;
             }
             if (relief > 20 && edge > 10 && apron + strip > 10) {
-                double cut = SideGullies.cut(r.streamAt[q], f.along, edge, apron + strip, rise, relief) * (1 - hard);
+                int seed = r.streamAt[q];
+                if (r.rp.gradedFills && !RiverSection.right(r, q, x, z)) seed = ~seed;
+                double cut = SideGullies.cut(seed, f.along, edge, apron + strip, rise, relief) * (1 - hard);
                 if (cut > 0) {
                     rise -= cut;
                     out.columnClass |= ColumnClass.GULLY;
@@ -76,6 +95,33 @@ final class ValleySides {
                 out.columnClass |= ColumnClass.of(ColumnClass.GRAIN_LEAVE, ColumnClass.PLACE_SCREE, 0, 0);
             }
             target = toe + rise;
+            // Above the moving bank the rise can meet a descending hillside on the same
+            // chord. Round that intersection in height, whatever the angle of the turn.
+            if (r.rp.softWaters && edge > 16 && relief > 6 && plain - rise < 0.5 && protectedLand < 1) {
+                double room = Planform.smooth((edge - 16) / 6) * Planform.smooth(remaining / 6)
+                    * Planform.smooth((relief - 6) / 8) * Planform.smooth(1 - protectedLand)
+                    * Planform.smooth(1 - 2 * (plain - rise));
+                room *= terraceRoom(r, tile, out.rockRow, x, z);
+                if (room > 0) {
+                    double noise = ShoreCurve.noise(1891, x, z, 17);
+                    double shift = room * Math.min(4, edge * 0.1) * noise * (1.5 - 0.5 * noise * noise);
+                    target += rise(d + shift, apron, slope) - plain;
+                    target = meeting(surface, target, room * Math.min(10, edge * 0.25));
+                }
+            }
+        }
+        // Ease only the last block into the hillside. Keep a full block of
+        // rise over the preceding step even if its grade was steeper.
+        // CreekSides.grade changes by at most 5/1024 per cardinal move.
+        if (r.rp.softWaters && creek > 0 && edge > 1 && edge < CreekSides.REACH
+                && relief > 2 && Math.abs(surface - target) < 1) {
+            double spare = Math.max(0, grade - 1 - CreekSides.REACH * (5.0 / 1024));
+            if (spare > 0 && protectedLand < 1) {
+                double room = creek * Planform.smooth((edge - 1) / 4) * Planform.smooth((relief - 2) / 4)
+                    * Planform.smooth((CreekSides.REACH - edge) / 4) * Planform.smooth(1 - protectedLand)
+                    * terraceRoom(r, tile, out.rockRow, x, z);
+                target -= room * spare * Planform.smooth(1 + target - surface);
+            }
         }
         // The hillside has a grade of its own. Both the incision and its derivative
         // vanish at the rim so the section meets that grade.
@@ -90,14 +136,44 @@ final class ValleySides {
         }
         out.sideShare = Math.min(1, strength);
         out.sideWide = cut;
+        if (r.rp.softWaters && f.outlet > 0 && edge < 24 && cut > 0) {
+            double room = Planform.smooth(f.outlet) * terraceRoom(r, tile, out.rockRow, x, z);
+            if (room > 0) OutletRapid.back(r, window, x, z, surface, room, out);
+        }
         // The remaining reach includes the bank zone of every overlapping stream.
         // Do not lose the wider bank where a tributary becomes the nearer channel.
-        if (edge > SideSteps.BANK && window.remaining < r.rp.sideReach) {
+        if (edge > SideSteps.BANK && remaining < r.rp.sideReach) {
             out.shoulderDistance = (int) Math.ceil(edge);
         }
         out.rockHard = hard;
         out.shape |= ColumnComposer.VALLEY_SIDE;
         if (creek > 0.5 && edge <= CreekSides.REACH) out.shape |= ColumnComposer.CREEK_SIDE;
+    }
+
+    // The two tangents are untouched outside the blend. The most it takes is span / 4.
+    static double meeting(double ground, double cut, double span) {
+        double overlap = span - Math.abs(ground - cut);
+        return overlap > 0 ? Math.min(ground, cut) - overlap * overlap / (4 * span) : Math.min(ground, cut);
+    }
+
+    // The composer reserves a complete four-by-four stencil for a terrace. Use the
+    // extra node on each side of the apron to fade before that stencil is reached.
+    static double terraceRoom(FluvialReader r, StoredForm.Tile tile, int first, int x, int z) {
+        byte[] marks = tile.support2;
+        if (marks == null) return 1;
+        if ((marks[first] & StoredForm.TERRACE_MASK) != 0) return 0;
+        double u = (x - r.h.originX) * r.invSpacing, v = (z - r.h.originZ) * r.invSpacing;
+        double fx = u - Math.floor(u), fz = v - Math.floor(v), room = 4 * r.invSpacing;
+        for (int dz = -1; dz <= 1; dz++) {
+            double b = dz < 0 ? fz : dz > 0 ? 1 - fz : 0;
+            if (b >= room) continue;
+            for (int dx = -1; dx <= 1; dx++) {
+                if ((marks[first + dz * StoredForm.EDGE + dx] & StoredForm.TERRACE_MASK) == 0) continue;
+                double a = dx < 0 ? fx : dx > 0 ? 1 - fx : 0;
+                room = Math.min(room, Math.max(a, b));
+            }
+        }
+        return Planform.smooth(room * r.h.spacing / 4);
     }
 
     private static double taper(double depth, double edge, double reach) {
@@ -108,6 +184,12 @@ final class ValleySides {
         double free = 0.45 * reach * left * left;
         if (depth <= free) return depth;
         return free + (depth - free) * left * left * (1 + u);
+    }
+
+    private static boolean unprotected(StoredForm.Tile tile, int first) {
+        int marks = tile.support2 == null ? 0 : tile.support2[first];
+        return (marks & (StoredForm.ENTRENCHED | StoredForm.TERRACE_MASK | StoredForm.CORRIDOR)) == 0
+            && (RasterStencil.footprintFlags(tile.flags, first) & (StoredForm.LAKE | StoredForm.FILLED | StoredForm.FLOODPLAIN)) == 0;
     }
 
     private static double protection(StoredForm.Tile tile, BlockSample out) {

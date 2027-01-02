@@ -12,7 +12,6 @@ import org.jetbrains.annotations.Nullable;
 
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialMarks;
-import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.FluvialStageKeys;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.CanonicalLandmassResolver;
@@ -22,7 +21,6 @@ import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.Re
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveCorridorPreparation;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveDrainage;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveEpochInput;
-import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveLakeShore;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveWorkingSurface;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockCompositionAssembly;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockFacts;
@@ -37,7 +35,6 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.FineCorridor;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HeapRegions;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyInput;
-import raccoonman.reterraforged.world.worldgen.hydrology.v2.LakeShoreRefinement;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Q4PlacementGate;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.SolveControl;
@@ -180,7 +177,6 @@ final class NativeAdaptivePreparation implements SolveBackends.AdaptiveEpochFact
 	 * The RAW lease belongs to the outer owner and remains valid through the rill pass. */
 	static final class PublicationPages implements AutoCloseable {
 		private final NativeAdaptiveDrainage domain;
-		private final FluvialOverlay overlay;
 		private final ChangeSet.Lease lease;
 		private final RawHeightPages.Access filtered;
 		private final RawHeightPages.Access base;
@@ -188,26 +184,23 @@ final class NativeAdaptivePreparation implements SolveBackends.AdaptiveEpochFact
 		private long directoryBytes;
 		private long evidenceBytes;
 
-		PublicationPages(CensusInput incoming, NativeAdaptiveDrainage domain, FluvialOverlay overlay,
-				NativeAdaptivePlacementBase.Layout layout, SurfaceView.Stage stage) {
-			this(incoming, domain, overlay, layout, stage, FiniteProofKey.filterVersion());
+		PublicationPages(CensusInput incoming, NativeAdaptiveDrainage domain, NativeAdaptivePlacementBase.Layout layout) {
+			this(incoming, domain, layout, FiniteProofKey.filterVersion());
 		}
 
-		PublicationPages(CensusInput incoming, NativeAdaptiveDrainage domain, FluvialOverlay overlay,
-				NativeAdaptivePlacementBase.Layout layout, SurfaceView.Stage stage, String filterVersion) {
+		PublicationPages(CensusInput incoming, NativeAdaptiveDrainage domain, NativeAdaptivePlacementBase.Layout layout,
+				String filterVersion) {
 			incoming.access.requireRaw();
 			long generation = domain.nextPublicationGeneration();
 			this.layout = layout;
 			this.domain = domain;
-			this.overlay = overlay;
 			var raw = incoming.access.source;
 			var rev = raw.revision();
 			this.lease = new ChangeSet.Lease(rev);
 			var prior = raw.context();
-			// No overlay reuse between SHORE, FINAL or a recomposed Q4 attempt.
-			var context = new SurfaceView.Context(stage, prior.ownerKey(), prior.overlayHash() + "/" + generation,
-				stage == SurfaceView.Stage.FINAL || !filterVersion.equals(FiniteProofKey.filterVersion()) ? filterVersion : prior.filterVersion(),
-				layout.toString(), layout.blocks().border(), PublicationMode.selected().name(),
+			// No overlay reuse between FINAL and a recomposed Q4 attempt.
+			var context = new SurfaceView.Context(SurfaceView.Stage.FINAL, prior.ownerKey(), prior.overlayHash() + "/" + generation,
+				filterVersion, layout.toString(), layout.blocks().border(), PublicationMode.selected().name(),
 				generation, prior.markerVersion(), prior.datumBits());
 			this.filtered = incoming.pages.bind(this.lease, new SurfaceView.Key(rev, SurfaceView.Layer.FILTERED,
 				SurfaceView.Unit.NORMALIZED_FLOAT, context, generation));
@@ -218,11 +211,6 @@ final class NativeAdaptivePreparation implements SolveBackends.AdaptiveEpochFact
 
 		RawHeightPages.Access filtered() { return this.filtered; }
 		RawHeightPages.Access publicationBase() { return this.base; }
-
-		PublicationHeightCache shore(HeightRetentionPlan plan, FluvialOverlay view, NativeAdaptivePlacementBase.Layout layout) {
-			if (this.overlay != view) throw new IllegalArgumentException("Different frozen shore overlay");
-			return new PublicationHeightCache(this.filtered, plan, view, layout);
-		}
 
 		// F1 budgets metadata here. The raw owner already paid for the slots and the
 		// survey paid for the renderer. Use at most one native cache window of hints.
@@ -246,29 +234,6 @@ final class NativeAdaptivePreparation implements SolveBackends.AdaptiveEpochFact
 			return new HeightRetentionPlan(directoryLimit(this.layout));
 		}
 
-		// Mark potential shore seeds up to the page grant. No exact samples, ownership decisions,
-		// spill tests or visits here. Missing hints simply stay on the survey path.
-		void bindShore(NativePublicationSurvey exact, PublicationMemory memory, StoredForm.Header header,
-				ErosionState state, SolveControl control) {
-			if (state.lakeCount == 0) return;
-			var plan = directory(memory);
-			if (plan == null) return;
-			int w = header.width;
-			var lakes = state.lakeId;
-			rows: for (int row = 1; row < header.height - 1; row++) {
-				control.check();
-				for (int col = 1; col < w - 1; col++) {
-					int i = row * w + col;
-					if (lakes.get(i) >= 0 || (lakes.get(i - 1) < 0 && lakes.get(i + 1) < 0
-							&& lakes.get(i - w) < 0 && lakes.get(i + w) < 0)) continue;
-					int x = (int) (header.originX + col * header.spacing);
-					int z = (int) (header.originZ + row * header.spacing);
-					if (!plan.requireFiltered(this.filtered.source, x, z)) break rows;
-				}
-			}
-			exact.bindShore(shore(plan.freeze(), this.overlay, this.layout));
-		}
-
 		void bindFinal(NativePublicationSurvey exact, PublicationMemory memory, StoredForm form) {
 			long evidence = evidenceBudget(this.layout);
 			if (memory.reserve(evidence, false)) {
@@ -277,14 +242,7 @@ final class NativeAdaptivePreparation implements SolveBackends.AdaptiveEpochFact
 			}
 			var plan = directory(memory);
 			if (plan == null) return;
-			var shore = form.adaptiveFacts().lakeShore();
 			boolean room = true;
-			if (shore != null) {
-				for (var column : shore.columns()) {
-					room = plan.requirePublicationBase(this.base.source, column.x(), column.z());
-					if (!room) break;
-				}
-			}
 			var vectors = form.vectors;
 			for (int i = 0; room && i < vectors.x.length; i++) {
 				room = plan.requirePublicationBase(this.base.source, Math.round(vectors.x[i]), Math.round(vectors.z[i]));
@@ -320,9 +278,8 @@ final class NativeAdaptivePreparation implements SolveBackends.AdaptiveEpochFact
 		}
 	}
 
-	private @Nullable PublicationPages openPages(RealisticFluvialOverlay overlay, SurfaceView.Stage stage) {
-		return this.censusInput == null ? null : new PublicationPages(this.censusInput, this.domain, overlay,
-			this.placementLayout, stage, this.filterVersion);
+	private @Nullable PublicationPages openPages() {
+		return this.censusInput == null ? null : new PublicationPages(this.censusInput, this.domain, this.placementLayout, this.filterVersion);
 	}
 
 	private UnitPriceTrace prices;
@@ -449,7 +406,7 @@ final class NativeAdaptivePreparation implements SolveBackends.AdaptiveEpochFact
 		AdaptiveEpochInput layout;
 		try (var interval = this.observe("CENSUS", input.erosion.threads)) {
 			layout = NativeAdaptiveDrainage.create(prepared, this.lattice, terrain, this.limits,
-				NativeAdaptiveDrainage.sampledTerminals(prepared, this.lattice), working, null, null, workspace, graph, this.censusInput);
+				NativeAdaptiveDrainage.sampledTerminals(prepared, this.lattice), working, null, workspace, graph, this.censusInput);
 		}
 		var domain = this.domain = (NativeAdaptiveDrainage) layout.domain().source();
 		domain.useArcScratch(this.scratch);
@@ -469,7 +426,6 @@ final class NativeAdaptivePreparation implements SolveBackends.AdaptiveEpochFact
 			(flow, state, from, to) -> working.corridor(domain, flow, state, from, prepared.network.c4Hydraulics),
 			sectionLimit, input.control);
 		var adaptive = new AdaptiveEpochInput(layout.domainKey(), layout.domain(), working.untilPack(layout.surface()), corridors, layout.channelArea(),
-			(reader, state, control) -> this.shore(reader, state, domain, control),
 			(form, state, control) -> {
 				// Publication no longer needs the proposal. A possible Q4 retry still needs
 				// the certified raw boundaries and the original immutable arc pages.
@@ -543,49 +499,6 @@ final class NativeAdaptivePreparation implements SolveBackends.AdaptiveEpochFact
 			: ArtifactFingerprint.hashUtf8(base.value() + "/" + this.filterVersion);
 	}
 
-	private LakeShoreRefinement shore(FluvialReader reader, ErosionState state, AdaptiveDrainage.Source domain, SolveControl control) {
-		try (var interval = this.observe("SHORE", this.terrain.parallel().threads())) {
-			return this.recoverShore(reader, state, domain, control);
-		}
-	}
-
-	private LakeShoreRefinement recoverShore(FluvialReader reader, ErosionState state, AdaptiveDrainage.Source domain, SolveControl control) {
-		if (PublicationMode.selected() == PublicationMode.HYBRID) {
-			var overlay = this.placementOverlay(reader);
-			try (var pages = this.openPages(overlay, SurfaceView.Stage.SHORE);
-				 var exact = this.publication(reader, overlay, domain, control, "SHORE_BATCH");
-				 var events = this.observePages(exact, pages, control)) {
-				if (pages != null) pages.bindShore(exact, this.publicationMemory, reader.header(), state, control);
-				exact.certifiedOwnership();
-				var result = AdaptiveLakeShore.recover(reader, state, exact.shoreline(), this.limits.columnLimit(), control);
-				if (Boolean.getBoolean("rtf.fluvial.publicationMetrics")) this.reportShore(result);
-				return result;
-			}
-		}
-		var timing = measure("SHORE");
-		try (var placement = this.filtered(reader, domain, control)) {
-			var result = AdaptiveLakeShore.recover(reader, state, (bx, bz) -> this.ownedHeight(domain, placement, bx, bz),
-				this.limits.columnLimit(), control);
-			if (timing != null) {
-				report(timing, placement);
-				this.reportShore(result);
-			}
-			return result;
-		}
-	}
-
-	private void reportShore(LakeShoreRefinement result) {
-		int side = this.placementLayout.blocks().size();
-		System.err.println("RTF_SHORE columns=" + result.size());
-		int lastX = Integer.MIN_VALUE, lastZ = Integer.MIN_VALUE;
-		for (var column : result.columns()) {
-			int x = Math.floorDiv(column.x(), side), z = Math.floorDiv(column.z(), side);
-			if (x != lastX || z != lastZ) System.err.println("RTF_SHORE_RETAINED " + x + " " + z);
-			lastX = x;
-			lastZ = z;
-		}
-	}
-
 	private static @Nullable PublicationCounters measure(String phase) {
 		if (!Boolean.getBoolean("rtf.fluvial.publicationMetrics")) return null;
 		var timing = new PublicationCounters();
@@ -606,7 +519,7 @@ final class NativeAdaptivePreparation implements SolveBackends.AdaptiveEpochFact
 		try (var interval = this.observe("FINAL", this.terrain.parallel().threads());
 			 var reader = FluvialReader.open(form, BlockCompositionAssembly.Lease.of(this.publicationMemory))) {
 			var overlay = this.placementOverlay(reader);
-			try (var pages = this.openPages(overlay, SurfaceView.Stage.FINAL);
+			try (var pages = this.openPages();
 				 var exact = this.publication(reader, overlay, domain, control, "FINAL");
 				 var events = this.observePages(exact, pages, control)) {
 				// Handoff drops the preceding scratch credit. Grant evidence and base
@@ -675,11 +588,6 @@ final class NativeAdaptivePreparation implements SolveBackends.AdaptiveEpochFact
 			this.prices == null ? null : this.prices.view(view));
 	}
 
-	private double ownedHeight(AdaptiveDrainage.Source domain, NativeAdaptivePlacementBase placement, int x, int z) {
-		var site = domain.exactSample(x, z);
-		return site != null && site.kind() == AdaptiveDrainage.Kind.OWNED ? placement.height(x, z) : Double.NaN;
-	}
-
 	private Q4PlacementGate.FilteredBase q4Placement(FluvialReader reader, AdaptiveDrainage.Source domain,
 		boolean epochWindow, SolveControl control) {
 		var timing = epochWindow ? null : measure("Q4_FINAL");
@@ -715,18 +623,6 @@ final class NativeAdaptivePreparation implements SolveBackends.AdaptiveEpochFact
 		return tile.x0() - margin >= header.originX && tile.z0() - margin >= header.originZ
 			&& tile.x1() - 1 + margin <= header.originX + (header.width - 1) * header.spacing
 			&& tile.z1() - 1 + margin <= header.originZ + (header.height - 1) * header.spacing;
-	}
-
-	private NativeAdaptivePlacementBase filtered(FluvialReader reader, AdaptiveDrainage.Source domain, SolveControl control) {
-		boolean metrics = Boolean.getBoolean("rtf.fluvial.publicationMetrics");
-		var blocks = this.placementLayout.blocks();
-		return new NativeAdaptivePlacementBase(this.context, this.placementOverlay(reader), this.placementLayout, control,
-			tile -> {
-				if (!this.placementOwned(domain, reader, tile, control)) return false;
-				if (metrics) System.err.println("RTF_SHORE_LOAD " + (tile.x0() + blocks.border()) / blocks.size()
-					+ " " + (tile.z0() + blocks.border()) / blocks.size());
-				return true;
-			}, this.prices == null ? null : this.prices.view("SHORE"));
 	}
 
 	private RealisticFluvialOverlay placementOverlay(FluvialReader reader) {

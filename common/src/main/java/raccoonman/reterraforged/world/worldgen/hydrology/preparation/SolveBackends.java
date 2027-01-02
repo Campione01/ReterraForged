@@ -32,6 +32,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.BaseOverridePage;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChangeSet;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelNetwork;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelStarts;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.CraterReserve;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverPieces;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ClimateRunoffControls;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.CourseRules;
@@ -39,6 +40,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.EpochDrainage;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.EpochEnvelope;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ErosionParameters;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.EvolutionEngine;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.GlacierBasins;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyInput;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyResult;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologySolver;
@@ -202,8 +204,15 @@ final class SolveBackends {
 			&& live.reportNativeProgress() ? new NativeCensusProgress(shared, control, lattice) : null;
 		if (census != null) shared = census;
 		var input = input(lattice, sampled, settings, forcing, overrides, solverSeed, workers, control, shared, adaptiveEpoch != null);
+		waterMarks(input.read, context.preset);
 		if (adaptiveEpoch != null) adaptiveEpoch.admit(input);
 		var heightmap = context.generator.getHeightmap();
+		// A scheduled solve recomputes the support on each coarser lattice.
+		var craters = input.erosion.stepSchedule.isEmpty()
+			? RegionalCraterReserve.nearby(heightmap, input.originX, input.originZ, input.width, input.height,
+				input.spacing, CraterReserve.support(input.spacing))
+			: RegionalCraterReserve.of(heightmap);
+		if (craters != null) input = input.withCraters(craters);
 		if (RiverPieces.STARTS.on() || RiverPieces.CREEKS.on()) {
 			ChannelStarts.configure(input.network, round6(settings).density(), new HeadClimate(heightmap),
 				raccoonman.reterraforged.world.worldgen.surface.rule.StrataRule.isOn(context.preset) ? strata : null);
@@ -214,6 +223,7 @@ final class SolveBackends {
 				: FluvialDriverSampler.climateRunoff(heightmap, lattice, worldSeed, presetFingerprint, input.control));
 		}
 		if (RiverPieces.TYPES.on()) input = input.withPaleRock(paleRock(context, strata));
+		if (RiverPieces.LAKES.on() && CourseRules.enabled()) input = input.withWornGround(new WornTiles(context));
 		if (adaptiveEpoch instanceof NativeAdaptivePreparation nativeInput) {
 			frames = nativeInput.frames(lattice, sampled, frames);
 		}
@@ -229,6 +239,7 @@ final class SolveBackends {
 				// The fingerprint and the stored copy of the sampled lattice are complete, and rills read it after the solve.
 				if (adaptiveEpoch instanceof NativeAdaptivePreparation) input = input.lendingDrivers();
 			}
+			if (input.read.glaciers) GlacierTerrain.bind(input, heightmap, context.preset.glaciers(), worldSeed);
 			return new PreparedInput(input, source);
 		} catch (RuntimeException | Error failure) {
 			try {
@@ -238,6 +249,12 @@ final class SolveBackends {
 			}
 			throw failure;
 		}
+	}
+
+	static void waterMarks(ReadParameters read, Preset preset) {
+		read.waterfalls = preset.waterfallsEnabled();
+		read.tallFalls = preset.tallFallsEnabled();
+		read.glaciers = preset.glaciersEnabled();
 	}
 
 	/** The question for pale rock in the rock that this world generates, null for a world without layers. */
@@ -279,7 +296,7 @@ final class SolveBackends {
 			return hillslopes.withColumns(exact.columns());
 		};
 		return input.withAdaptiveEpoch(new AdaptiveEpochInput(epoch.domainKey(), epoch.domain(), epoch.surface(),
-			epoch.corridors(), epoch.channelArea(), epoch.shore(), finish).withCoverage(epoch.coverage()));
+			epoch.corridors(), epoch.channelArea(), finish).withCoverage(epoch.coverage()));
 	}
 
 	/** Binds the prepared lattice to the caller's exact native domain. */
@@ -317,6 +334,7 @@ final class SolveBackends {
 			if (epoch != null && epoch.domain().source() instanceof NativeAdaptiveDrainage nativeSource) {
 				nativeSource.publishedSupport(null);
 			}
+			GlacierBasins.release(this.input);
 			this.source.close();
 		}
 	}

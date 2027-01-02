@@ -45,6 +45,16 @@ class FullModePreparationEstimateTest {
 	private static final PreparationLattice REFERENCE = new PreparationLattice(-2496, -5376, 12, 3297, 2913, true);
 
 	@Test
+	void otherProgramsMakeTheWorkLongerOnlyWhereTheyCrowdTheWorkers() {
+		var quiet = new WallSeconds(80, 120, 170);
+		assertEquals(quiet, quiet.beside(0.0, 32, 16));
+		assertEquals(quiet, quiet.beside(0.5, 32, 16), "half the processors still hold every worker");
+		assertEquals(new WallSeconds(80, 240, 290), quiet.beside(0.75, 32, 16), "eight processors for sixteen workers");
+		assertEquals(new WallSeconds(80, 360, 410), quiet.beside(1.0, 32, 16), "never more than three times");
+		assertEquals(quiet, quiet.beside(1.0, 32, 1));
+	}
+
+	@Test
 	void wideNativeEstimateAccountsForLandBeyondTheHeightPrefixEachEpoch() {
 		var lattice = new PreparationLattice(-8640, -16320, 16, 2905, 2917, true);
 		var work = new Workload(lattice, OptionalLong.of(15_352), 256, OptionalLong.empty());

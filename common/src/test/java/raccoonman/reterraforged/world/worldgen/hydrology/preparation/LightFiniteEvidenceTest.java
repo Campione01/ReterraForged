@@ -22,7 +22,6 @@ import raccoonman.reterraforged.world.worldgen.cell.heightmap.Heightmap;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.LightFiniteEvidence.Tile;
 import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.SharedRowBatches;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveDrainage.Bounds;
-import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChangeSet;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelVectors;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.LiveSolveControl;
@@ -336,21 +335,16 @@ class LightFiniteEvidenceTest {
 	}
 
 	/**
-	 * One FULL render when the replay leaves this many bytes beyond the renderer, without evidence (loan 0) or with it on that
-	 * same credit. Null when refused.
+	 * One mandatory request of a megabyte when the replay leaves this many bytes beyond it, without evidence (loan 0) or with it
+	 * on that same credit. False when refused.
 	 */
-	private static Boolean fullRender(GeneratorContext terrain, FluvialReader reader, RowParallel pool, long left, long loan,
+	private static boolean mandatory(GeneratorContext terrain, FluvialReader reader, RowParallel pool, long left, long loan,
 			long squares) {
-		var layout = new NativeAdaptivePlacementBase.Layout(1, 1, 1);
-		var lane = NativePublicationSurvey.nativeLane(terrain, layout);
-		long render = lane.totalBytes() - lane.cacheBytes();
-		var key = FilterFiniteProofTest.testKey(layout);
+		long request = 1L << 20;
 		var account = new Account();
-		try (var epoch = new ChangeSet.Lease(key.surface().revision());
-			 var scan = new NativePublicationSurvey(terrain, MARKS, layout, NativePublicationSurveyTest.OWNED, tile -> true, pool,
-				SolveControl.NONE, account)) {
+		try (var scan = new NativePublicationSurvey(terrain, MARKS, new NativeAdaptivePlacementBase.Layout(1, 1, 1),
+				NativePublicationSurveyTest.OWNED, tile -> true, pool, SolveControl.NONE, account)) {
 			scan.enableHybrid(terrain, reader);
-			scan.bindFinite(epoch, key.surface(), key.ownership(), 1);
 			scan.certifiedOwnership();
 			scan.stage("PLAN");
 			scan.request(-40, 8);
@@ -368,40 +362,40 @@ class LightFiniteEvidenceTest {
 				evidence.row(0, false);
 				evidence.settle();
 			}
-			assertTrue(scan.reserve(whole - render - left), "the replay takes the rest");
-			Boolean finite;
+			assertTrue(scan.reserve(whole - request - left), "the replay takes the rest");
+			boolean granted;
 			try {
-				finite = scan.finiteHeight(40, 9);
-				assertEquals(1, scan.finiteCounts().fallbacks(), "a FULL tile was rendered");
+				granted = scan.reserveMaterial(request);
 			} catch (IllegalStateException refused) {
 				assertEquals(account.refusal(NativePublicationSurvey.grant(-left)).getMessage(), refused.getMessage());
-				finite = null;
+				granted = false;
 			}
 			if (evidence != null) {
 				boolean kept = left >= loan - squares;
 				assertEquals(kept ? 0 : 1, withdrawn.get(), "taken back only when the squares are not enough");
-				assertEquals(kept, evidence.ready());
+				assertEquals(left >= loan, evidence.ready(), "the request holds the room of the squares");
+				scan.releaseReplay();
+				assertEquals(kept, evidence.ready(), "the squares come back with the room, a loan taken back does not");
 				evidence.close();
 			}
 			scan.releaseReplay();
-			assertEquals(whole, credit(scan, account));
-			return finite;
+			assertEquals(granted ? whole - request : whole, credit(scan, account));
+			return granted;
 		}
 	}
 
 	@Test
-	void aFullRenderIsRefusedOnlyWhereItIsWithoutTheEvidence() {
+	void aMandatoryRequestIsRefusedOnlyWhereItIsWithoutTheEvidence() {
 		var terrain = CanonicalWorldFixture.context(TestContexts.preset(), 0, (x, z) -> true, new AtomicInteger());
-		try (var reader = SectionRaysTest.lakeShoreReader(40, 8); var pool = new RowParallel(4)) {
+		try (var reader = reader(); var pool = new RowParallel(4)) {
 			var layout = new NativeAdaptivePlacementBase.Layout(1, 1, 1);
 			var grid = LightFiniteEvidence.Grid.of(new Bounds(-64, -64, 64, 64), layout.blocks().size());
 			long squares = grid.squareBytes();
 			long loan = 1024 + grid.tileBytes() + squares + pool.threads() * (1024 + LightFiniteEvidence.Grid.laneBytes());
 			// The whole loan fits, the squares have to go, they are just enough, and one byte less. Then the limits without evidence.
 			for (long left : new long[]{loan, loan - 1, loan - squares, loan - squares - 1, 0, -1}) {
-				Boolean expected = left < 0 ? null : true;
-				assertEquals(expected, fullRender(terrain, reader, pool, left, 0, squares), "without evidence " + left);
-				assertEquals(expected, fullRender(terrain, reader, pool, left, loan, squares), "with evidence " + left);
+				assertEquals(left >= 0, mandatory(terrain, reader, pool, left, 0, squares), "without evidence " + left);
+				assertEquals(left >= 0, mandatory(terrain, reader, pool, left, loan, squares), "with evidence " + left);
 			}
 		} finally {
 			terrain.close();

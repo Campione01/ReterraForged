@@ -9,12 +9,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.HolderSet;
 import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.Blocks;
@@ -24,21 +26,29 @@ import net.minecraft.world.level.levelgen.feature.Feature;
 import net.minecraft.world.level.block.LiquidBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.levelgen.feature.configurations.BlockStateConfiguration;
+import net.minecraft.world.level.material.FlowingFluid;
 import net.minecraft.world.level.material.FluidState;
+import net.minecraft.world.level.material.Fluids;
 import net.minecraft.world.level.levelgen.feature.configurations.NoneFeatureConfiguration;
+import net.minecraft.world.level.levelgen.feature.configurations.SpringConfiguration;
 import net.minecraft.world.level.levelgen.feature.configurations.UnderwaterMagmaConfiguration;
+import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
+import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.CountingOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialMarks;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.SyntheticOverlay;
+import raccoonman.reterraforged.world.worldgen.cell.heightmap.Heightmap;
 import raccoonman.reterraforged.world.worldgen.feature.template.TemplateFeature;
 import raccoonman.reterraforged.world.worldgen.feature.template.template.BlockInfo;
 import raccoonman.reterraforged.world.worldgen.feature.template.template.FeatureTemplate;
 import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.GlacierIce;
 
 /**
  * Trunks and boulders kept out of REALISTIC water on the water fixture: a trunk in a wetted column is refused, a canopy over water
@@ -229,6 +239,61 @@ class FluvialFeatureGuardTest {
 		assertFalse(FluvialFeatureGuard.refuses(FluvialWaterPlacementTest.context(null), Feature.ICE_SPIKE, NoneFeatureConfiguration.INSTANCE, mouth));
 	}
 
+	/** One column of ice from Y 101 to 119 on rock. The game's pool takes 16 x 16 from its origin on, from four blocks below it to three above. */
+	@Test
+	void lavaStaysOutOfTheIceAndMayLieBelowIt() {
+		int iceX = -3, iceZ = 21, rock = 100, roof = 119;
+		var asked = new AtomicInteger();
+		var overlay = new FluvialOverlay() {
+			@Override public boolean owns(float x, float z) { return true; }
+			@Override public void mark(Cell cell, float x, float z) {}
+			@Override public boolean compose(Cell cell, float x, float z) { return false; }
+
+			@Override
+			public long glacier(int x, int z) {
+				asked.incrementAndGet();
+				return x == iceX && z == iceZ ? rock | rock + 1L << 16 | (long) roof << 32 | (long) GlacierIce.SNOW << 48 : 0;
+			}
+		};
+		var ice = glaciers(true, overlay);
+		var lava = spring(Fluids.LAVA);
+		for (int[] corner : new int[][] { { 0, 0 }, { 15, 0 }, { 0, 15 }, { 15, 15 } }) {
+			int x = iceX - corner[0], z = iceZ - corner[1];
+			assertTrue(FluvialFeatureGuard.refuses(ice, Feature.LAKE, null, new BlockPos(x, roof + 1, z)), "on the ice");
+			assertTrue(FluvialFeatureGuard.refuses(ice, Feature.LAKE, null, new BlockPos(x, roof + 4, z)), "its lowest layer in the ice");
+			assertFalse(FluvialFeatureGuard.refuses(ice, Feature.LAKE, null, new BlockPos(x, roof + 5, z)), "above the ice");
+			assertTrue(FluvialFeatureGuard.refuses(ice, Feature.LAKE, null, new BlockPos(x, rock - 2, z)), "its uppermost layer in the ice");
+			assertFalse(FluvialFeatureGuard.refuses(ice, Feature.LAKE, null, new BlockPos(x, rock - 3, z)), "in the rock below");
+		}
+		for (int[] beside : new int[][] { { 1, 0 }, { -16, 0 }, { 0, 1 }, { 0, -16 } }) {
+			assertFalse(FluvialFeatureGuard.refuses(ice, Feature.LAKE, null, new BlockPos(iceX + beside[0], roof + 1, iceZ + beside[1])), "beside the ice");
+		}
+		assertTrue(FluvialFeatureGuard.refuses(ice, Feature.SPRING, lava, new BlockPos(iceX, roof, iceZ)));
+		assertTrue(FluvialFeatureGuard.refuses(ice, Feature.SPRING, lava, new BlockPos(iceX, rock + 1, iceZ)));
+		assertFalse(FluvialFeatureGuard.refuses(ice, Feature.SPRING, lava, new BlockPos(iceX, rock, iceZ)), "in the rock below");
+		assertFalse(FluvialFeatureGuard.refuses(ice, Feature.SPRING, lava, new BlockPos(iceX + 1, roof, iceZ)), "beside the ice");
+		assertFalse(FluvialFeatureGuard.refuses(ice, Feature.SPRING, spring(Fluids.WATER), new BlockPos(iceX, roof, iceZ)), "water is left alone");
+
+		asked.set(0);
+		var without = glaciers(false, overlay);
+		assertFalse(FluvialFeatureGuard.refuses(without, Feature.LAKE, null, new BlockPos(iceX, roof + 1, iceZ)));
+		assertFalse(FluvialFeatureGuard.refuses(without, Feature.SPRING, lava, new BlockPos(iceX, roof, iceZ)));
+		assertEquals(0, asked.get(), "a world without glaciers asks for none");
+	}
+
+	private static GeneratorContext glaciers(boolean enabled, FluvialOverlay overlay) {
+		var preset = TestContexts.preset().forNewWorld();
+		preset.rivers().hydrologyMode = HydrologyMode.REALISTIC;
+		preset.glaciers().enabled = enabled;
+		var context = GeneratorContext.makeCached(preset, TestContexts.noise(preset), 1, TestContexts.TILE_SIZE, TestContexts.BATCH_COUNT, false, overlay);
+		FluvialWaterPlacementTest.CONTEXTS.add(context);
+		return context;
+	}
+
+	private static SpringConfiguration spring(FlowingFluid fluid) {
+		return new SpringConfiguration(fluid.defaultFluidState(), true, 4, 1, HolderSet.direct(Blocks.PACKED_ICE.builtInRegistryHolder()));
+	}
+
 	@Test
 	void aWideMouthStaysOpenBesideASnowyRiver() {
 		var levels = FluvialWaterPlacementTest.levels;
@@ -369,6 +434,46 @@ class FluvialFeatureGuardTest {
 		assertSame(flowing, FluvialFeatureGuard.hidesFlowingWater(context, still, at(unowned), flowing), "flowing water off the overlay's land");
 		BlockState sand = Blocks.SAND.defaultBlockState();
 		assertSame(sand, FluvialFeatureGuard.hidesFlowingWater(context, still, at(wet), sand), "a block that is not water");
+	}
+
+	@Test
+	void seagrassCannotRootInStillIceLakeWater() {
+		BlockPos lake = new BlockPos(-1, 327, 15);
+		BlockGetter still = water(Map.of());
+		BlockState source = Blocks.WATER.defaultBlockState();
+		var asked = new AtomicInteger();
+		FluvialOverlay overlay = new FluvialOverlay() {
+			@Override public boolean owns(float x, float z) { return true; }
+			@Override public void mark(Cell cell, float x, float z) { FluvialMarks.lake(cell); }
+			@Override public boolean compose(Cell cell, float x, float z) { return false; }
+			@Override public boolean iceLake(int x, int z, Heightmap map) {
+				assertNotNull(map);
+				asked.incrementAndGet();
+				return x == lake.getX() && z == lake.getZ();
+			}
+		};
+		var ice = glaciers(true, overlay);
+		assertTrue(FluvialFeatureGuard.hidesFlowingWater(ice, still, lake, source).isAir(), "seagrass at a glacier lake");
+		assertSame(source, FluvialFeatureGuard.hidesFlowingWater(ice, still, lake.east(), source), "another lake");
+		assertSame(source, FluvialFeatureGuard.hidesFlowingWater(glaciers(false, overlay), still, lake, source), "glaciers off");
+		assertSame(Blocks.SAND.defaultBlockState(), FluvialFeatureGuard.hidesFlowingWater(ice, still, lake, Blocks.SAND.defaultBlockState()));
+		assertEquals(2, asked.get(), "only water in a world with glaciers needs a lake check");
+	}
+
+	@Test
+	void simpleBlockGuardRecognisesAquaticPlantsOnly() {
+		for (var plant : List.of(Blocks.LILY_PAD, Blocks.SEAGRASS, Blocks.TALL_SEAGRASS, Blocks.KELP, Blocks.KELP_PLANT, Blocks.SEA_PICKLE)) {
+			assertTrue(FluvialFeatureGuard.aquaticPlant(plant.defaultBlockState()), plant.toString());
+		}
+		for (var other : List.of(Blocks.SHORT_GRASS, Blocks.TALL_GRASS, Blocks.SUGAR_CANE, Blocks.FERN, Blocks.WATER)) {
+			assertFalse(FluvialFeatureGuard.aquaticPlant(other.defaultBlockState()), other.toString());
+		}
+		var waterlogged = BlockStateProperties.WATERLOGGED;
+		for (var plant : List.of(Blocks.SMALL_DRIPLEAF, Blocks.BIG_DRIPLEAF, Blocks.BIG_DRIPLEAF_STEM, Blocks.MANGROVE_ROOTS)) {
+			assertTrue(FluvialFeatureGuard.aquaticPlant(plant.defaultBlockState().setValue(waterlogged, true)));
+			assertFalse(FluvialFeatureGuard.aquaticPlant(plant.defaultBlockState().setValue(waterlogged, false)));
+		}
+		assertFalse(FluvialFeatureGuard.aquaticPlant(Blocks.OAK_SLAB.defaultBlockState().setValue(waterlogged, true)));
 	}
 
 	@Test

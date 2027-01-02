@@ -53,6 +53,7 @@ class SurveyRoomTest {
 		final EpochWorkspace epochs = new EpochWorkspace(null, LATTICE.nodes(), budget -> {}, () -> {}, bytes -> {});
 
 		Eroding(int steps) {
+			TestContexts.bootstrapMinecraft();
 			var preset = TestContexts.preset();
 			preset.rivers().hydrologyMode = HydrologyMode.REALISTIC;
 			var preparation = new LandmassPreparation(preset, TestContexts.noise(preset), 42L, SurveyRoomTest.this.heap.freeBytes::get,

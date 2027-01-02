@@ -58,6 +58,7 @@ final class ReliefPanel {
     /** The site, and the first column and row of the panel in blocks of the lattice. */
     int anchor, left, top;
     private boolean dry;
+    boolean outside;
     private Outcome outcome;
     // The rows that ended without a change on the present ground, all trials so far, and those up to the last change.
     private int stalled, floods, useful;
@@ -158,6 +159,7 @@ final class ReliefPanel {
     void open(int anchor, boolean dry) {
         this.anchor = anchor;
         this.dry = dry;
+        outside = false;
         left = anchor % width * h - radius;
         top = anchor / width * h - radius;
         column = anchor % width - reach;
@@ -177,6 +179,16 @@ final class ReliefPanel {
         spanDeep = spanNative = spanImmaterial = 0;
         residual = null;
         outcome = null;
+    }
+
+    void local(ValleySection reader, TerraceDrainage.HeightSource terrain, boolean exits) {
+        new ReliefBasin(this, reader, terrain, flood, control).run(selected);
+        try {
+            select(exits);
+        } catch (ReliefBasin.Outside beyond) {
+            outside = true;
+            finish(0);
+        }
     }
 
     /** Strips of this panel that can be sampled at once. */
@@ -207,8 +219,10 @@ final class ReliefPanel {
     }
 
     /** Selects the lows. Afterwards there are some to try, or the {@link #outcome} is there. */
-    void select() {
-        int result = selected();
+    void select() { select(true); }
+
+    private void select(boolean exits) {
+        int result = selected(exits);
         if (result < 2) finish(result);
     }
 
@@ -326,7 +340,7 @@ final class ReliefPanel {
         return false;
     }
 
-    private int selected() {
+    private int selected(boolean exits) {
         if (!deep()) return 0;
         for (int j = radius - span; j <= radius + span; j++) {
             for (int p = j * edge + radius - span; p <= j * edge + radius + span; p++) {
@@ -339,7 +353,7 @@ final class ReliefPanel {
             }
         }
         if (selected.isEmpty()) return 1;
-        if (!dry) dry = flood.finiteEnd(ground, selected);
+        if (exits && !dry) dry = flood.finiteEnd(ground, selected);
         for (int p = selected.nextSetBit(0); p >= 0; p = selected.nextSetBit(p + 1)) {
             if (material(p)) continue;
             selected.clear(p);

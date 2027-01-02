@@ -92,7 +92,7 @@ class DryMaterialTest {
         state.alluvium[SLOPE] = state.alluvium[SLOPE + 1] = 2;
         state.finalSlopeCover = Map.of(SLOPE, new ErosionState.SlopeCover(Material.COLLUVIAL_SLOPE, 2, 100, 2),
             SLOPE + 1, new ErosionState.SlopeCover(Material.TALUS, 2, 99, 2));
-        AdaptiveLakeShore.OwnedBase base = (x, z) -> x == 14 && z == 12 ? Double.NaN : 100.25;
+        OwnedBase base = (x, z) -> x == 14 && z == 12 ? Double.NaN : 100.25;
         var composition = BlockCompositionAssembly.compile(form, state, base, QUANTIZER, SolveControl.NONE);
         var rows = SurfaceMaterial.finish(form, state, composition.facts().columns(), base, QUANTIZER, SolveControl.NONE);
         var encoded = form.withBlockFacts(BlockFacts.of(rows)).adaptiveFacts().encode();

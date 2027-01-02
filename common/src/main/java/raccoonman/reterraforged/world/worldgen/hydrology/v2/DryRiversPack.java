@@ -106,6 +106,8 @@ final class DryRiversPack {
         parent[s] = -1;
         if (part.dry) {
             kind[s] = ChannelVectors.KIND_DRY_RIVER;
+            // An active river can leave the partition as a join without a receiver. A dry reach ends there.
+            if (end[s] == ChannelVectors.END_JOIN && receiving[s] < 0) end[s] = ChannelVectors.END_CLOSED;
             for (int i = start[s]; i < start[s + 1]; i++) depth[i] = Math.clamp(depth[i], 1f, 3f);
         }
     }

@@ -29,7 +29,7 @@ class PagedWetlandSheetsTest {
     @Test
     void cancellationAtDense4096PrecedesTheNextSparseSampleFailure() {
         var polls = new Polls();
-        AdaptiveLakeShore.OwnedBase base = (x, z) -> {
+        OwnedBase base = (x, z) -> {
             if (x == 58 && z == 56) polls.cancel = true; // Dense index 4062.
             if (x == 55 && z == 57) throw new IllegalStateException("sample 4128");
             return Double.NaN;

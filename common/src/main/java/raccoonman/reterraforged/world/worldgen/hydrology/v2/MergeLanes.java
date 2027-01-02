@@ -1,5 +1,6 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.v2;
 
+import java.util.Arrays;
 import java.util.concurrent.CancellationException;
 
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockCompositionAssembly.Lease;
@@ -15,7 +16,9 @@ import static raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contrac
 final class MergeLanes {
     /** Ranges of one pass over all columns. Each is a few milliseconds on a large island. */
     static final int RANGES = 64;
-    private static final int DIGITS = 256, PACKET = 8192, CLAIM = 128;
+    private static final int DIGITS = 256, PACKET = RANGES * DIGITS / 2, CLAIM = 128;
+    /** Width of the strips that a packet is sampled in, as a shift. */
+    private static final int STRIP = 5;
     private static final byte FAILED = -1;
     /** A sample with the two inner ones that the reader may add to it. */
     private static final long SAMPLE_BYTES = 2304;
@@ -87,9 +90,32 @@ final class MergeLanes {
         next = filled = 0;
         for (int i = position; i < size && filled < PACKET; i++) if (columns.addition(i)) positions[filled++] = i;
         int count = filled;
+        arrange(columns, count);
         rows.forLanes(samples.length, Math.ceilDiv(count, CLAIM), (lane, task) -> {
-            for (int i = task * CLAIM, end = Math.min(count, i + CLAIM); i < end; i++) sample(columns, i, reader, quantizer, samples[lane]);
+            for (int k = task * CLAIM, end = Math.min(count, k + CLAIM); k < end; k++) {
+                sample(columns, counts[PACKET + k], reader, quantizer, samples[lane]);
+            }
         });
+    }
+
+    /**
+     * The additions of a packet cross the whole land row by row, with a few columns at each river. Strips from north to south keep a
+     * worker beside one water, whose sections it then measures once. The sort is over and has left its counters free: the first half
+     * counts the strips, the second one takes the order.
+     */
+    private void arrange(Columns columns, int count) {
+        int west = Integer.MAX_VALUE, east = Integer.MIN_VALUE;
+        for (int i = 0; i < count; i++) {
+            int x = solid[i] = BlockWindow.x(columns.key(positions[i]));
+            west = Math.min(west, x);
+            east = Math.max(east, x);
+        }
+        int shift = STRIP;
+        while ((long) east - west >> shift >= PACKET - 1) shift++;
+        Arrays.fill(counts, 0, PACKET, 0);
+        for (int i = 0; i < count; i++) counts[(int) ((long) solid[i] - west >> shift) + 1]++;
+        for (int strip = 1; strip < PACKET; strip++) counts[strip] += counts[strip - 1];
+        for (int i = 0; i < count; i++) counts[PACKET + counts[(int) ((long) solid[i] - west >> shift)]++] = i;
     }
 
     private void sample(Columns columns, int i, FluvialReader reader, Quantizer quantizer, BlockSample sample) {

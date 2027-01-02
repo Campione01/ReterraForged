@@ -95,6 +95,7 @@ public final class CanonicalLandmassSource implements LandmassSource {
     private final LandmassPreparation preparation;
     /** The probe's terrain, safe on any thread: the sampling workers and every lookup's searches sample through it. */
     private final TerrainSurfaceSampler terrain;
+    private final DiscoveryLand.Pool discoveryLand = new DiscoveryLand.Pool();
     private final AtomicInteger active = new AtomicInteger();
     private final CoarseLandBitmap bitmap;
     private final long seed;
@@ -365,7 +366,9 @@ public final class CanonicalLandmassSource implements LandmassSource {
         private final TerrainSurfaceSampler lookupTerrain;
         private final boolean prefetch;
         private CanonicalLandmassResolver.@Nullable Scope resolver;
-        private final TerrainSurfaceSampler sampler = (x, z, output) -> resolver().sample(x, z, output);
+        private @Nullable DiscoveryLand land;
+        private @Nullable Site lastSite;
+        private int lastX, lastZ;
         private final raccoonman.reterraforged.world.worldgen.hydrology.domain.GeodesicLandRegions.LandBits bits = preparation.topology().landBits();
         private final NearestCoarseLand coarse = NearestCoarseLand.over(COARSE, this::coarseLand, this::cancelled);
         private long admittedHeap = Long.MAX_VALUE, retainedAtAdmission, lastRequired;
@@ -446,7 +449,7 @@ public final class CanonicalLandmassSource implements LandmassSource {
             beginDiscovery();
             if (reachBlocks < 0) throw new IllegalArgumentException("Negative discovery reach");
             int x = Math.multiplyExact(cellX, FINE), z = Math.multiplyExact(cellZ, FINE);
-            var normal = normalCell(x, z, reachBlocks);
+            var normal = normalCell(x, z);
             if (normal != null) return normal;
             Map<String, Plan> relevant = new LinkedHashMap<>();
             int reach = Math.max(reachBlocks, SEA_REACH);
@@ -466,6 +469,8 @@ public final class CanonicalLandmassSource implements LandmassSource {
                 if (owner != null) add(relevant, owner);
                 coarseLand.add(new CoarseSite(px, pz, owner));
             }
+            this.land = discoveryLand.take(this.lookupTerrain);
+            if (this.land != null) this.land.fill(x, z, this::checkDiscovery);
             var sample = new TerrainSurfaceSampler.Sample();
             LandDisk fineLand = null;
             String[] owners = new String[FINE * FINE];
@@ -474,11 +479,13 @@ public final class CanonicalLandmassSource implements LandmassSource {
             for (int dz = 0; dz < FINE; dz++) for (int dx = 0; dx < FINE; dx++) {
                 checkDiscovery();
                 int px = Math.addExact(x, dx), pz = Math.addExact(z, dz);
-                this.sampler.sample(px, pz, sample);
+                if (this.land != null) this.land.sample(px, pz, sample);
+                else resolver().sample(px, pz, sample);
                 if (sample.land()) {
                     Site found;
                     try {
-                        var witness = resolver().witnessForKnownLand(px, pz, this::hasOwnedSample);
+                        var witness = this.land == null ? resolver().witnessForKnownLand(px, pz, this::hasOwnedSample)
+                            : resolver().witnessForKnownLand(px, pz, this::hasOwnedSample, this.land);
                         if (witness instanceof CanonicalLandmassResolver.UnattachedWitness far) {
                             // The native census takes this branch only when the nearest aligned sample is not LAND.
                             // A distant refusal has no owner to certify a hillslope in its stored product.
@@ -497,9 +504,9 @@ public final class CanonicalLandmassSource implements LandmassSource {
                         add(relevant, refusedPlan);
                     } else if (found == null || found.owner() == null) owners[dz * FINE + dx] = CellDiscovery.UNOWNED;
                     else {
-                        Plan owner = plan(found.owner());
-                        owners[dz * FINE + dx] = owner.id();
-                        add(relevant, owner);
+                        String id = found.owner().id().value();
+                        owners[dz * FINE + dx] = id;
+                        if (!relevant.containsKey(id)) add(relevant, plan(found.owner()));
                     }
                 } else {
                     owners[dz * FINE + dx] = CellDiscovery.UNOWNED;
@@ -541,45 +548,24 @@ public final class CanonicalLandmassSource implements LandmassSource {
             return best;
         }
 
-        /** A conservative proof for both possible raw LAND and SEA branches, with no terrain sampling. */
-        private @Nullable CellDiscovery normalCell(int x, int z, int requestedReach) {
-            var store = geometryStore;
-            if (store == null || (long) x + FINE > Integer.MAX_VALUE || (long) z + FINE > Integer.MAX_VALUE) return null;
-            try {
-                GeodesicOwnershipStore.Point first = null;
-                for (int dz : new int[] {0, FINE}) for (int dx : new int[] {0, FINE}) {
-                    checkDiscovery();
-                    var found = store.findPoint(x + dx, z + dz);
-                    if (found.isEmpty()) return null;
-                    var value = found.get();
-                    if (first == null) first = value;
-                    else if (!Objects.equals(ownerId(first), ownerId(value)) || !first.key().equals(value.key())) return null;
-                }
-                var owner = first.owner();
-                Plan plan = owner == null ? null : plan(owner);
-                boolean coarseOwner = owner != null && owner.canonicalKind().orElseThrow() == LandmassKind.COARSE;
-                boolean covered = false;
-                int reach = Math.max(requestedReach, SEA_REACH);
-                long minX = Math.floorDiv((long) x - reach, COARSE), maxX = Math.floorDiv((long) x + FINE - 1 + reach, COARSE);
-                long minZ = Math.floorDiv((long) z - reach, COARSE), maxZ = Math.floorDiv((long) z + FINE - 1 + reach, COARSE);
-                for (long gz = minZ; gz <= maxZ; gz++) for (long gx = minX; gx <= maxX; gx++) {
-                    checkDiscovery();
-                    long px = gx * COARSE, pz = gz * COARSE;
-                    long dx = Math.max(x - px, Math.max(0, px - ((long) x + FINE - 1)));
-                    long dz = Math.max(z - pz, Math.max(0, pz - ((long) z + FINE - 1)));
-                    if (dx * dx + dz * dz > (long) reach * reach) continue;
-                    int land = knownCoarse(store, (int) gx, (int) gz);
-                    if (land < 0) return null;
-                    if (land == 0) continue;
-                    if (!coarseOwner || !plan.coarseLand().contains((int) gx, (int) gz)) return null;
-                    long farX = Math.max(Math.abs(px - x), Math.abs(px - ((long) x + FINE - 1)));
-                    long farZ = Math.max(Math.abs(pz - z), Math.abs(pz - ((long) z + FINE - 1)));
-                    if (farX * farX + farZ * farZ <= (long) SEA_REACH * SEA_REACH) covered = true;
-                }
-                if (coarseOwner && !covered) return null;
-                return new CellDiscovery(plan == null ? List.of() : List.of(plan), null,
-                    ExactOwnership.constant(FINE, plan == null ? CellDiscovery.UNOWNED : plan.id()));
-            } catch (IOException failure) { throw unavailable(failure); }
+        /** A complete ring assigns the entire cell, including water and any islets between the nodes. */
+        private @Nullable CellDiscovery normalCell(int x, int z) {
+            checkDiscovery();
+            if (x < Integer.MIN_VALUE + FINE || z < Integer.MIN_VALUE + FINE
+                    || x > Integer.MAX_VALUE - 2 * FINE || z > Integer.MAX_VALUE - 2 * FINE) return null;
+            var site = point(x, z, true);
+            if (site == null || site.owner() == null) return null;
+            Plan owner = plan(site.owner());
+            return new CellDiscovery(List.of(owner), null, ExactOwnership.constant(FINE, owner.id()));
+        }
+
+        private static boolean surrounds(GeodesicOwnership region, HydrologyDomainDescriptor owner, int gx, int gz) {
+            for (int dz = -1; dz <= 2; dz++) for (int dx = -1; dx <= 2; dx++) {
+                if (dx == 0 && dz == 0) continue;
+                var at = region.ownerAtFine(gx + dx, gz + dz);
+                if (at == null || !owner.id().equals(at.id())) return false;
+            }
+            return true;
         }
 
         /**
@@ -624,13 +610,31 @@ public final class CanonicalLandmassSource implements LandmassSource {
         }
 
         private @Nullable Site point(int x, int z) {
+            // Consecutive witnesses often end at the same corner of this cell. Only completed labels are stable.
+            if (this.lastSite != null && this.lastX == x && this.lastZ == z) return this.lastSite;
+            var site = point(x, z, false);
+            if (site != null && site.owner() != null) {
+                this.lastSite = site;
+                this.lastX = x;
+                this.lastZ = z;
+            }
+            return site;
+        }
+
+        /** The origin picks one complete region. Never mix its nodes with a different region during publication. */
+        private @Nullable Site point(int x, int z, boolean wholeCell) {
             var store = geometryStore;
             try {
                 if (store != null) {
                     var saved = store.findPoint(x, z);
-                    if (saved.isPresent()) return new Site(saved.get().owner(), false);
+                    if (saved.isPresent()) {
+                        var origin = saved.get();
+                        if (wholeCell && !store.surrounds(x, z, origin)) return null;
+                        return new Site(origin.owner(), false);
+                    }
                 }
             } catch (IOException failure) { throw unavailable(failure); }
+            if (wholeCell && this.bits.peek(x / FINE, z / FINE) == 0) return null;
             // From here the lookup is inside the in-memory topology: it may flood, wait for a flood, build an ownership.
             boolean entered = enterTopology();
             try {
@@ -647,7 +651,9 @@ public final class CanonicalLandmassSource implements LandmassSource {
                 var region = ownership.region();
                 int node = region.indexOfFine(x / FINE, z / FINE);
                 if (node < 0) throw new IllegalStateException("A completed region lost its lookup point");
-                return new Site(ownership.ownerAtNode(node), false);
+                var owner = ownership.ownerAtNode(node);
+                if (wholeCell && (owner == null || !surrounds(ownership, owner, x / FINE, z / FINE))) return null;
+                return new Site(owner, false);
             } finally {
                 if (entered) leaveTopology();
             }
@@ -769,6 +775,7 @@ public final class CanonicalLandmassSource implements LandmassSource {
 
         /** The call is over, however it ended: its workspace is released (and reported to the collector). */
         void release() {
+            if (this.land != null) discoveryLand.release(this.land);
             var held = this.reservation;
             this.reservation = null;
             if (held != null) held.close();
@@ -783,8 +790,6 @@ public final class CanonicalLandmassSource implements LandmassSource {
 
     /** Test hook: how often the in-memory topology was dropped because the store holds it. */
     long topologyClears() { return this.topologyClears.sum(); }
-
-    private static @Nullable String ownerId(GeodesicOwnershipStore.Point point) { return point.owner() == null ? null : point.owner().id().value(); }
 
     private record Site(@Nullable HydrologyDomainDescriptor owner, boolean refused) {
         static final Site REFUSED = new Site(null, true);

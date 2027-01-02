@@ -10,6 +10,8 @@ import java.util.Set;
 
 import org.junit.jupiter.api.Test;
 
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.Drivers;
+
 /** What every terrain says of itself: its category's answers but for a few of its own. */
 class TerrainTest {
 	private static final Set<String> VOLCANOES = Set.of("volcano", "volcano_pipe");
@@ -49,6 +51,18 @@ class TerrainTest {
 			if (!expected.equals(category)) own++;
 		}
 		assertEquals(MOUNTAINS.size() + 2, own, "badlands, the wetland and the mountains");
+	}
+
+	/** Nothing here makes a world first: with a landform left out its mixtures would otherwise come in another order. */
+	@Test
+	void theMixturesHoldTheNumbersOfTheErosionTableBeforeAnyWorldAsksForThem() {
+		var names = new ArrayList<String>();
+		TerrainType.forEach(terrain -> {
+			assertEquals(names.size(), terrain.getId());
+			names.add(terrain.getName());
+		});
+		assertTrue(Drivers.terrainTableMatches(names.toArray(String[]::new)), names.toString());
+		assertSame(TerrainType.get("steppe-hills"), TerrainType.registerComposite(TerrainType.HILLS, TerrainType.STEPPE));
 	}
 
 	@Test

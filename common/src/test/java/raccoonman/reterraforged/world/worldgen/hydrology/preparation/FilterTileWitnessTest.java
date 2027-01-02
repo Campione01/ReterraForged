@@ -142,8 +142,8 @@ class FilterTileWitnessTest {
 					var b = new TileCost();
 					try (var expected = shoreA.generatePlacementBase(x, z, unrefined, () -> {}, a);
 							var actual = shoreB.generatePlacementBase(x, z, unrefined, () -> {}, b)) {
-						TileFilterWitness.compare(a, b, "shore " + at);
-						rows.add(recordTile(Stage.SHORE, x, z, reference, b, "NA", TileFilterWitness.retainedBytes(shore)));
+						TileFilterWitness.compare(a, b, "placement " + at);
+						rows.add(recordTile(Stage.FINAL, x, z, reference, b, "NA", TileFilterWitness.retainedBytes(shore)));
 					}
 				}
 			}

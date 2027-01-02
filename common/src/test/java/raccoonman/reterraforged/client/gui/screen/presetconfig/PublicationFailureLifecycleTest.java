@@ -129,10 +129,10 @@ class PublicationFailureLifecycleTest {
 	void previewTransitionsAndEditorActionsNeverResetAPublicationInFlight() {
 		var screen = new TestScreen();
 		var transaction = screen.publication().transaction();
-		transaction.begin(true);
 		var coordinator = screen.fluvialCoordinator();
 		coordinator.updateDraft(true, DRAFT);
-		coordinator.start((draft, progress) -> job(new CompletableFuture<>()));
+		assertTrue(coordinator.start((draft, progress) -> job(new CompletableFuture<>())));
+		transaction.begin(true);
 		screen.refresh();
 		assertEquals(Component.translatable(RTFTranslationKeys.GUI_DATAPACK_PUBLICATION_EXPORTING), screen.publicationStatus());
 		assertFalse(transaction.begin(false));
@@ -174,9 +174,8 @@ class PublicationFailureLifecycleTest {
 		}
 
 		@Override
-		public boolean done(PresetEntry preset) {
+		void done(PresetEntry preset) {
 			this.done.run();
-			return false;
 		}
 
 		@Override

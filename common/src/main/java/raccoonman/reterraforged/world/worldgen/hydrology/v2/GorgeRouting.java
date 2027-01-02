@@ -2,6 +2,7 @@ package raccoonman.reterraforged.world.worldgen.hydrology.v2;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.BitSet;
 import java.util.EnumMap;
 import java.util.HashSet;
 import java.util.List;
@@ -100,11 +101,12 @@ public final class GorgeRouting implements AutoCloseable {
     }
 
     static ChannelNetwork redraw(HydrologyInput in, ErosionSolver.Result solved, ChannelNetwork reference, boolean typed,
-                                 AdaptiveLakeShore.OwnedBase support, RiverKinds.Land kindLand, boolean statistics) {
+                                 OwnedBase support, RiverKinds.Land kindLand, boolean statistics) {
         var p = in.erosion;
         try (var rows = new RowParallel(p.threads, in.threadFactory, in.control)) {
             if (!full(solved, p, reference, rows, in.control)) return reference;
         }
+        PublicationProgress.report(in.control, PublicationProgress.Step.GORGES, 1, 2);
         NetworkWorkspace.prepare(in, solved.state, solved.routing, statistics);
         var selection = solved.epochEvents == null ? null : ActiveChannelSelection.select(solved.state, solved.routing,
             in.originX, in.originZ, in.network.areaChannel, in.control);
@@ -117,6 +119,7 @@ public final class GorgeRouting implements AutoCloseable {
             for (var stream : reference.streams) if (stream.kinds != null) retired += stream.kinds.bytes();
             if (retired != 0) in.control.riverLease().retire(RiverTable.PART, retired);
         }
+        PublicationProgress.report(in.control, PublicationProgress.Step.GORGES, 1, 1);
         return drawn;
     }
 
@@ -470,8 +473,18 @@ public final class GorgeRouting implements AutoCloseable {
 
     private void place(Result result, boolean quick, boolean[] touched, RowParallel rows) {
         double[] delta = quick ? null : new double[result.node().length];
+        BitSet drainage = null;
+        if (!quick && state.starts != null) {
+            reserve(reserved + NetworkWorkspace.maskBytes(grid.size, state.regions));
+            drainage = new BitSet(grid.size);
+        }
         for (int i = 0; i < result.node().length; i++) {
             int node = result.node()[i], next = result.receiver()[i];
+            if (drainage != null) {
+                drainage.set(node);
+                // The old branch can lose its last donor even outside the cut.
+                if (flow.receiver[node] >= 0) drainage.set(flow.receiver[node]);
+            }
             float before = state.z[node], after = result.height()[i];
             state.z[node] = quick ? Math.max(before, after) : after;
             if (!quick && after < before) state.takeAlluvium(node, before - after);
@@ -489,11 +502,14 @@ public final class GorgeRouting implements AutoCloseable {
         // Quick has its own lake budgets. Full already has the actual epoch discharge, including adaptive ports.
         if (!quick) for (int q = flow.stackSize - 1; q >= 0; q--) {
             int node = flow.stack[q], k = state.gorges.index(node);
+            if (drainage != null && drainage.get(node) && flow.receiver[node] >= 0 && !NodeFlags.fixed(state.flags[node])) {
+                drainage.set(flow.receiver[node]);
+            }
             if (k < 0 || delta[k] == 0) continue;
             flow.area[node] = (float) Math.max(0, flow.area[node] + delta[k]);
             transfer(delta, flow.receiver[node], delta[k]);
         }
-        if (!quick && state.starts != null) state.starts.rebuild(state, flow, control);
+        if (drainage != null) state.starts.reroute(state, flow, control, drainage);
     }
 
     private void transfer(double[] delta, int node, double volume) {

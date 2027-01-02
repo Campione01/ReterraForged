@@ -236,6 +236,26 @@ class RealisticFluvialOverlayTest {
 		assertBits(water, cell.fluvialWaterLevel, "water level" + where);
 	}
 
+	// A finished tile lifts a lone lock between dry banks to the lowest of its four neighbours. A column asked alone keeps its own height.
+	private static Cell beforeLift(Tile tile, int dx, int dz, double composed, String where) {
+		int x = tile.getBlockSize().border() + dx, z = tile.getBlockSize().border() + dz;
+		Cell placed = tile.getCellRaw(x, z);
+		float own = (float) (composed / fixture.levels.worldHeight);
+		if (!placed.erosionMask || placed.height == own) return placed;
+		float rim = Float.POSITIVE_INFINITY;
+		for (int[] side : new int[][] {{0, -1}, {0, 1}, {-1, 0}, {1, 0}}) {
+			Cell next = tile.getCellRaw(x + side[0], z + side[1]);
+			if (next.erosionMask || next.fluvialRill != null || next.fluvialLandform == FluvialLandform.SEA || FluvialLandform.holdsWater(next.fluvialLandform)) return placed;
+			rim = Math.min(rim, next.height);
+		}
+		if (rim <= own) return placed;
+		assertBits(rim, placed.height, "a lone lock stands at the lowest of its neighbours" + where);
+		Cell before = new Cell();
+		before.copyFrom(placed);
+		before.height = own;
+		return before;
+	}
+
 	@Test
 	void bothCellPathsGiveTheReadLayersCellsAndAgreeOnEveryAbsoluteCell() {
 		Recording recording = new Recording(fixture.overlay), uncached = new Recording(fixture.overlay);
@@ -273,6 +293,7 @@ class RealisticFluvialOverlayTest {
 						assertTrue(uncachedMarkBase != null, "uncached cell not marked" + where);
 						assertBits(reference.height, uncachedMarkBase, "uncached mark sees the base terrain" + where);
 						expect(x, z, composeBase, sample);
+						cell = beforeLift(tile, dx, dz, sample.height, where);
 						assertComposed(cell, fixture.reader, x, z, sample, " (tile)" + where);
 						boolean absolute = sample.absolute;
 						expect(x, z, reference.height, sample);

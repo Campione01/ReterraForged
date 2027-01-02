@@ -29,18 +29,22 @@ final class GeometryWrites implements StoredFormFiles.BesideVectors, AutoCloseab
 	private final IslandDomainFingerprint preset;
 	private final List<GeodesicOwnership> geometry;
 	private final HydrologyParallelism workers;
+	private final Runnable rasterWritten;
 	private final List<EarlyWrite<GeodesicOwnership>> early = new ArrayList<>();
 
+	/** {@code rasterWritten} runs on the writing thread when the raster of the form is in place. */
 	GeometryWrites(HydrologyArtifactStore staging, long seed, IslandDomainFingerprint preset, List<GeodesicOwnership> geometry,
-		HydrologyParallelism workers) {
+		HydrologyParallelism workers, Runnable rasterWritten) {
 		this.staging = staging;
 		this.seed = seed;
 		this.preset = preset;
 		this.geometry = geometry;
 		this.workers = workers;
+		this.rasterWritten = rasterWritten;
 	}
 
 	@Override public void start() throws IOException {
+		this.rasterWritten.run();
 		for (var ownership : this.geometry.subList(0, Math.min(MAXIMUM_EARLY, this.geometry.size()))) {
 			this.early.add(this.staging.writeEarly(this.workers, ownership.key(), ownership, this.codec(ownership), CompressionCodec.DEFLATE));
 		}

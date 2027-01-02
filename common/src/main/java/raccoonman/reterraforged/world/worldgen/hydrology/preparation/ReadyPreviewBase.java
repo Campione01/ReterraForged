@@ -12,10 +12,13 @@ import java.util.function.IntFunction;
 
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialMarks;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Heightmap;
+import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.PreviewFlowArea;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.RealisticFluvialOverlay;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.FilterMark;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.PreviewProjection;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts.WetKind;
@@ -28,8 +31,10 @@ public final class ReadyPreviewBase implements PreviewProjection.RawBase, AutoCl
 	private final NativeAdaptivePlacementBase base;
 	private final ReadyPreviewTiles tiles;
 	private final Heightmap heightmap;
+	private final FilterMark.Divides divides;
 	private final List<ReadyPreviewStored> islands;
-	private final Round6Contracts.Quantizer quantizer;
+	private final RealisticFluvialOverlay.IslandOwners owners;
+	private final Round6Contracts.Quantizer quantizer, legacy;
 	private final BooleanSupplier current;
 	private final double unitsPerNormalized;
 	private final double seaLevel;
@@ -39,17 +44,15 @@ public final class ReadyPreviewBase implements PreviewProjection.RawBase, AutoCl
 	public ReadyPreviewBase(GeneratorContext terrain, FluvialOverlay fixed, BooleanSupplier current) {
 		this.current = Objects.requireNonNull(current);
 		this.heightmap = terrain.generator.getHeightmap();
+		this.divides = FluvialMarks.lakeDivides(this.heightmap);
 		var levels = this.heightmap.levels();
 		this.unitsPerNormalized = levels.worldHeight;
 		this.seaLevel = levels.water * this.unitsPerNormalized;
-		this.islands = fixed instanceof RealisticFluvialOverlay overlay
-			? overlay.islands().stream().map(ReadyPreviewStored::new).toList() : List.of();
-		this.quantizer = new Round6Contracts.Quantizer() {
-			@Override public int solidTopY(double ground) { return levels.scale((float) (ground / levels.worldHeight)); }
-			@Override public int waterTopY(double water) {
-				return WaterSurfaceResolver.topBlock((float) (water / levels.worldHeight), levels);
-			}
-		};
+		List<RealisticFluvialOverlay.Island> islands = fixed instanceof RealisticFluvialOverlay overlay ? overlay.islands() : List.of();
+		this.owners = new RealisticFluvialOverlay.IslandOwners(islands);
+		this.islands = islands.stream().map(ReadyPreviewStored::new).toList();
+		this.quantizer = new PreviewQuantizer(levels, true);
+		this.legacy = new PreviewQuantizer(levels, false);
 		this.base = NativeAdaptivePlacementBase.preview(terrain, fixed,
 			new SolveControlAdapter(() -> !current.getAsBoolean(), (stage, fraction) -> {}));
 		this.tiles = new ReadyPreviewTiles(this.base, fixed, current);
@@ -57,11 +60,20 @@ public final class ReadyPreviewBase implements PreviewProjection.RawBase, AutoCl
 
 	public Round6Contracts.Quantizer quantizer() { return this.quantizer; }
 
+	public Round6Contracts.Quantizer quantizer(int island) {
+		return this.islands.get(island).gradedFills() ? this.quantizer : this.legacy;
+	}
+
+	private record PreviewQuantizer(Levels levels, boolean graded) implements Round6Contracts.Quantizer {
+		@Override public int solidTopY(double ground) { return levels.scale((float) (ground / levels.worldHeight)); }
+		@Override public int waterTopY(double water) { return WaterSurfaceResolver.storedTop(water, levels, graded); }
+	}
+
 	/** Reuse one sample per thread or worker. Heights and widths are in blocks and runoff area is in square blocks. */
 	public static final class CoarsePoint {
 		private final Cell cell = new Cell();
 		private final ReadyPreviewStored.Sample stored = new ReadyPreviewStored.Sample();
-		private double height, water, correction, channelWidth;
+		private double height, water, correction, channelWidth, incoming;
 		private int solidTopY, waterTopY;
 		private float runoffArea;
 		private WetKind wet;
@@ -69,7 +81,8 @@ public final class ReadyPreviewBase implements PreviewProjection.RawBase, AutoCl
 
 		public double height() { return this.height; }
 		public double water() { return this.water; }
-		public double correction() { return this.correction; }
+		/** Before placement, including under absolute beds and banks. Old rasters may store only the corrected top. */
+		public double baseHeight() { return this.usedLatticeTerrain ? this.incoming : this.height - this.correction; }
 		public double channelWidth() { return this.channelWidth; }
 		public int solidTopY() { return this.solidTopY; }
 		public int waterTopY() { return this.waterTopY; }
@@ -78,6 +91,8 @@ public final class ReadyPreviewBase implements PreviewProjection.RawBase, AutoCl
 		public boolean usedLatticeTerrain() { return this.usedLatticeTerrain; }
 		/** Packed class of the composed column. Provisional flow without known ground has no dry band. */
 		public short columnClass() { return this.stored.columnClass; }
+		/** The same packed ice column as the overlay, including debris. Zero outside a glacier. */
+		public long glacier() { return this.stored.glacier; }
 	}
 
 	/**
@@ -86,11 +101,38 @@ public final class ReadyPreviewBase implements PreviewProjection.RawBase, AutoCl
 	 * Concurrent calls on the same open preview are safe with a separate {@code out} for each thread.
 	 */
 	public boolean sampleCoarse(int x, int z, CoarsePoint out) {
-		int island = this.sampleStored(x, z, out, true);
+		return this.sampleOwned(this.islandAt(x, z), x, z, out, true);
+	}
+
+	/** Exact hillslope runs take precedence over every raster. Returns -1 outside the result. */
+	public int islandAt(int x, int z) {
+		return this.owners.indexAt(x, z);
+	}
+
+	/** Use the island selected by islandAt for both flow and geometry, including where coastal rasters overlap. */
+	public boolean sampleOwned(int island, int x, int z, CoarsePoint out, boolean geometry) {
+		boolean owned = this.sampleStored(island, x, z, out, geometry);
+		if (geometry) {
+			this.geometry(island, x, z, out);
+		} else if (out.solidTopY == Round6Contracts.NO_Y && Double.isFinite(out.height)) {
+			out.solidTopY = this.solidTop(island, out);
+		}
+		if (owned) this.applyDelta(island, x, z, out);
+		return owned;
+	}
+
+	private int solidTop(int island, CoarsePoint out) {
+		int terrain = this.quantizer.solidTopY(out.height);
+		return out.wet != WetKind.DRY && out.wet != WetKind.SEA && this.islands.get(island).gradedFills()
+			? WaterSurfaceResolver.bedBlock(out.height, out.water, terrain) : terrain;
+	}
+
+	private void geometry(int island, int x, int z, CoarsePoint out) {
 		if (!Double.isFinite(out.height)) {
 			if (!out.usedLatticeTerrain) this.heightmap.applyLatticeTerrain(out.cell.reset(), x, z);
 			out.usedLatticeTerrain = true;
-			out.height = out.cell.height * this.unitsPerNormalized + out.correction;
+			out.incoming = out.cell.height * this.unitsPerNormalized;
+			out.height = out.incoming + out.correction;
 		}
 		if (out.solidTopY == Round6Contracts.NO_Y) {
 			if (out.wet == WetKind.DRY && out.height < this.seaLevel) {
@@ -99,10 +141,8 @@ public final class ReadyPreviewBase implements PreviewProjection.RawBase, AutoCl
 				out.waterTopY = this.quantizer.waterTopY(out.water);
 			}
 			if (Double.isFinite(out.water)) out.height = Math.min(out.height, out.water - StoredForm.Z_QUANTUM);
-			out.solidTopY = this.quantizer.solidTopY(out.height);
+			out.solidTopY = this.solidTop(island, out);
 		}
-		if (island >= 0) this.applyDelta(island, x, z, out);
-		return island >= 0;
 	}
 
 	private void applyDelta(int island, int x, int z, CoarsePoint out) {
@@ -111,30 +151,27 @@ public final class ReadyPreviewBase implements PreviewProjection.RawBase, AutoCl
 		out.water = out.stored.water;
 		out.channelWidth = out.stored.channelWidth;
 		out.wet = out.stored.wet;
-		out.solidTopY = this.quantizer.solidTopY(out.height);
-		out.waterTopY = Double.isFinite(out.water) ? this.quantizer.waterTopY(out.water) : Round6Contracts.NO_Y;
+		out.solidTopY = this.solidTop(island, out);
+		out.waterTopY = Double.isFinite(out.water) ? this.quantizer(island).waterTopY(out.water) : Round6Contracts.NO_Y;
 	}
 
 	/**
-	 * Samples the READY flow view using stored data alone. The accessor indexes already loaded flow by island order
+	 * Reads stored flow, asking for incoming terrain only at conditional lake tips. The accessor indexes loaded flow by island order
 	 * and may return null for an absent sidecar. Missing runoff area, water, or stored ground is represented by NaN.
 	 * Concurrent calls on the same open preview are safe with a separate {@code out} for each thread and a
 	 * thread-safe accessor over the published flow areas.
 	 */
 	public boolean sampleFlow(int x, int z, IntFunction<PreviewFlowArea> flowByIsland, CoarsePoint out) {
-		int island = this.sampleStored(x, z, out, false);
-		if (island < 0) return false;
-		if (out.solidTopY == Round6Contracts.NO_Y && Double.isFinite(out.height)) {
-			out.solidTopY = this.quantizer.solidTopY(out.height);
-		}
-		this.applyDelta(island, x, z, out);
+		int island = this.islandAt(x, z);
+		if (!this.sampleOwned(island, x, z, out, false)) return false;
 		var flow = flowByIsland.apply(island);
 		if (flow != null) out.runoffArea = flow.at(x, z);
 		return true;
 	}
 
-	private int sampleStored(int x, int z, CoarsePoint out, boolean coarse) {
+	private boolean sampleStored(int index, int x, int z, CoarsePoint out, boolean coarse) {
 		out.stored.columnClass = 0;
+		out.stored.glacier = 0;
 		double base = Double.NaN;
 		out.height = out.water = out.channelWidth = Double.NaN;
 		out.correction = 0.0;
@@ -142,47 +179,39 @@ public final class ReadyPreviewBase implements PreviewProjection.RawBase, AutoCl
 		out.solidTopY = out.waterTopY = Round6Contracts.NO_Y;
 		out.wet = WetKind.DRY;
 		out.usedLatticeTerrain = false;
-		for (int index = 0; index < this.islands.size(); index++) {
-			var stored = this.islands.get(index);
-			if (coarse && stored.hasTable() && !Double.isFinite(base) && stored.contains(x, z)) {
-				this.heightmap.applyLatticeTerrain(out.cell.reset(), x, z);
-				base = out.cell.height * this.unitsPerNormalized;
-				out.usedLatticeTerrain = true;
-			}
-			if (!stored.sample(x, z, out.stored, base)) continue;
-			out.height = out.stored.height;
-			out.water = out.stored.water;
-			out.correction = out.stored.correction;
-			out.channelWidth = out.stored.channelWidth;
-			out.wet = out.stored.wet;
-			if (out.stored.column != null) {
-				out.solidTopY = out.stored.column.solidTopY();
-				out.waterTopY = out.stored.column.waterTopY();
-			}
-			if (out.wet == WetKind.DRY && out.stored.column == null
-					|| (out.wet == WetKind.DRY || out.wet == WetKind.SEA) && stored.island().rills().usesSteps()) {
-				// Approximate terrain can put certified dry ground below sea level.
-				var plan = stored.island().rills();
-				var rill = plan.isRiverColumnPlan() ? plan.at(x, z) : null;
-				if (rill != null && (!rill.isWet() || out.wet == WetKind.DRY && out.stored.column == null)) {
-					out.stored.columnClass = 0;
-					out.height = out.solidTopY = rill.bedY();
-					if (rill.isWet()) {
-						out.water = out.waterTopY = rill.waterY();
-						out.wet = WetKind.RIVER;
-					} else {
-						out.water = out.channelWidth = Double.NaN;
-						out.waterTopY = Round6Contracts.NO_Y;
-						out.wet = WetKind.DRY;
-					}
-				}
-			}
-			if (Double.isFinite(out.water) && out.waterTopY == Round6Contracts.NO_Y) {
-				out.waterTopY = this.quantizer.waterTopY(out.water);
-			}
-			return index;
+		if (index < 0) return false;
+		var stored = this.islands.get(index);
+		if (coarse && stored.readsColumn(x, z)) {
+			this.heightmap.applyLatticeTerrain(out.cell.reset(), x, z);
+			base = out.incoming = out.cell.height * this.unitsPerNormalized;
+			out.usedLatticeTerrain = true;
 		}
-		return -1;
+		if (!stored.sample(x, z, out.stored, base, this.divides)) return false;
+		out.height = out.stored.height;
+		out.water = out.stored.water;
+		out.correction = out.stored.correction;
+		out.channelWidth = out.stored.channelWidth;
+		out.wet = out.stored.wet;
+		if (out.stored.column != null) {
+			out.solidTopY = out.stored.column.solidTopY();
+			out.waterTopY = out.stored.column.waterTopY();
+		} else if (out.stored.glacier != 0) {
+			out.solidTopY = (int) out.stored.height;
+		}
+		var rill = stored.placedRill(x, z, out.stored);
+		if (rill != null) {
+			out.stored.columnClass = 0;
+			out.stored.glacier = 0;
+			out.channelWidth = Double.NaN;
+			out.height = out.solidTopY = rill.bedY();
+			out.water = rill.isWet() ? rill.waterY() : Double.NaN;
+			out.waterTopY = rill.isWet() ? rill.waterY() : Round6Contracts.NO_Y;
+			out.wet = rill.isWet() ? WetKind.RIVER : WetKind.DRY;
+		}
+		if (Double.isFinite(out.water) && out.waterTopY == Round6Contracts.NO_Y) {
+			out.waterTopY = this.quantizer(index).waterTopY(out.water);
+		}
+		return true;
 	}
 
 	/** Caller-supplied, distinct arrays of quantized ground, water and READY ownership in row-major order. */
@@ -297,15 +326,55 @@ public final class ReadyPreviewBase implements PreviewProjection.RawBase, AutoCl
 	/** Side of a native filtered tile in blocks. {@link #requestTiles} generates each tile that holds an owned viewport pixel. */
 	public int nativeTileSide() { return this.base.tileSide(); }
 
-	/** World-space pixel grid, with the same pixel-centre rounding as the READY editor. */
-	public record Viewport(float originX, float originZ, float step, int columns, int rows) {
+	/**
+	 * The places in the world of the samples of a picture, and the only one who works them out for it: in float and in the order of the zoomed
+	 * tile ({@code TileGenerator.generateZoomed}), so that a sample of the picture and the cell of the tile are the same column of the world.
+	 *
+	 * @param firstX where the sample of column 0 lies, in blocks, and {@code firstZ} that of row 0
+	 * @param step blocks from one sample to the next
+	 * @param skipped samples of that grid before column 0 and before row 0, 0 for a whole picture
+	 */
+	public record Viewport(float firstX, float firstZ, float step, int skipped, int columns, int rows) {
 		public Viewport {
-			if (!Float.isFinite(originX) || !Float.isFinite(originZ) || !Float.isFinite(step) || step <= 0.0F
+			if (!Float.isFinite(firstX) || !Float.isFinite(firstZ) || !Float.isFinite(step) || step <= 0.0F || skipped < 0
 					|| columns < 1 || rows < 1) throw new IllegalArgumentException("Invalid READY preview viewport");
 		}
 
-		public int blockX(int column) { return (int) Math.floor(this.originX + (column + 0.5) * this.step); }
-		public int blockZ(int row) { return (int) Math.floor(this.originZ + (row + 0.5) * this.step); }
+		public Viewport(float firstX, float firstZ, float step, int columns, int rows) {
+			this(firstX, firstZ, step, 0, columns, rows);
+		}
+
+		/** The samples of a zoomed tile of {@code size} by {@code size} round a block. */
+		public static Viewport ofTile(float centerX, float centerZ, float step, int size) {
+			return new Viewport(centerX - size * step / 2.0F, centerZ - size * step / 2.0F, step, size, size);
+		}
+
+		/** The same samples from this column and this row on. */
+		public Viewport from(int offset) {
+			return new Viewport(this.firstX, this.firstZ, this.step, this.skipped + offset, this.columns - offset, this.rows - offset);
+		}
+
+		/** Where the tile asks for the land of this column, not rounded to a block. */
+		public float sampleX(int column) { return (this.skipped + column) * this.step + this.firstX; }
+		public float sampleZ(int row) { return (this.skipped + row) * this.step + this.firstZ; }
+
+		public int blockX(int column) { return (int) Math.floor(this.sampleX(column)); }
+		public int blockZ(int row) { return (int) Math.floor(this.sampleZ(row)); }
+
+		/** The column that shows this block, or the one next to it where none does. Can lie beside the picture. */
+		public int columnOf(int blockX) {
+			int near = (int) Math.round(this.columnAt(blockX + 0.5));
+			return this.blockX(near) != blockX && this.blockX(near - 1) == blockX ? near - 1 : near;
+		}
+
+		public int rowOf(int blockZ) {
+			int near = (int) Math.round(this.rowAt(blockZ + 0.5));
+			return this.blockZ(near) != blockZ && this.blockZ(near - 1) == blockZ ? near - 1 : near;
+		}
+
+		/** Where a point of the world lies between the samples, which are the whole numbers. */
+		public double columnAt(double x) { return (x - this.firstX) / this.step - this.skipped; }
+		public double rowAt(double z) { return (z - this.firstZ) / this.step - this.skipped; }
 	}
 
 	/** Bounds of the native tile and half-open ranges of the viewport pixels it covers. */

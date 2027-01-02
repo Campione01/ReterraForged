@@ -56,13 +56,25 @@ public final class HydrologicalConditioner {
      * does all the work. The result does not depend on them.
      */
     public static Report condition(ErosionState st, ErosionParameters p, SolveControl control, RowParallel workers) {
+        if (st.glaciers != null) return st.glaciers.condition(st, p, control, workers);
         return condition(st, p, control, workers, SpillLevels.BLOCK_SIDE, FloodParts.PARTS);
     }
 
     static Report condition(ErosionState st, ErosionParameters p, SolveControl control, RowParallel workers, int blockSide, int parts) {
+        return condition(st, p, control, workers, blockSide, parts, true);
+    }
+
+    // Only the pre-epoch erosion engine uses the frozen wet-cut rule. Quick also runs
+    // without epochs, but enters through quick() and needs the dry sills as well.
+    static Report legacy(ErosionState st, ErosionParameters p, SolveControl control, RowParallel workers) {
+        return condition(st, p, control, workers, SpillLevels.BLOCK_SIDE, FloodParts.PARTS, false);
+    }
+
+    private static Report condition(ErosionState st, ErosionParameters p, SolveControl control, RowParallel workers,
+                                    int blockSide, int parts, boolean drySills) {
         float[] surface = st.initialSurface != null ? st.initialSurface : st.z0;
         boolean breach = p.breachMaxDepth > 0.0;
-        var flood = new HydrologicalConditioner(st, p, surface, breach, control, workers, blockSide, parts);
+        var flood = new HydrologicalConditioner(st, p, surface, breach, control, workers, blockSide, parts, drySills);
         flood.flood(null);
         Report report = flood.classify();
         if (!breach || p.lakeMaxArms <= 0 || st.lakeCount == 0) return report;
@@ -78,9 +90,9 @@ public final class HydrologicalConditioner {
         return second;
     }
 
-    /** One flood of {@code surface} without a look at the shape of the lakes. The state must be fresh, {@code workers} may be null. */
+    /** Exclusion flood for the erosion engine, with its same choice of sills. */
     static Report condition(ErosionState st, ErosionParameters p, float[] surface, boolean breach, SolveControl control, RowParallel workers) {
-        var flood = new HydrologicalConditioner(st, p, surface, breach, control, workers, SpillLevels.BLOCK_SIDE, FloodParts.PARTS);
+        var flood = new HydrologicalConditioner(st, p, surface, breach, control, workers, SpillLevels.BLOCK_SIDE, FloodParts.PARTS, p.epochFlow);
         flood.flood(null);
         return flood.classify();
     }
@@ -92,6 +104,7 @@ public final class HydrologicalConditioner {
     private final ErosionParameters p;
     private final float[] surface;
     private final boolean breach;
+    private final boolean drySills;
     private final SolveControl control;
     private final RegularPoll poll;
     /** Null when the calling thread does all the work. */
@@ -102,6 +115,8 @@ public final class HydrologicalConditioner {
     private final int[] parent;
     private final FloodParts parts;
     private final Part[] floods;
+    // A second cut must start from the unmodified flood in every part reached by a changed spill.
+    private final boolean[] resettle;
     private float lowest = Float.POSITIVE_INFINITY, highest = Float.NEGATIVE_INFINITY;
     /** Extra breach depth per lake of the first flood in blocks, or null in the first flood. */
     private float[] allowance;
@@ -111,11 +126,12 @@ public final class HydrologicalConditioner {
     private final IntArrayList lakeNodes = new IntArrayList(), lakeStarts = new IntArrayList();
 
     private HydrologicalConditioner(ErosionState st, ErosionParameters p, float[] surface, boolean breach, SolveControl control,
-                                    RowParallel workers, int blockSide, int most) {
+                                    RowParallel workers, int blockSide, int most, boolean drySills) {
         this.st = st;
         this.p = p;
         this.surface = surface;
         this.breach = breach;
+        this.drySills = drySills;
         this.control = control;
         this.workers = workers == null || workers.threads() == 1 ? null : workers;
         poll = new RegularPoll(control);
@@ -131,6 +147,7 @@ public final class HydrologicalConditioner {
             parts = FloodParts.whole(st, p.epochFlow);
         }
         floods = new Part[parts.sizes.length];
+        resettle = new boolean[floods.length + 1];
         for (int k = 0; k < floods.length; k++) floods[k] = new Part(k);
     }
 
@@ -177,7 +194,7 @@ public final class HydrologicalConditioner {
         if (allowance == null) {
             for (var part : floods) if (part.outlets.length > 0) waiting.add(part);
         } else {
-            var again = new boolean[floods.length + 1];
+            var again = resettle;
             for (int lake = 0; lake < allowance.length; lake++) {
                 if (!(allowance[lake] > 0f)) continue;
                 for (int k = lakeStarts.getInt(lake); k < lakeStarts.getInt(lake + 1); k++) {
@@ -241,6 +258,9 @@ public final class HydrologicalConditioner {
         int breaches, breachedNodes;
         /** Nodes whose surface the drainage has changed, in no order and possibly more than once. Empty without a write mask. */
         final IntArrayList raised = new IntArrayList();
+        // A cut through the bowl or its dry sill can strand higher fill. Test the neighbours
+        // only once all lanes have finished assigning their levels.
+        final IntArrayList crossed = new IntArrayList();
         private FloodQueue queue;
         private final IntArrayList pits = new IntArrayList();
         private int pitHead;
@@ -375,6 +395,7 @@ public final class HydrologicalConditioner {
             for (int k = 0; k < len; k++) {
                 float cut = (float) (sj - (k + 1) * step);
                 if (cut < z[u]) {
+                    if (drySills || fill[u] > surface[u]) crossed.add(u);
                     if (st.epochWriteMask != null) raised.add(u);
                     z[u] = cut;
                 }
@@ -404,6 +425,7 @@ public final class HydrologicalConditioner {
             u = c;
             for (int k = 0; k < len; k++) {
                 if (t < z[u]) {
+                    if (drySills || fill[u] > surface[u]) crossed.add(u);
                     if (st.epochWriteMask != null) raised.add(u);
                     z[u] = t;
                 }
@@ -464,13 +486,20 @@ public final class HydrologicalConditioner {
         lakeStarts.add(0);
         var seen = new BitSet(lat.size);
         var queue = new IntArrayList();
+        if (report.breaches > 0) {
+            for (var part : floods) BreachRims.seed(st, surface, fill, part.crossed, seen, queue, poll);
+            if (!queue.isEmpty()) {
+                BreachRims.settle(st, surface, fill, parent, seen, queue, p.epochFlow, control,
+                    node -> resettle[-parts.part[node + parts.margin]] = true);
+            }
+        }
         double cellArea = lat.cellArea();
         float[] levels = new float[64];
         int[] outlets = new int[64];
         int lakeCount = 0;
 
         for (int start : depressed) {
-            if (seen.get(start)) continue;
+            if (seen.get(start) || !depression(start)) continue;
             report.depressions++;
             float level = fill[start];
             queue.clear();

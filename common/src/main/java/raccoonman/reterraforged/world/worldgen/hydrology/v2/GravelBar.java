@@ -6,6 +6,11 @@ final class GravelBar {
 
     /** Start with the section distance. After a step the projected distance leads and the section distance is the other. */
     static boolean attached(FluvialReader reader, int stream, int x, int z, double distance, double other, BarLinks.Walk walk) {
+        return attached(reader, stream, x, z, distance, other, walk, null);
+    }
+
+    static boolean attached(FluvialReader reader, int stream, int x, int z, double distance, double other, BarLinks.Walk walk,
+                            BlockSample scratch) {
         // Every column takes the same steepest outward step. Increasing normalized distance precludes a cycle.
         while (true) {
             int slot = walk == null ? -1 : walk.slot(reader.identity, x, z);
@@ -16,8 +21,10 @@ final class GravelBar {
             int next = -1;
             double best = -1, direct = 0;
             for (int k = 0; k < 4; k++) {
-                double d = outward(reader, stream, x + FluvialReader.OFFSET_X[k], z + FluvialReader.OFFSET_Z[k], walk);
-                if (d >= 1) {
+                int nx = x + FluvialReader.OFFSET_X[k], nz = z + FluvialReader.OFFSET_Z[k];
+                double d = reader.rp.softWaters ? moved(reader, stream, nx, nz, walk, scratch)
+                    : outward(reader, stream, nx, nz, walk);
+                if (reader.rp.softWaters ? d == Double.POSITIVE_INFINITY : d >= 1) {
                     if (slot >= 0) walk.remember(slot);
                     if (walk != null) walk.finish(true);
                     return true;
@@ -40,6 +47,24 @@ final class GravelBar {
             x += FluvialReader.OFFSET_X[next];
             z += FluvialReader.OFFSET_Z[next];
         }
+    }
+
+    private static double moved(FluvialReader r, int stream, int x, int z, BarLinks.Walk walk, BlockSample scratch) {
+        RiverChoice choice = RiverChoice.walk(r, x, z, scratch);
+        if (choice.ratio >= 1) return Double.POSITIVE_INFINITY;
+        int q = choice.segment;
+        if (r.streamOf(q) != stream) return -1;
+        double t = choice.parameter;
+        double at = RiverSection.row(r.v, r.arcAt, stream, q, t);
+        double across = RiverSection.offset(r.v, q, t, x, z);
+        RiverEdges edges = choice.banks(r);
+        if (!RiverSection.bar(r.v.table, stream, at, edges.bank(across), across, true)) return -1;
+        // The bank can bulge beyond the nominal radius. Its moving ratio can
+        // have local maxima at a change of winner and strand an entire row.
+        // Walk the original outward gradient but test membership on the new bank.
+        double radial = Math.abs(across) / RiverSection.halfWidth(choice.width, r.rp.minHalfWidth);
+        if (walk != null) walk.direct = radial;
+        return radial;
     }
 
     private static double outward(FluvialReader reader, int stream, int x, int z, BarLinks.Walk walk) {
@@ -79,7 +104,15 @@ final class GravelBar {
     /** On a dropping reach an adjoining wet block can stand higher than the bar's own section. */
     static double seal(FluvialReader reader, int x, int z, double level, BlockSample out) {
         for (int k = 0; k < 4; k++) {
-            double neighbor = ChannelBanks.channelWater(reader, x + FluvialReader.OFFSET_X[k], z + FluvialReader.OFFSET_Z[k], out, true);
+            int nx = x + FluvialReader.OFFSET_X[k], nz = z + FluvialReader.OFFSET_Z[k];
+            double neighbor;
+            if (reader.rp.softWaters) {
+                RiverChoice choice = RiverChoice.scan(reader, nx, nz, out, true, RingProjections.at(reader, out));
+                // A wet winner can only lose its water to a deposit, never
+                // transfer the column to a higher reach.
+                if (choice.ratio < 1 && reader.effectiveLevel(choice.segment, choice.parameter) <= level) continue;
+                neighbor = choice.neighbor(reader, nx, nz, out, true);
+            } else neighbor = ChannelBanks.channelWater(reader, nx, nz, out, true);
             level = Math.max(level, neighbor);
         }
         return level;

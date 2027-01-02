@@ -207,6 +207,34 @@ class CreekBranchesTest {
 		assertTrue(failed.contains(WEST_X) && failed.contains((int) Math.round(this.network.streams.getFirst().x[0])));
 	}
 
+	@Test void theTwoBanksAfterTheFiltersSetTheGradeBackToTheRiver() {
+		// Full 9214 / -22, rotated into the north arm. The fitted head is at 113,
+		// both banks now stand at 111 and the receiving river is at 101.
+		RillPlanner.Survey before = (x, z) -> x == BLOCK && z == BLOCK ? new Site(99, 101, -1, 0, true)
+			: new Site(Math.min(114, 102 + Math.abs(z - BLOCK) / 6), Site.NO_WATER, -1, -1, true);
+		var worn = new HydrologyInput.WornGround() {
+			@Override public long laneBytes() { return 0; }
+			@Override public Lane lane(Runnable check) {
+				return (x, z) -> {
+					if (z < BLOCK - 70) return 111;
+					return z > BLOCK + 70 && x < BLOCK - 3 ? 109 : before.at(x, z).groundY();
+				};
+			}
+		};
+		var original = RillPlanner.planForPreparation(this.input, this.state, this.flow, this.network, before, bytes -> {}).plan();
+		var plan = RillPlanner.planForPreparation(this.input.withWornGround(worn), this.state, this.flow, this.network,
+			before, bytes -> {}).plan();
+		var north = original.columns().stream().filter(c -> c.z() < BLOCK - 70 && c.waterY() == 113).toList();
+		assertFalse(north.isEmpty(), original.columns()::toString);
+		for (var c : north) assertEquals(111, plan.at(c.x(), c.z()).waterY(), c.toString());
+		for (var c : original.columns()) {
+			if (!c.isWet()) continue;
+			var actual = plan.at(c.x(), c.z());
+			if (c.z() >= BLOCK) assertEquals(c, actual, "the south arm has a high bank");
+			if (Math.abs(c.z() - BLOCK) + Math.abs(c.x() - BLOCK) == 1) assertEquals(101, actual.waterY());
+		}
+	}
+
 	@Test void twoHollowsDescendIntoOneHeadAndContinueAsDryCuts() {
 		try (var columns = new RillPlan.Builder(bytes -> {})) {
 			var counts = this.fit(columns, SIDE * SIDE, this::ground);

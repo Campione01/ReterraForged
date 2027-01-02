@@ -20,7 +20,7 @@ public class Cell {
     /** Keeps island shoreline terrain available to the biome sampler. */
     public static final class BiomeSample extends Cell {}
 
-    /** Only the landform survives this point read, so the final dry bluff need not be shaped. */
+    /** Leaves out the final dry bluff alone. A wet column comes out whole. */
     public static final class LandformSample extends Cell {}
 
     /** Scratch for one water plan. A packed tile fills only height, terrain and the planner's fluvial fields. */

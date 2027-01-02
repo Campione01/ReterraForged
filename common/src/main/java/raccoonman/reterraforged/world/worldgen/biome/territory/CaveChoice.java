@@ -16,9 +16,9 @@ import net.minecraft.world.level.biome.Climate;
 import raccoonman.reterraforged.world.worldgen.biome.territory.SurfaceBiomes.Snapshot;
 
 /**
- * Which cave biome a place in the ground has, if any. The world is cut into squares, and some of them have cave biomes, one above the other
- * in layers. They keep away from the ground above them. Which ones can be in a square follows from how well they fit its climate, and which
- * of these lies in a layer from the luck of the square. The deep dark has more squares than the others at the bottom of the world, under the land
+ * Which cave biome a place in the ground has, if any. The world is cut into cells, and some of them have cave biomes, one above the other
+ * in layers. They keep away from the ground above them. Which ones can be in a cell follows from how well they fit its climate, and which
+ * of these lies in a layer from the luck of the cell. The deep dark has more cells than the others at the bottom of the world, under the land
  * that it lies under in the game.
  * <p>
  * An object never changes, and every answer follows from the numbers asked with.
@@ -28,6 +28,7 @@ final class CaveChoice {
 	private static final int SHELL_BLOCKS = 29, FADE_BLOCKS = 24;
 	/** What the climate calls a depth of 1. */
 	private static final float BLOCKS_PER_DEPTH = 128;
+	private static final int ORDINARY_DEPTH = 64;
 	/** Rows from the first depth on are those of the bottom of the world; their biomes come in from the second on. */
 	private static final long BOTTOM = Climate.quantizeCoord(0.9F), DEEP = Climate.quantizeCoord(1.1F);
 	/**
@@ -95,34 +96,50 @@ final class CaveChoice {
 	 */
 	@Nullable
 	Holder<Biome> biome(long seed, int blockX, int blockY, int blockZ, int groundY, Climate.TargetPoint climate) {
+		long cell = this.cell(seed, blockX, blockZ);
+		return this.inColumn(cell, this.phase(cell, blockX, blockZ), blockX, blockY, blockZ, groundY, climate);
+	}
+
+	/** Chunk fill keeps the winning cell and its phase through all heights of this column. */
+	@Nullable
+	Holder<Biome> inColumn(long cell, double phase, int blockX, int blockY, int blockZ, int groundY, Climate.TargetPoint climate) {
 		if (!isFarBelow(blockY, groundY)) {
 			return null;
 		}
 		long below = (long) groundY - blockY;
-		long square = this.square(seed, blockX, blockZ);
-		double luck = luckPerMille(square);
+		double luck = luckPerMille(cell);
 		long depth = Climate.quantizeCoord(below / BLOCKS_PER_DEPTH);
-		if (blockY < BOTTOM_Y && depth >= DEEP && this.canBeDeepDark(luck) && this.deepDark.isAtHomeIn(climate)) {
+		if (blockY < BOTTOM_Y && depth >= DEEP && this.hasPriority(luck, blockY) && this.deepDark.isAtHomeIn(climate)) {
 			return this.deepDark.biome;
 		}
 		float covered = Math.min((float) (below - SHELL_BLOCKS) / FADE_BLOCKS, 1);
 		if (luck >= this.rule.coveragePerMille() * covered) {
 			return null;
 		}
+		// Stretch towards the bottom only when it would put deep biomes farther from the bed.
+		long span = (long) groundY + this.rule.worldDepth();
+		if (this.rule.worldDepth() > ORDINARY_DEPTH && span > 1.5F * BLOCKS_PER_DEPTH) {
+			depth = Climate.quantizeCoord(1.5F * below / span);
+		}
 		List<Candidate> candidates = depth < DEEP ? this.shallow : this.deep;
 		if (candidates.isEmpty()) {
 			return null;
 		}
-		int layer = this.rule.layered() ? Math.floorDiv(blockY, this.rule.layerBlocks()) : 0;
 		// Rounded up: with the game's biomes alone there are two to choose from, and the one that fits less well has to come in as well.
 		int fitting = 1 + Math.ceilDiv((Snapshot.PER_MILLE - this.rule.climateInfluencePerMille()) * (candidates.size() - 1), Snapshot.PER_MILLE);
-		int lowest = Math.floorMod(mixed(square, FOR_LAYERS), candidates.size());
+		if (fitting == 1) return byFit(candidates, climate, depth, 0);
+		int layer = 0;
+		if (this.rule.layered()) {
+			layer = this.rule.worldDepth() < 0 ? Math.floorDiv(blockY, this.rule.layerBlocks())
+				: CaveBorders.turns(cell, CaveBorders.layer(cell, blockX, blockY, blockZ, this.rule.layerBlocks(), phase));
+		}
+		int lowest = Math.floorMod(mixed(cell, FOR_LAYERS), candidates.size());
 		return byFit(candidates, climate, depth, Math.floorMod(layer + lowest, fitting));
 	}
 
 	/** Every biome that {@link #biome} can give in the column, whatever the height of its ground and its climate; others can be among them. */
 	void addPossible(long seed, int blockX, int blockZ, Consumer<Holder<Biome>> biomes) {
-		double luck = luckPerMille(this.square(seed, blockX, blockZ));
+		double luck = luckPerMille(this.cell(seed, blockX, blockZ));
 		if (luck < this.rule.coveragePerMille()) {
 			this.deep.forEach(cave -> biomes.accept(cave.biome));
 		} else if (this.canBeDeepDark(luck)) {
@@ -134,12 +151,44 @@ final class CaveChoice {
 		return this.deepDark != null && luck < this.rule.coveragePerMille() * DEEP_DARK_SQUARES;
 	}
 
-	private static double luckPerMille(long square) {
-		return fraction(mixed(square, FOR_COVERAGE)) * Snapshot.PER_MILLE;
+	boolean possibleAt(long seed, int x, int y, int z) {
+		double luck = luckPerMille(this.cell(seed, x, z));
+		return luck < this.rule.coveragePerMille() || y < BOTTOM_Y && this.canBeDeepDark(luck);
+	}
+
+	/** Keep the city's draw through the ordinary world. Over the next layer give the squares back to the rotation. */
+	private boolean hasPriority(double luck, int y) {
+		if (!this.canBeDeepDark(luck)) return false;
+		if (this.rule.worldDepth() <= ORDINARY_DEPTH || y >= -ORDINARY_DEPTH) return true;
+		int height = this.rule.layerBlocks();
+		int share = Math.min(Snapshot.PER_MILLE, this.rule.coveragePerMille() * DEEP_DARK_SQUARES);
+		return luck * height < share * (double) ((long) height + y + ORDINARY_DEPTH);
+	}
+
+	static double luckPerMille(long cell) {
+		return fraction(mixed(cell, FOR_COVERAGE)) * Snapshot.PER_MILLE;
 	}
 
 	/** @param rank 0 for the one that fits best; of two that fit equally well the first in the list comes first */
 	private static Holder<Biome> byFit(List<Candidate> candidates, Climate.TargetPoint climate, long depth, int rank) {
+		// The vanilla pools at the default influence never ask for a third rank.
+		if (rank <= 1) {
+			long first = candidates.get(0).distance(climate, depth), second = Long.MAX_VALUE;
+			int best = 0, next = 0;
+			for (int i = 1; i < candidates.size(); i++) {
+				long distance = candidates.get(i).distance(climate, depth);
+				if (distance < first) {
+					second = first;
+					next = best;
+					first = distance;
+					best = i;
+				} else if (i == 1 || distance < second) {
+					second = distance;
+					next = i;
+				}
+			}
+			return candidates.get(rank == 0 ? best : next).biome;
+		}
 		int[] best = new int[rank + 1];
 		long[] distances = new long[rank + 1];
 		for (int i = 0; i < candidates.size(); i++) {
@@ -159,8 +208,16 @@ final class CaveChoice {
 		return candidates.get(best[rank]).biome;
 	}
 
-	private long square(long seed, int blockX, int blockZ) {
-		return mixed(mixed(seed, Math.floorDiv(blockX, this.rule.squareBlocks())), Math.floorDiv(blockZ, this.rule.squareBlocks()));
+	long cell(long seed, int blockX, int blockZ) {
+		if (this.rule.coveragePerMille() == 0) return 0;
+		int side = this.rule.squareBlocks();
+		if (this.rule.worldDepth() >= 0) return CaveBorders.cell(seed, blockX, blockZ, side, this.rule.coveragePerMille());
+		return mixed(mixed(seed, Math.floorDiv(blockX, side)), Math.floorDiv(blockZ, side));
+	}
+
+	double phase(long cell, int blockX, int blockZ) {
+		if (this.rule.worldDepth() < 0 || !this.rule.layered() || luckPerMille(cell) >= this.rule.coveragePerMille()) return 0;
+		return CaveBorders.phase(cell, blockX, blockZ, this.rule.layerBlocks());
 	}
 
 	private static long square(long value) {

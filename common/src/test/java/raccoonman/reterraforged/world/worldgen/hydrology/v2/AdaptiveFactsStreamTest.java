@@ -142,9 +142,6 @@ public class AdaptiveFactsStreamTest {
         assertEquals(1, graph.ownedLeaves());
         long directory = 64 + arrayBytes(16);
         long shell = 80 + 176 + directory;
-        long corridors = 32 + 96 + arrayBytes(48 * 65) + arrayBytes(8 * 64);
-        long shore = 32 + 32 + arrayBytes(8 * 16384) + 64 * 16384 + arrayBytes(6 * 16384);
-        assertEquals(shell + corridors + shore, AdaptiveFacts.aprioriBaseBytes(graph, profile, 32768, true));
         long upper = AdaptiveFacts.aprioriRetainedBytes(graph, true);
         assertEquals(shell + 192 + 136 + (1L << 18) + 2048 + 5L * (Integer.MAX_VALUE - 16 - AdaptiveCoverage.encodedBytes(2)), upper);
         assertEquals(2 * arrayBytes(8192), AdaptiveFacts.aprioriRetainedBytes(graph, false) - upper);
@@ -198,8 +195,6 @@ public class AdaptiveFactsStreamTest {
         assertTrue(AdaptiveFacts.actualEncodedBytes(after) > AdaptiveFacts.actualEncodedBytes(before));
         assertTrue(AdaptiveFacts.actualEncodedBytes(after) <= AdaptiveFacts.aprioriEncodedBytes());
         assertEquals(0, AdaptiveFacts.actualRetainedBytes(AdaptiveFacts.EMPTY, false));
-        assertThrows(IllegalArgumentException.class, () -> FineCorridor.aprioriCorridorBytes(-1, profile));
-        assertThrows(IllegalArgumentException.class, () -> LakeShoreRefinement.aprioriShoreBytes(1, 0));
     }
 
     @Test

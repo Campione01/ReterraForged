@@ -26,6 +26,7 @@ final class LatestInBackground<K, V> {
 	@Nullable
 	private Asked<K> asked;
 	private Runnable ready = () -> { };
+	private Consumer<Throwable> failed = failure -> { };
 
 	LatestInBackground(Executor background, Executor client) {
 		this.background = background;
@@ -47,7 +48,7 @@ final class LatestInBackground<K, V> {
 	 *
 	 * @param make runs in the background
 	 * @param ready called once {@link #get()} has it, at once where it has. Asked again for the same key before that, only the last one is called.
-	 * @param failed gets what {@code make} has thrown; the last one made stays, and the next ask tries again
+	 * @param failed gets what {@code make} has thrown, the last one like {@code ready}; the last one made stays, and the next ask tries again
 	 */
 	void ask(K key, Supplier<V> make, Runnable ready, Consumer<Throwable> failed) {
 		if (this.isFrom(key)) {
@@ -56,6 +57,7 @@ final class LatestInBackground<K, V> {
 			return;
 		}
 		this.ready = ready;
+		this.failed = failed;
 		if (this.asked != null && this.asked.key().equals(key)) return;
 		var mine = new Asked<>(key);
 		this.asked = mine;
@@ -63,7 +65,7 @@ final class LatestInBackground<K, V> {
 			if (this.asked != mine) return;
 			this.asked = null;
 			if (failure != null) {
-				failed.accept(failure instanceof CompletionException && failure.getCause() != null ? failure.getCause() : failure);
+				this.failed.accept(failure instanceof CompletionException && failure.getCause() != null ? failure.getCause() : failure);
 				return;
 			}
 			this.madeFrom = key;

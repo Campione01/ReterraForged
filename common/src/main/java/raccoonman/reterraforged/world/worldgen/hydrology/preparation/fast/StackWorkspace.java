@@ -11,6 +11,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.ErosionState;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FlowRouting;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HeapRegions;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyInput;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.LakeFillReturn;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverPieces;
 
 /** FAST traversals borrow private pages. The published downstream-first stack
@@ -84,12 +85,20 @@ final class StackWorkspace implements FlowRouting.Lease, AutoCloseable {
 			+ this.sizes.evolution(state.lattice.size, this.flooded) + this.sizes.shores(state.lattice.size));
 	}
 
-	/** The lakes of {@code before} have grown by so many nodes since the last update. Their links are built anew. */
-	void regained(ErosionState state, LakeRouting.Basins before, int joined) {
-		if (this.owner == null) return;
+	/** Only one cut search lives at a time. Verification then keeps all original joins, even while trying one shore. */
+	LakeFillReturn.QuickWorkspace shores(ErosionState state, LakeRouting.Basins before) {
+		if (this.owner == null) return (original, isolating) -> {};
 		int lakes = state.lakeCount, members = before.nodes().length;
-		transition(lakeColumns(state) + this.sizes.evolution(state.lattice.size, this.flooded) + this.sizes.basins(lakes, members)
-			+ this.sizes.regained(state.lattice.size, lakes, members, joined));
+		long held = this.sizes.evolution(state.lattice.size, this.flooded) + this.sizes.basins(lakes, members);
+		return new LakeFillReturn.QuickWorkspace() {
+			@Override public void search(int joins, int wet, int capacity) {
+				transition(lakeColumns(state) + held + sizes.search(lakes, joins, wet, capacity));
+			}
+
+			@Override public void reserve(int original, boolean isolating) {
+				transition(lakeColumns(state) + held + sizes.regained(state.lattice.size, lakes, members, original, isolating));
+			}
+		};
 	}
 
 	void beforeSpill(ErosionState state, LakeRouting.Basins basins) {
@@ -274,7 +283,10 @@ final class StackWorkspace implements FlowRouting.Lease, AutoCloseable {
 		long fixed = sizes.fixed(n, 5, 2);
 		long lakes = 2 * sizes.words(Sizes.doubled(8, lakeNodes)) + sizes.basins(lakeNodes, lakeNodes);
 		long evolution = sizes.evolution(n, lakeNodes);
-		long rebuilding = lakes + evolution + Math.max(sizes.regained(n, lakeNodes, 0, lakeNodes), sizes.pools(lakeNodes, lakeNodes, chunks));
+		long shores = sizes.regained(n, lakeNodes, 0, lakeNodes, true);
+		if (lakeNodes > 0) shores = Math.max(shores, sizes.search(lakeNodes, lakeNodes, lakeNodes,
+			Sizes.doubled(LakeFillReturn.QuickWorkspace.FIRST_CUT, lakeNodes)));
+		long rebuilding = lakes + evolution + Math.max(shores, sizes.pools(lakeNodes, lakeNodes, chunks));
 		long deposit = lakes + sizes.deposit(n, land, chunks, lakeNodes, lakeNodes);
 		long traversal = Math.max(evolution + sizes.update(n, lakeNodes, 0, lakeNodes), Math.max(rebuilding, deposit));
 		long planing = lakes + sizes.planing(n) + rings(land, valleyWidth);
@@ -389,9 +401,27 @@ final class StackWorkspace implements FlowRouting.Lease, AutoCloseable {
 		/** The bits of the nodes beside a lake. */
 		long shores(int n) { return longs(2L * Math.ceilDiv(n, Long.SIZE)); }
 
-		/** The new links of lakes that have grown, with a record of 40 bytes for each joined node in a list that grows by half. */
-		long regained(int n, int lakes, int members, int joined) {
-			return shores(n) + basins(lakes, members + joined) + 50L * joined + flags(lakes) + words(lakes);
+		/** Dry records and list, growth flags, original outlets, cut decisions and levels. */
+		long joins(int lakes, int count) { return 50L * count + 2 * flags(lakes) + 2 * words(lakes); }
+
+		long search(int lakes, int count, int wet, long capacity) {
+			long live = joins(lakes, count) + words(lakes) + words(wet); // first and next shore
+			if (capacity == 0) return live;
+			// Powers of two at the default load factor give twice as many hash slots, plus the zero key.
+			// Grow the set first, then nodes and parents, one array at a time.
+			long current = words(2 * capacity + 1) + 2 * words(capacity);
+			if (capacity > LakeFillReturn.QuickWorkspace.FIRST_CUT) {
+				long half = words(capacity / 2);
+				current = Math.max(current + half, words(2 * capacity + 1) + words(capacity + 1) + 2 * half);
+			}
+			return live + 256 + current;
+		}
+
+		/** All joins survive the routing scratch, new basin lists and the snapshot of this rebuild. */
+		long regained(int n, int lakes, int members, int original, boolean isolating) {
+			long live = shores(n) + basins(lakes, members + original) + joins(lakes, original) + words(lakes);
+			// LakeFillReturn.Deferred holds references and grades, plus one outlet, level and flag per lake.
+			return isolating ? live + 64 + longs(original) + words(original) + 2 * words(lakes) + flags(lakes) : live;
 		}
 
 		// Each chunk can fit a coverage curve for one member range at a time.

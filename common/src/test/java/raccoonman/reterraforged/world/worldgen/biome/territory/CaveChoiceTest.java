@@ -128,15 +128,111 @@ class CaveChoiceTest {
 	}
 
 	@Test
+	void theHomeRadiusFindsTheSameCentresAsBothRings() {
+		for (int x = -64; x < 64; x++) {
+			for (int z = -64; z < 64; z++) {
+				double u = x / 4.0, v = z / 4.0;
+				int a = Math.floorDiv(x, 4), b = Math.floorDiv(z, 4);
+				long nearest = 0;
+				double best = Double.MAX_VALUE;
+				for (int j = b - 2; j <= b + 2; j++) {
+					for (int i = a - 2; i <= a + 2; i++) {
+						double d = CaveBorders.distance(SEED, u, v, i, j);
+						if (d < best) {
+							best = d;
+							nearest = LandChoice.mixed(LandChoice.mixed(SEED, i), j);
+						}
+					}
+				}
+				assertEquals(nearest, CaveBorders.nearest(SEED, u, v));
+			}
+		}
+	}
+
+	@Test
+	void theShortBendOnlyTradesPlacesBetweenOccupiedCells() {
+		int moved = 0;
+		for (int x = -16 * SQUARE; x < 16 * SQUARE; x += 32) {
+			for (int z = -16 * SQUARE; z < 16 * SQUARE; z += 32) {
+				long first = CaveBorders.cell(SEED, x, z, SQUARE, 0);
+				long bent = CaveBorders.cell(SEED, x, z, SQUARE, DEFAULT.coveragePerMille());
+				if (first == bent) continue;
+				assertTrue(CaveChoice.luckPerMille(first) < DEFAULT.coveragePerMille());
+				assertTrue(CaveChoice.luckPerMille(bent) < DEFAULT.coveragePerMille());
+				moved++;
+			}
+		}
+		assertTrue(moved > 0);
+	}
+
+	@Test
+	void layersUndulateIndependentlyButNeverCrossEvenBelowZero() {
+		Set<Integer> thicknesses = new HashSet<>();
+		for (int x = -600; x <= 600; x += 12) {
+			long cell = CaveBorders.cell(SEED, x, -44, SQUARE, 1000);
+			double phase = CaveBorders.phase(cell, x, -44, LAYER);
+			int last = -512;
+			int previous = CaveBorders.layer(cell, x, last, -44, LAYER, phase);
+			for (int y = last + 1; y < 128; y++) {
+				int layer = CaveBorders.layer(cell, x, y, -44, LAYER, phase);
+				if (layer == previous) continue;
+				assertEquals(previous + 1, layer);
+				if (last != -512) {
+					assertTrue(y - last >= Math.floor(LAYER * 0.6) && y - last <= Math.ceil(LAYER * 1.7));
+					thicknesses.add(y - last);
+				}
+				last = y;
+				previous = layer;
+			}
+			assertEquals(5, CaveBorders.turns(cell, 0) - CaveBorders.turns(cell, -6));
+		}
+		assertTrue(thicknesses.stream().anyMatch(h -> h < LAYER * 0.75));
+		assertTrue(thicknesses.stream().anyMatch(h -> h > LAYER * 1.25));
+	}
+
+	@Test
+	void switchingOffLayersKeepsOneChoiceAcrossTheUpperBands() {
+		CaveChoice choice = choice(new Snapshot.Caves(SQUARE, LAYER, 1000, 750, false, 512));
+		Climate.TargetPoint plain = Climate.target(0.4F, 0.5F, 0.6F, 0.2F, 0, 0);
+		for (int x = -2 * SQUARE; x < 2 * SQUARE; x += 32) {
+			String biome = name(choice, x, -80, 0, 64, plain);
+			assertTrue(biome != null);
+			for (int y = -84; y >= -240; y -= 4) assertEquals(biome, name(choice, x, y, 0, 64, plain));
+		}
+	}
+
+	@Test
+	void theBottomMovesDownButTheCityRollKeepsItsDepthAndFadesOverOneLayer() {
+		CaveChoice deep = choice(new Snapshot.Caves(SQUARE, LAYER, 250, 750, true, 512));
+		CaveChoice standard = choice(new Snapshot.Caves(SQUARE, LAYER, 250, 750, true, 64));
+		assertEquals(0.25, part(standard, -32, 64, CLIMATE, biome -> biome != null), 0.015);
+		assertEquals(0.75, part(standard, -27, 114, CLIMATE, DEEP_DARK::equals), 0.02);
+		assertEquals(0.75, part(deep, -27, 114, CLIMATE, DEEP_DARK::equals), 0.02);
+		assertEquals(0, part(deep, -27, 113, CLIMATE, DEEP_DARK::equals));
+		assertEquals(0.75, part(deep, -64, 114, CLIMATE, DEEP_DARK::equals), 0.02);
+		assertEquals(0.375, part(deep, -96, 114, CLIMATE, DEEP_DARK::equals), 0.02);
+		assertEquals(0, part(deep, -128, 114, CLIMATE, DEEP_DARK::equals));
+		// A low plain has no special draw. 1.1 of 1.5 over 576 blocks begins at 423 blocks below its surface.
+		Climate.TargetPoint plains = Climate.target(0.4F, 0.5F, 0.6F, 0.2F, 0, 0);
+		CaveChoice all = choice(new Snapshot.Caves(SQUARE, LAYER, 1000, 0, true, 512));
+		assertEquals(0, part(all, -358, 64, plains, DEEP_DARK::equals));
+		assertTrue(part(all, -359, 64, plains, DEEP_DARK::equals) > 0);
+	}
+
+	@Test
 	void aStructureSearchKnowsEveryBiomeThatCanBeThere() {
-		CaveChoice choice = choice(DEFAULT);
+		checkSearch(choice(DEFAULT), -64);
+		checkSearch(choice(new Snapshot.Caves(SQUARE, LAYER, 250, 750, true, 512)), -512);
+	}
+
+	private static void checkSearch(CaveChoice choice, int bottom) {
 		int without = 0;
 		for (int i = 0; i < SQUARES; i++) {
 			int blockX = i * SQUARE + 7, blockZ = -i * SQUARE;
 			Set<String> possible = new HashSet<>();
 			choice.addPossible(SEED, blockX, blockZ, biome -> possible.add(name(biome)));
 			for (int ground = 60; ground < 400; ground += 17) {
-				for (int y = -64; y < ground; y += 4) {
+				for (int y = bottom; y < ground; y += 4) {
 					String found = name(choice, blockX, y, blockZ, ground, CLIMATE);
 					assertTrue(found == null || possible.contains(found), () -> found + " in " + possible);
 				}

@@ -44,6 +44,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan;
 import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.HydrologyScheduler;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockSample;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelNetwork;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.DryFillFixture;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ErosionParameters;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyInput;
@@ -65,6 +66,36 @@ class HydrologyPublicationTest {
 	private static final ArtifactFingerprint SETTINGS = ArtifactFingerprint.hashUtf8("publication settings");
 	private static final ArtifactFingerprint SAMPLED = ArtifactFingerprint.hashUtf8("publication sampled fields");
 	private static final BooleanSupplier RUN = () -> false;
+
+	@Test
+	void drySpillHasOneGradeFromSolveThroughReopen(@TempDir Path root) throws IOException {
+		var solved = DryFillFixture.on(solve());
+		var stage = store(root);
+		try (var scheduler = HydrologyScheduler.production(1)) {
+			var files = write(stage, solved, scheduler, READY_DOMAIN);
+			StoredFormWriter.verify(stage, files, solved, (x, z) -> 332, RUN, READY_DOMAIN, UNITS, SAMPLED);
+			var opened = StoredFormFiles.read(stage, ArtifactLimits.PREVIEW, files.raster(), files.vectors());
+			try (var raster = stage.openRaster(files.raster());
+				 var original = solved.reader(); var decoded = new FluvialReader(opened)) {
+				StoredFormWriter.compareSamples(original, decoded, (x, z) -> 332, READY_DOMAIN, RUN);
+				var h = raster.header();
+				assertEquals(StoredFormFiles.ICE_SHORE_PROD_ALGORITHM_VERSION, h.prodAlgorithmVersion());
+				var old = StoredFormFiles.readHeader(new RasterContainer.Header(h.storedFormVersion(),
+					StoredFormFiles.SOFT_WATERS_PROD_ALGORITHM_VERSION, h.domainId(),
+					h.originX(), h.originZ(), h.spacing(), h.width(), h.height(), h.seaLevel(), h.readParameters(),
+					h.unitsPerNormalized(), h.tile(), h.apronLow(), h.apronHigh(), h.tilesX(), h.tilesZ(),
+					h.storedFormHash(), h.inputContentHash(), h.profile()));
+				var out = new BlockSample();
+				int middle = ORIGIN + 28 * SPACING;
+				decoded.sample(middle, middle, 332, out);
+				assertEquals(332 + 2.0 * 18 * 18 / (20 * 19), out.height, 1.0e-9);
+				try (var previous = new FluvialReader(old, opened.source(), opened.vectors)) {
+					previous.sample(middle, middle, 332, out);
+					assertEquals(350.0, out.height, 1.0e-9);
+				}
+			}
+		}
+	}
 
 	@Test
 	void verifiedIdentityAttachmentsArePublishedAndPinnedOnlyWhenDeclared(@TempDir Path root) throws Exception {

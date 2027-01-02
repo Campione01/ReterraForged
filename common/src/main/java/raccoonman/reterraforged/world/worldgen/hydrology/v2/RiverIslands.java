@@ -13,7 +13,7 @@ final class RiverIslands {
 
     private final RiverTable table;
     private final ChannelVectors lines;
-    private final int seed;
+    private final int seed, start;
     private final double singleWidth;
     private final MiddleBars bars;
     private int first = -1, last, vertex, kind, barFrom, barTo;
@@ -24,6 +24,7 @@ final class RiverIslands {
         this.table = table;
         this.lines = lines;
         this.seed = seed;
+        this.start = start;
         this.singleWidth = middleBars ? 18 : SINGLE_BLOCKS;
         bars = middleBars ? new MiddleBars(seed, table, lines, arc, start) : null;
     }
@@ -35,7 +36,7 @@ final class RiverIslands {
 
     void include(int row, int chord, int type, double width, double slope, RiverRhythm rhythm,
                  boolean site, boolean sideBar, double bend) {
-        if (first >= 0 && (row != last + 1 || type != kind || rhythm.phase < phase)) finish();
+        if (first >= 0 && (row != last + 1 || type != kind || rhythm.deposit() < phase)) finish();
         if (first < 0) {
             first = row;
             vertex = chord;
@@ -59,7 +60,7 @@ final class RiverIslands {
             if (barFrom < 0) barFrom = row;
             barTo = row;
         }
-        phase = rhythm.phase;
+        phase = rhythm.deposit();
         last = row;
     }
 
@@ -164,6 +165,8 @@ final class RiverIslands {
         byte[] tops = second ? table.island2Top : table.islandTop;
         int peak = head + pick(head, 47, (tail - head) / 5, (tail - head) / 3);
         double lean = 0.55 + 0.35 * ValueNoise.at(seed + 53, head - first, roll);
+        double[] bays = bars == null ? null : LeeShore.bays(seed, head - start, tail - head + 1, peak - head, 2 * radius,
+            radius >= 5 && tail - head >= 10 ? LeeShore.MATURE : LeeShore.FRESH);
         for (int row = head - 1; row <= tail + 1; row++) {
             double t = (double) (row - peak) / (row < peak ? peak - head + 1 : tail + 1 - peak);
             double taper = t < 0 ? Math.sqrt(1 - t * t) : 1 - t * t * (2 - t);
@@ -178,6 +181,12 @@ final class RiverIslands {
             }
             double along = (double) (row - head + 1) / (tail - head + 2);
             double side = inner + (outer - inner) * (lean + (1 - 2 * lean) * along);
+            if (bays != null && half > 1 && bays[row - head] > 0) {
+                // The open water of the band lies towards its middle. Only the edge at the bank gives way.
+                double even = side - half, moved = CENTER * Math.floor((side - 0.5 * Math.min(bays[row - head], 2 * half - 2)) / CENTER);
+                half = Math.max(1, Math.min(half, STEP * Math.floor((moved - even) / STEP)));
+                side = moved;
+            }
             centers[row] = (byte) Math.round((middle + (right ? side : -side)) / CENTER);
             widths[row] = (byte) Math.round(half / STEP);
             tops[row] = bars == null || half == 0 ? (byte) Math.round(8 * taper)

@@ -15,7 +15,10 @@ public record LegacyTemperature(float frequency, int power) implements Noise {
 	@Override
 	public float compute(float x, float z, int seed) {
 		z *= this.frequency;
-		float sin = NoiseUtil.sin(z);
+		return temperature(NoiseUtil.sin(z));
+	}
+
+	float temperature(float sin) {
 		sin = NoiseUtil.clamp(sin, -1.0F, 1.0F);
 		float value = NoiseUtil.pow(sin, this.power);
 		value = NoiseUtil.copySign(value, sin);

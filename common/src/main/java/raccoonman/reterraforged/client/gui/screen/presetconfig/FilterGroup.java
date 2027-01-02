@@ -91,10 +91,13 @@ final class FilterGroup extends SettingsGroup {
 
 	private List<Slider> droplets(Erosion erosion) {
 		return List.of(
-			this.whole(erosion.dropletsPerChunk, 10, 250, RTFTranslationKeys.GUI_SLIDER_EROSION_DROPLETS_PER_CHUNK, Change.COMPUTATION, value -> erosion.dropletsPerChunk = value),
-			this.whole(erosion.dropletLifetime, 1, 32, RTFTranslationKeys.GUI_SLIDER_EROSION_DROPLET_LIFETIME, Change.COMPUTATION, value -> erosion.dropletLifetime = value),
+			this.whole(erosion.dropletsPerChunk, 10, 250, RTFTranslationKeys.GUI_SLIDER_EROSION_DROPLETS_PER_CHUNK, Change.COMPUTATION, value -> erosion.dropletsPerChunk = value)
+				.covering(erosion.dropletsPerChunk, 0),
+			this.whole(erosion.dropletLifetime, 1, 32, RTFTranslationKeys.GUI_SLIDER_EROSION_DROPLET_LIFETIME, Change.COMPUTATION, value -> erosion.dropletLifetime = value)
+				.covering(erosion.dropletLifetime, 0),
 			this.real(erosion.dropletVolume, 0.0F, 1.0F, RTFTranslationKeys.GUI_SLIDER_EROSION_DROPLET_VOLUME, Change.COMPUTATION, value -> erosion.dropletVolume = value),
-			this.real(erosion.dropletVelocity, 0.1F, 1.0F, RTFTranslationKeys.GUI_SLIDER_EROSION_DROPLET_VELOCITY, Change.COMPUTATION, value -> erosion.dropletVelocity = value),
+			this.real(erosion.dropletVelocity, 0.1F, 1.0F, RTFTranslationKeys.GUI_SLIDER_EROSION_DROPLET_VELOCITY, Change.COMPUTATION, value -> erosion.dropletVelocity = value)
+				.covering(erosion.dropletVelocity, 0),
 			this.real(erosion.erosionRate, 0.0F, 1.0F, RTFTranslationKeys.GUI_SLIDER_EROSION_RATE, Change.COMPUTATION, value -> erosion.erosionRate = value),
 			this.real(erosion.depositeRate, 0.0F, 1.0F, RTFTranslationKeys.GUI_SLIDER_DEPOSITE_RATE, Change.COMPUTATION, value -> erosion.depositeRate = value));
 	}
@@ -122,7 +125,8 @@ final class FilterGroup extends SettingsGroup {
 			this.whole(smoothing.iterations, 0, MAX_ITERATIONS, RTFTranslationKeys.GUI_SLIDER_SMOOTHING_ITERATIONS, Change.COMPUTATION, value -> this.editSmoothing(edited -> edited.iterations = value)),
 			this.real(smoothing.smoothingRadius, 0.0F, MAX_RADIUS, RTFTranslationKeys.GUI_SLIDER_SMOOTHING_RADIUS, Change.COMPUTATION,
 				value -> this.editSmoothing(edited -> edited.smoothingRadius = value)),
-			this.real(smoothing.smoothingRate, 0.0F, MAX_RATE, RTFTranslationKeys.GUI_SLIDER_SMOOTHING_RATE, Change.COMPUTATION, value -> this.editSmoothing(edited -> edited.smoothingRate = value)));
+			this.real(smoothing.smoothingRate, 0.0F, MAX_RATE, RTFTranslationKeys.GUI_SLIDER_SMOOTHING_RATE, Change.COMPUTATION, value -> this.editSmoothing(edited -> edited.smoothingRate = value))
+				.covering(smoothing.smoothingRate, Slider.ANY));
 	}
 
 	// Both kinds share the smoothing, but one slider must not put the bounds in place of the other values of the file.

@@ -25,6 +25,7 @@ import raccoonman.reterraforged.registries.RTFRegistries;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.Tile;
+import raccoonman.reterraforged.world.worldgen.hydrology.preparation.ReadyPreviewBase;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
 
 /**
@@ -36,18 +37,18 @@ final class PreviewTerrain {
 	static final int SIZE = PreviewScale.MAP_SAMPLE_RESOLUTION;
 
 	/** What a frame of land is made from. {@code revision} counts the changes of the settings and of the seed. */
-	record Key(long revision, RegistryAccess registries, String overlay, int centerX, int centerZ, float sampleScale) {
+	record Key(long revision, RegistryAccess.Frozen registries,String overlay, int centerX, int centerZ, float sampleScale) {
 	}
 
 	/** @param biomes made with the tile for a view that shows them, which is {@code biomesView}; both null for any other view */
-	record Land(Key key, Tile tile, @Nullable BiomeMap biomes, @Nullable RenderMode biomesView) {
+	record Land(Key key, Tile tile, @Nullable BiomeMap biomes, @Nullable RenderMode biomesView, boolean solid) {
 		@Nullable
 		BiomeMap biomes(RenderMode view) {
 			return this.biomesView == view ? this.biomes : null;
 		}
 
-		private boolean serves(Key key, RenderMode view) {
-			return this.key.equals(key) && (!view.showsBiomes() || this.biomesView == view);
+		private boolean serves(Key key, RenderMode view, boolean solid) {
+			return this.key.equals(key) && (!view.showsBiomes() || this.biomesView == view && (view != RenderMode.ATLAS || this.solid == solid));
 		}
 	}
 
@@ -87,6 +88,11 @@ final class PreviewTerrain {
 	/** Whether {@link #request} answers for the settings as they are now. */
 	boolean prepared() {
 		return this.basis.isFrom(this.edit());
+	}
+
+	/** Whether this land is that of the settings as they are now. The land on display is that of earlier ones until theirs is there, and stays so where theirs has failed. */
+	boolean isCurrent(Land land) {
+		return new Edit(land.key().revision(), land.key().registries()).equals(this.edit());
 	}
 
 	/**
@@ -146,27 +152,33 @@ final class PreviewTerrain {
 	}
 
 	/** A frame of land in this view, after {@link #prepare}. */
-	Request request(RenderMode view) {
-		return new Request(view);
+	Request request(RenderMode view, boolean solid) {
+		return new Request(view, solid);
 	}
 
 	final class Request {
 		private final RenderMode view;
+		private final boolean solid;
 		private final Basis basis = Objects.requireNonNull(PreviewTerrain.this.basis.get(), "asked for land before it was prepared");
 		private final String overlay = PreviewTerrain.this.screen.fluvialCoordinator().drawnIdentity();
 		@Nullable
 		private final FluvialResult result = PreviewTerrain.this.screen.fluvialCoordinator().drawnResult();
 
-		private Request(RenderMode view) {
+		private Request(RenderMode view, boolean solid) {
 			this.view = view;
+			this.solid = solid;
 		}
 
 		RenderMode view() {
 			return this.view;
 		}
 
-		RegistryAccess registries() {
+		RegistryAccess.Frozen registries() {
 			return this.basis.edit().registries();
+		}
+
+		long revision() {
+			return this.basis.edit().revision();
 		}
 
 		/** The settings this land is made from; read only. */
@@ -193,7 +205,7 @@ final class PreviewTerrain {
 			PreviewTerrain terrain = PreviewTerrain.this;
 			var key = new Key(this.basis.edit().revision(), this.registries(), this.overlay, centerX, centerZ, sampleScale);
 			for (Land known : new Land[] { terrain.flat, terrain.solid }) {
-				if (known != null && known.serves(key, this.view)) return CompletableFuture.completedFuture(known);
+				if (known != null && known.serves(key, this.view, this.solid)) return CompletableFuture.completedFuture(known);
 			}
 			GeneratorContext context = makeContext(this.preset(), this.basis.noises(), this.seed(), this.basis.batchCount(), ThreadPools.BACKGROUND, this.fluvialOverlay());
 			try {
@@ -203,8 +215,8 @@ final class PreviewTerrain {
 				// The context lives until the last work on it has ended or a newer frame has cancelled it.
 				CompletableFuture<?> last = biomes == null ? tile : biomes;
 				session.track(generation, last, () -> GeneratorContext.closeQuietly(context));
-				if (biomes == null) return tile.thenApply(made -> new Land(key, made, null, null));
-				return tile.thenCombine(biomes, (made, map) -> new Land(key, made, map, this.view));
+				if (biomes == null) return tile.thenApply(made -> new Land(key, made, null, null, this.solid));
+				return tile.thenCombine(biomes, (made, map) -> new Land(key, made, map, this.view, this.solid));
 			} catch (RuntimeException failure) {
 				GeneratorContext.closeQuietly(context);
 				throw failure;
@@ -224,9 +236,23 @@ final class PreviewTerrain {
 				return mods == null ? null : session.then(generation, frame, ThreadPools.BACKGROUND,
 					tile -> BiomeModMap.of(tile, tile.getBlockSize().size(), levels, mods.overview().placement(preset, heightmap), mods, current));
 			}
-			float origin = SIZE * sampleScale / 2.0F;
-			return session.then(generation, frame, this.knownBiomes(), ThreadPools.BACKGROUND, (tile, known) -> known == null ? null
-				: BiomeMap.of(tile, tile.getBlockSize().size(), levels, known.places(preset, heightmap, centerX - origin, centerZ - origin, sampleScale), known.colors(), current));
+			var samples = ReadyPreviewBase.Viewport.ofTile(centerX, centerZ, sampleScale, SIZE);
+			if (this.view == RenderMode.ATLAS) {
+				var colors = PreviewTerrain.this.screen.biomeOverview().atlas(this.registries(), this.preset());
+				var known = this.knownBiomes();
+				int depth = preset.oceanDepth();
+				return session.then(generation, frame, CompletableFuture.allOf(colors, known), ThreadPools.BACKGROUND, (tile, ready) -> {
+					var biomes = known.join();
+					BiomeMap.Places places = biomes == null ? (cell, x, z) -> null : biomes.places(preset, heightmap, samples);
+					return BiomeMap.atlas(tile, tile.getBlockSize().size(), levels, places, colors.join().get(), current, sampleScale, this.solid, depth);
+				});
+			}
+			return session.then(generation, frame, this.knownBiomes(), ThreadPools.BACKGROUND, (tile, known) -> {
+				if (known == null) return null;
+				var places = known.places(preset, heightmap, samples);
+				int size = tile.getBlockSize().size();
+				return BiomeMap.of(tile, size, levels, places, known.colors(), current);
+			});
 		}
 
 		private CompletableFuture<PreviewBiomes> knownBiomes() {

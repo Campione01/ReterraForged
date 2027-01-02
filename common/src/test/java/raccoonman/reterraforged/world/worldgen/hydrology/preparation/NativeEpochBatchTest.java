@@ -52,7 +52,7 @@ class NativeEpochBatchTest {
 				NativeAdaptiveDrainage.WorkingSurface[] selected = {projection(view, false)};
 				var input = NativeAdaptiveDrainage.create(fixture.input, lattice, terrain, limits,
 					(x, z, column) -> x == -12 && z == 0 ? new NativeAdaptiveDrainage.Outlet(Terminal.AUTHORIZED_PARTITION, 7, (float) column.base()) : null,
-					(state, topology) -> selected[0], null, null, NativeAdaptiveDrainage.estimatedBytes(lattice, limits), ignored -> {});
+					(state, topology) -> selected[0], null, NativeAdaptiveDrainage.estimatedBytes(lattice, limits), ignored -> {});
 				var source = (NativeAdaptiveDrainage) input.domain().source();
 				Leaf a = leaf(source, 0, 0, 4), b = leaf(source, 4, 0, 4), c = leaf(source, 4, -4, 4);
 				Leaf[] from = {a, b}, to = {b, a}, query = {a, b, c};

@@ -45,7 +45,9 @@ class PreviewHeightsTest {
 		var after = PreviewHeights.of(plain.world().properties);
 		assertEquals(before.topY(), after.topY());
 		var first = context(old);
-		var second = context(plain);
+		// Keep the promoted height. Rules 9 also reshape regional craters and mountain feet
+		// even with stratovolcanoes and sub-octave detail switched off.
+		var second = context(TestContexts.withRules(plain, WorldRules.STRATOVOLCANOES - 1));
 		try {
 			var source = first.generator.getHeightmap();
 			var target = second.generator.getHeightmap();

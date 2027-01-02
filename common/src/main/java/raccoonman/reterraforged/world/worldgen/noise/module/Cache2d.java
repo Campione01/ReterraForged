@@ -49,6 +49,8 @@ public record Cache2d(Noise noise, ThreadLocal<Cached> cache) implements Noise {
 		public Noise noise;
 		public long lastPos = Long.MIN_VALUE;
 		public float value;
+		private int lastSeed;
+		private boolean valid;
 		
 		public Cached(Noise noise) {
 			this.noise = noise;
@@ -57,11 +59,21 @@ public record Cache2d(Noise noise, ThreadLocal<Cached> cache) implements Noise {
 		@Override
 		public float compute(float x, float z, int seed) {
 			long newPos = PosUtil.packf(x, z);
-			if(this.lastPos != newPos) {
-				this.value = this.noise.compute(x, z, seed);
-				this.lastPos = newPos;
+			if (!this.matches(newPos, seed)) {
+				this.remember(newPos, seed, this.noise.compute(x, z, seed));
 			}
 			return this.value;
+		}
+
+		boolean matches(long pos, int seed) {
+			return this.valid && this.lastPos == pos && this.lastSeed == seed;
+		}
+
+		void remember(long pos, int seed, float value) {
+			this.lastPos = pos;
+			this.lastSeed = seed;
+			this.value = value;
+			this.valid = true;
 		}
 
 		@Override

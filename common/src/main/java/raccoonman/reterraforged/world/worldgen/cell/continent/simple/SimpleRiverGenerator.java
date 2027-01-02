@@ -44,7 +44,7 @@ public class SimpleRiverGenerator extends BaseRiverGenerator<SimpleContinent> {
 			RiverCarver.Settings settings = BaseRiverGenerator.creatSettings(random);
 			settings.fadeIn = this.main.fade;
 			settings.valleySize = valleyWidth;
-			RiverWarp riverWarp = RiverWarp.create(0.1F, 0.85F, random);
+			RiverWarp riverWarp = rootWarp(river, random);
 			RiverCarver carver = new RiverCarver(river, riverWarp, this.main, settings, this.levels);
 			Network.Builder branch = Network.builder(carver);
 			roots.add(branch);

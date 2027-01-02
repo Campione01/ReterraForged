@@ -170,6 +170,11 @@ class PhaseReservationTest {
 		var capacity = FullModeWorkspace.heightPages(128 * M, 217_600_000L, true);
 		assertEquals(104_900_896L, capacity.heapBytes(false));
 		assertEquals(130_066_976L, capacity.heapBytes(true));
+		// The larger file of an island alone costs the heap nothing.
+		var ample = FullModeWorkspace.heightPages(128 * M, TerrainScratch.ISLAND_BYTES, true);
+		assertEquals(512L << 20, ample.ampleDiskBytes());
+		assertEquals(217_600_000L, ample.diskBytes());
+		assertEquals(130_066_976L, ample.heapBytes(true));
 		assertEquals(0, FullModeWorkspace.heightPages(104_900_896L, 217_600_000L, true).historyPages());
 		assertNull(FullModeWorkspace.heightPages(0, 0, false));
 		var events = new ArrayList<LeaseEvent>();

@@ -198,7 +198,7 @@ class RegularMemoryForecastTest {
 					assertTrue(refused.need().forecast());
 				}
 				heap.planSurvey(input, PreparationWork.fixed(1, Thread.NORM_PRIORITY, () -> false));
-				assertEquals(Long.MAX_VALUE, heap.surveyLimit(), "shore recovery is unchanged");
+				assertEquals(Long.MAX_VALUE, heap.surveyLimit(), "no limit before the handoff");
 				heap.handoff(1, () -> false);
 				assertEquals(room == peak ? Long.MAX_VALUE : NativePublicationSurvey.boundedBytes(layout, 27_000_832, true),
 					heap.surveyLimit());

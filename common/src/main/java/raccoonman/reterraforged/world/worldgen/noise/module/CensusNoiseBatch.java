@@ -47,6 +47,8 @@ public final class CensusNoiseBatch {
     private final float[][] kept;
     private Noise[] repeated;
     private int keptBase, keptTop;
+    private IdentityHashMap<Noise, Noise[]> shapes;
+    private Noise lowerShape, upperShape;
 
     /** Optional per-slot counters. No coordinate history survives a call. */
     public static final class Counts {
@@ -77,7 +79,7 @@ public final class CensusNoiseBatch {
 
     public void reset() {
         ready = false;
-        shared = null;
+        shared = lowerShape = upperShape = null;
         if (counts != null) {
             counts.columns = counts.duplicates = counts.scalarColumns = 0;
             counts.rowCacheHits = counts.selectorHits = 0;
@@ -100,16 +102,39 @@ public final class CensusNoiseBatch {
     }
 
     // TerrainProvider.combine uses the very same selector for all three modules.
-    public void recipe(Noise height, Noise erosion, Noise weirdness) {
+    public void recipe(Noise height, Noise erosion, Noise weirdness, boolean keepInputs) {
         ready = false;
         shared = height instanceof Max m && m.input1() instanceof Blend h
                 && erosion instanceof Blend e && weirdness instanceof Threshold w
                 && h.alpha() == e.alpha() && h.alpha() == w.input() && h.alpha() instanceof Warp
                 ? h.alpha() : null;
+        lowerShape = upperShape = null;
+        if (keepInputs) {
+            if (shapes == null) shapes = new IdentityHashMap<>(4);
+            Noise[] pair = shapes.computeIfAbsent(weirdness, RepeatedNoise::shapes);
+            if (pair.length != 0) {
+                lowerShape = pair[0];
+                upperShape = pair[1];
+            }
+        }
     }
 
     public void compact(int from, int to) {
+        if (from == to) return;
         if (ready) memo[to] = memo[from];
+        if (lowerShape != null || upperShape != null) {
+            for (int i = 0; i < keptTop; i++) kept[i][to] = kept[i][from];
+        }
+    }
+
+    /** Immediately after height and compact. Only the outer lanes survive a warp or
+     * a selection. Carry their pure values, still keyed by node and seed, across both
+     * calls. An ordinary eval always starts with empty slots. */
+    public void shapes(Noise erosion, Noise weirdness, float[] x, float[] z, int n, float[] e, float[] w) {
+        int inputs = lowerShape != null || upperShape != null ? keptTop : 0;
+        eval(erosion, x, z, 0, n, e, inputs);
+        eval(weirdness, x, z, 0, n, w, inputs);
+        lowerShape = upperShape = null;
     }
 
     private void selector(Noise node, Lanes at, int seed, float[] out, int s) {
@@ -127,9 +152,14 @@ public final class CensusNoiseBatch {
     }
 
     public void eval(Noise node, float[] x, float[] z, int seed, int n, float[] out) {
+        eval(node, x, z, seed, n, out, 0);
+    }
+
+    private void eval(Noise node, float[] x, float[] z, int seed, int n, float[] out, int inputs) {
         check(x, z, n, out);
         if (n == 0) return;
         begin(node);
+        keptTop = inputs;
         lanes[0].set(x, z, n);
         if (out == x || out == z) {
             visit(node, lanes[0], seed, tmp[0], 1);
@@ -186,6 +216,7 @@ public final class CensusNoiseBatch {
     }
 
     private boolean isRepeated(Noise node) {
+        if (node == lowerShape || node == upperShape) return true;
         for (Noise candidate : repeated) if (candidate == node) return true;
         return false;
     }
@@ -310,17 +341,15 @@ public final class CensusNoiseBatch {
             scalar(c, at, seed, out);
             return;
         }
-        // Keep the native initial (-0,+0) sentinel and last raw-position hit, even across calls.
         int n = at.n, hit = 0;
-        while (hit < n && PosUtil.packf(at.x[hit], at.z[hit]) == c.lastPos) hit++;
+        while (hit < n && c.matches(PosUtil.packf(at.x[hit], at.z[hit]), seed)) hit++;
         if (hit == n) {
             Arrays.fill(out, 0, n, c.value);
             return;
         }
         visit(c.noise, at, seed, out, s);
         if (hit != 0) Arrays.fill(out, 0, hit, c.value);
-        c.lastPos = PosUtil.packf(at.x[n - 1], at.z[n - 1]);
-        c.value = out[n - 1];
+        c.remember(PosUtil.packf(at.x[n - 1], at.z[n - 1]), seed, out[n - 1]);
     }
 
     private void transform(Noise node, Lanes at, int seed, float[] out, int s) {

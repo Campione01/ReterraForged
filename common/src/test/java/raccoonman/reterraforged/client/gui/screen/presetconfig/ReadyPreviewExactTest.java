@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
@@ -42,11 +43,14 @@ import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.Re
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.PreparationLattice;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.ReadyPreviewBase;
 import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockFacts;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockSample;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelVectors;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.GlacierIce;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.PreviewProjection;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ReadParameters;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverBandTest;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
 
@@ -66,14 +70,146 @@ class ReadyPreviewExactTest {
 	}
 
 	@Test
-	void theExactCopyUsesTheClimateOfEachBankAfterTheDraft() throws Exception {
+	void theExactPictureKeepsTheIceRoofForReliefAndPickingExceptAtAPreparedRill() throws Exception {
+		int x = 120, z = 112, roof = 224;
+		// One stored run of two adjacent columns. A prepared rill owns the second.
+		long key = (long) z << 32 | Integer.toUnsignedLong(x ^ Integer.MIN_VALUE);
+		long column = 200L | 201L << 16 | (long) roof << 32 | (long) GlacierIce.SNOW << 48;
+		var ice = GlacierIce.decode(new long[]{1, key, 2L << 32 | 3, column, column});
+		var river = RiverBandTest.table(RiverBandTest.straight(16));
+		// Raise the synthetic bench above the sea even where the terrain of seed 42 lies underwater.
+		Arrays.fill(river.tiles[0].dz, (short) (128 / StoredForm.DZ_QUANTUM));
+		river.header.read.glaciers = true;
+		var form = new StoredForm(river.header, river.tiles, river.vectors.withGlaciers(ice));
+		var plan = RillPlan.readOrdered(1, true, i -> new RillPlan.Column(x + 1, z, 89, 90));
+		try (var reader = new FluvialReader(form)) {
+			var island = new RealisticFluvialOverlay.Island(reader, 0, 0, 256, 256).withRills(plan);
+			var terrain = terrain();
+			var overlay = new RealisticFluvialOverlay(List.of(island), terrain.levels.worldHeight);
+			var base = new ReadyPreviewBase(terrain, overlay, () -> true);
+			try (var source = new ReadyPreviewFacts(List.of(island), IDENTITY, () -> true, terrain, base, index -> null)) {
+				var ground = new Cell();
+				ground.height = (200.25F - 128) / terrain.levels.worldHeight;
+				overlay.compose(ground, x, z, overlay.newScratch());
+				assertEquals(roof, terrain.levels.scale(ground.height));
+				var coarse = new ReadyPreviewBase.CoarsePoint();
+				assertTrue(base.sampleCoarse(x, z, coarse));
+				assertEquals(roof, coarse.solidTopY());
+				var view = new ReadyPreviewBase.Viewport(x, z, 1, SIZE, SIZE);
+				var frame = new PreviewFrame(null, x, z, 1, SIZE, 1, PreviewHeights.of(terrain.preset.world().properties), false, true);
+				for (var mode : List.of(RenderMode.HYPSOMETRIC, RenderMode.FLUVIAL_FLOW)) {
+					var job = new ReadyPreviewJob(mode, true, view, IDENTITY, Runnable::run, 1, 0, 4, () -> true);
+					job.begin(source, new Object());
+					var grid = complete(job);
+					assertEquals(roof, frame.heightAt(grid, new Cell(), 0, 0));
+					assertEquals(frame.levels().scale(roof), PreviewFrame.columnHeight(grid, null, frame.levels(), true, 0, 0));
+					assertEquals(Round6Contracts.NO_Y, grid.fluid(0, 0));
+					assertEquals(89, grid.solid(1, 0));
+					assertEquals(90, grid.fluid(1, 0));
+				}
+			}
+		}
+	}
+
+	private static StoredForm bench() {
 		var read = new ReadParameters();
 		read.valleySides = true;
 		var header = new StoredForm.Header(StoredForm.VERSION, 0, 0, 16, 16, 16, 63, read);
 		int n = Math.ceilDiv(15 * 16, ChannelVectors.INDEX_CELL) + 1;
 		var vectors = ChannelVectors.of(new int[]{0}, new float[0], new float[0], new float[0], new float[0], new float[0],
 			new int[0], new int[0], new byte[0], new float[]{72}, new int[]{1}, 0, 0, n, n, new int[n * n + 1], new int[0]);
-		var form = new StoredForm(header, new StoredForm.Tile[]{tile(header, 0)}, vectors);
+		return new StoredForm(header, new StoredForm.Tile[]{tile(header, 0)}, vectors);
+	}
+
+	private static StoredForm sea() {
+		var form = bench();
+		var tile = form.tiles[0];
+		Arrays.fill(tile.flags, (byte) (StoredForm.OWNED | StoredForm.OCEAN));
+		Arrays.fill(tile.dz, (short) 0);
+		Arrays.fill(tile.zFinal, (short) Math.round(55 / StoredForm.Z_QUANTUM));
+		return form;
+	}
+
+	@Test
+	void aBrookBetweenAtlasCentresSurvivesAPanButDryAndOtherOwnersColumnsDoNotVote() throws Exception {
+		int step = PreviewScale.sampleScale(100);
+		assertEquals(2, step);
+		var plan = RillPlan.readOrdered(SIZE, true, true, i -> new RillPlan.Column(80, 64 + i, 89, 90));
+		var dry = RillPlan.readOrdered(1, true, true, i -> new RillPlan.Column(80, 64, 89, 89, RillPlan.Role.DRY_GULLY));
+		try (var reader = new FluvialReader(bench())) {
+			var plain = new RealisticFluvialOverlay.Island(reader, 0, 0, 240, 240);
+			var brook = plain.withRills(plan);
+			var shade = new PreviewWaterShade(List.of(brook), () -> {}, cost -> {});
+			for (int z = 65; z <= 79; z += step) {
+				assertEquals(0F, shade.shade(1, 81, z, 81, z));
+				assertEquals(1F, shade.shade(step, 80, z - 1, 81, z));
+				assertEquals(1F, shade.shade(step, 79, z - 1, 80, z));
+			}
+			var gully = new PreviewWaterShade(List.of(plain.withRills(dry)), () -> {}, cost -> {});
+			assertEquals(0F, gully.shade(step, 80, 64, 81, 65));
+			var overlap = new PreviewWaterShade(List.of(plain, brook), () -> {}, cost -> {});
+			assertEquals(0F, overlap.shade(step, 80, 64, 81, 65));
+		}
+	}
+
+	@Test
+	void aPlacedBrookKeepsItsBedAndWaterEvenWhenProvisionalGroundSaysSea() throws Exception {
+		var plan = RillPlan.readOrdered(1, true, true, i -> new RillPlan.Column(96, 43, 89, 90));
+		try (var reader = new FluvialReader(sea())) {
+			var island = new RealisticFluvialOverlay.Island(reader, 0, 0, 240, 240).withRills(plan);
+			var terrain = terrain();
+			var overlay = new RealisticFluvialOverlay(List.of(island), terrain.levels.worldHeight);
+			try (var base = new ReadyPreviewBase(terrain, overlay, () -> true)) {
+				var point = new ReadyPreviewBase.CoarsePoint();
+				for (boolean geometry : new boolean[]{false, true}) {
+					assertTrue(geometry ? base.sampleCoarse(96, 43, point) : base.sampleFlow(96, 43, i -> null, point));
+					assertEquals(Round6Contracts.WetKind.RIVER, point.wet());
+					assertEquals(89, point.solidTopY());
+					assertEquals(90, point.waterTopY());
+				}
+			} finally {
+				terrain.close();
+			}
+		}
+	}
+
+	@Test
+	void theLastCoarseFlowCopyPrefersALaterDryRunToTheFirstIslandsSea() {
+		var run = BlockFacts.EMPTY.withUnattachedRuns(1, sink -> sink.add(64, 80, 81));
+		var land = bench().withBlockFacts(run);
+		Arrays.fill(land.tiles[0].flags, (byte) 0);
+		try (var coast = new FluvialReader(sea()); var hill = new FluvialReader(land)) {
+			var first = new RealisticFluvialOverlay.Island(coast, 0, 0, 240, 240);
+			var second = new RealisticFluvialOverlay.Island(hill, 96, 0, 240, 240);
+			var terrain = terrain();
+			var overlay = new RealisticFluvialOverlay(List.of(first, second), terrain.levels.worldHeight);
+			var base = new ReadyPreviewBase(terrain, overlay, () -> true);
+			try (var facts = new ReadyPreviewFacts(overlay.islands(), IDENTITY, () -> true, terrain, base, i -> null)) {
+				var view = new ReadyPreviewBase.Viewport(80, 64, 1, 4, 4);
+				var job = new ReadyPreviewJob(RenderMode.FLUVIAL_FLOW, false, view, IDENTITY, Runnable::run, 1, 0, 0, () -> true);
+				job.begin(facts, new Object());
+				assertTrue(job.beyondTileCap());
+				assertTrue(job.latest().complete());
+				var grid = job.latest().grid();
+				assertEquals(RenderMode.FLOW_LAND, grid.color(0, 0, 0));
+				assertEquals(RenderMode.FLOW_LAND, grid.reading(0, 0));
+				assertEquals(RenderMode.FLOW_SEA, grid.reading(1, 0));
+				var point = new ReadyPreviewBase.CoarsePoint();
+				assertTrue(base.sampleFlow(80, 64, i -> {
+					assertEquals(1, i);
+					return null;
+				}, point));
+				assertEquals(Round6Contracts.WetKind.DRY, point.wet());
+				assertTrue(base.sampleCoarse(80, 64, point));
+				assertTrue(point.usedLatticeTerrain());
+				assertEquals(0, base.nativeTileGenerations());
+			}
+		}
+	}
+
+	@Test
+	void theExactCopyUsesTheClimateOfEachBankAfterTheDraft() throws Exception {
+		var form = bench();
 		var plan = RillPlan.readOrdered(SIZE, true, true, i -> new RillPlan.Column(80, 64 + i, 89, 90));
 		try (var reader = new FluvialReader(form)) {
 			var island = new RealisticFluvialOverlay.Island(reader, 0, 0, 240, 240).withRills(plan);

@@ -3,6 +3,8 @@ package raccoonman.reterraforged.client.gui.screen.presetconfig;
 import java.util.Arrays;
 import java.util.function.IntUnaryOperator;
 
+import org.jetbrains.annotations.Nullable;
+
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.ReadyPreviewBase;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.PreviewProjection;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts;
@@ -170,14 +172,17 @@ final class ReadyPreviewLayers {
 		}
 	}
 
-	/** A copy for the screen at this level. The flow view marks its river mouths on the copy, from the channels it shows. */
-	ReadyPreviewFacts.Grid snapshot(int level, RenderMode mode, PreviewProjection.Identity identity) {
+	/**
+	 * A copy for the screen at this level. The flow view draws its lines on the copy and marks its river mouths, from the channels it
+	 * shows.
+	 */
+	ReadyPreviewFacts.Grid snapshot(int level, RenderMode mode, PreviewProjection.Identity identity, @Nullable FlowLines lines) {
 		int count = this.size * this.size;
-		int[] colors = new int[count], solid = new int[count], fluid = new int[count], reading = new int[count];
+		// A coarse sample can paint a whole square. Only the sampled blocks have a reading of their own.
+		int[] colors = new int[count], solid = new int[count], fluid = new int[count], reading = this.reading.clone();
 		float[] runoff = new float[count];
 		if (level == FINEST) {
 			System.arraycopy(this.colors, 0, colors, 0, count);
-			System.arraycopy(this.reading, 0, reading, 0, count);
 			System.arraycopy(this.solid, 0, solid, 0, count);
 			System.arraycopy(this.fluid, 0, fluid, 0, count);
 			System.arraycopy(this.runoff, 0, runoff, 0, count);
@@ -189,14 +194,13 @@ final class ReadyPreviewLayers {
 				for (int x = 0; x < this.size; x++) {
 					int from = row + across[x], to = z * this.size + x;
 					colors[to] = this.colors[from];
-					reading[to] = this.reading[from];
 					solid[to] = this.solid[from];
 					fluid[to] = this.fluid[from];
 					runoff[to] = this.runoff[from];
 				}
 			}
 		}
-		if (mode == RenderMode.FLUVIAL_FLOW) ReadyPreviewFacts.markOutlets(colors, this.size);
+		if (mode == RenderMode.FLUVIAL_FLOW) ReadyPreviewFacts.finishFlow(colors, this.size, lines, level == FINEST);
 		return new ReadyPreviewFacts.Grid(mode, this.size, identity, colors, solid, fluid, runoff, reading);
 	}
 }

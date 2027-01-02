@@ -3,6 +3,7 @@ package raccoonman.reterraforged.world.worldgen.surface.fluvial;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverDeposit;
 
 /**
  * Reads the water of one column from the fluvial overlay's result in a cell. Only that result makes water here: a column holds
@@ -13,6 +14,8 @@ public final class WaterSurfaceResolver {
 	public static final int NO_WATER = Integer.MIN_VALUE;
 	/** Blocks within which a water level counts as the sea's level. */
 	static final double SEA_TOLERANCE = 1.0E-3;
+	// The packed cell carries no producer number. Only dry bars can use this bit for trees.
+	private static final int SIGNED_WATER = RiverDeposit.WOODED;
 
 	private WaterSurfaceResolver() {
 	}
@@ -35,10 +38,77 @@ public final class WaterSurfaceResolver {
 		return cell.fluvialRill == null ? cell.height : levels.scale(cell.fluvialRill.bedY());
 	}
 
+	/**
+	 * Preserve the stored level's block when publishing a normalized float. The surface multiplies back in double,
+	 * while banks and biome heights multiply in float. On older land the rounded quotient itself is part of the terrain.
+	 */
+	public static float encodedWater(double blocks, int units, boolean graded) {
+		float level = (float) (blocks / units);
+		if (!graded) return level;
+		// RiverSteps places the crossing halfway between the two adjacent stored floats.
+		double top = Math.floor((float) blocks);
+		// A chord can round across a boundary before division. One adjacent quotient need not clear it.
+		while (level * (double) units < top || level * units < top) level = Math.nextUp(level);
+		while (Math.floor(level * (double) units) > top || Math.floor(level * units) > top) level = Math.nextDown(level);
+		return level;
+	}
+
+	public static int storedTop(double blocks, Levels levels, boolean graded) {
+		return topBlock(encodedWater(blocks, levels.worldHeight, graded), levels);
+	}
+
+	/** Tile readers have the scale but no sea datum. Publish the sea's own block before handing them the cell. */
+	public static float encodedWater(double blocks, int units, boolean graded, double sea) {
+		float level = encodedWater(blocks, units, graded);
+		return graded && atSea(level, units, sea) ? encodedWater(Math.round(sea), units, true) : level;
+	}
+
+	/** Publish a wet column after its reach has been assigned. Older land treats nonpositive levels as absent. */
+	public static void publishWater(Cell cell, double blocks, int units, boolean graded, double sea) {
+		cell.fluvialWaterLevel = encodedWater(blocks, units, graded, sea);
+		markSignedWater(cell, graded);
+	}
+
+	/** Only wet columns of a new reader can supply water at or below zero. */
+	public static void markSignedWater(Cell cell, boolean graded) {
+		if (graded && cell.fluvialWaterLevel <= 0) cell.fluvialReach |= SIGNED_WATER;
+	}
+
+	public static boolean hasPublishedLevel(Cell cell) {
+		return Float.isFinite(cell.fluvialWaterLevel) && (cell.fluvialWaterLevel > 0 || (cell.fluvialReach & SIGNED_WATER) != 0);
+	}
+
+	/** On signed levels the truncation used by older tiles would pick the block above the water. */
+	public static int publishedTop(Cell cell, int units) {
+		float level = cell.fluvialWaterLevel;
+		if (level <= 0 && (cell.fluvialReach & SIGNED_WATER) != 0) {
+			return cell.fluvialRill != null ? cell.fluvialRill.waterY() : (int) Math.floor(level * (double) units);
+		}
+		return (int) (level * units);
+	}
+
+	/** A one-deep bed crosses with its water. Below zero terrain truncation would lift the bed into the water. */
+	public static int bedBlock(double bed, double water, int terrainTop) {
+		if (bed == water - 1) return (int) Math.floor((float) water) - 1;
+		return water <= 0 ? (int) Math.floor(bed) : terrainTop;
+	}
+
+	public static float encodedBed(double bed, double water, int units, boolean graded) {
+		float height = (float) (bed / units);
+		if (!graded) return height;
+		int terrainTop = (int) (height * units);
+		int top = bedBlock(bed, water, terrainTop);
+		return top == terrainTop ? height : encodedFloor(height, top, units);
+	}
+
 	/** The top water block of a water level (height units), whatever the bed: the floor rule with the sea snap of surfaceY. */
 	public static int topBlock(float waterLevel, Levels levels) {
-		double level = waterLevel * (double) levels.worldHeight;
-		return Math.abs(level - levels.water * levels.worldHeight) < SEA_TOLERANCE ? levels.waterY : (int) Math.floor(level);
+		return atSea(waterLevel, levels.worldHeight, levels.water * levels.worldHeight)
+			? levels.waterY : (int) Math.floor(waterLevel * (double) levels.worldHeight);
+	}
+
+	private static boolean atSea(float level, int units, double sea) {
+		return Math.abs(level * (double) units - sea) < SEA_TOLERANCE;
 	}
 
 	/**
@@ -60,7 +130,7 @@ public final class WaterSurfaceResolver {
 		if (exact != null && exact.overridesPlacement() && exact.solidTopY() == floorY(cell, levels)) {
 			return FluvialLandform.holdsWater(cell.fluvialLandform) ? exact.waterTopY() : NO_WATER;
 		}
-		if (!FluvialLandform.holdsWater(cell.fluvialLandform) || cell.fluvialWaterLevel <= 0.0F) {
+		if (!FluvialLandform.holdsWater(cell.fluvialLandform) || !hasPublishedLevel(cell)) {
 			return NO_WATER;
 		}
 		int surface = topBlock(cell.fluvialWaterLevel, levels);

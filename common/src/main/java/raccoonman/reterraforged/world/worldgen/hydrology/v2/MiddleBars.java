@@ -12,6 +12,10 @@ final class MiddleBars {
     private static final double HALF = RiverTable.ISLAND_HALF_BLOCKS;
     private static final double GAP = RiverIslands.BANK_GAP;
     private static final int MAX_RUN = 200 / STEP;
+    /** What the main current takes from a bar at its deepest hollow or adds at the most, share of the beam. */
+    private static final double MOST_SCOUR = 0.4;
+    /** Share of its beam that a row of a bar keeps between the scour of the current and a bay at the lee. */
+    private static final double BODY = 1.0 / 3;
 
     private final int seed, start;
     private final RiverTable table;
@@ -122,24 +126,44 @@ final class MiddleBars {
             int min = (int) Math.ceil(3 * beam / (2 * STEP)), max = (int) Math.floor(10 * beam / (2 * STEP));
             half = Math.clamp(Math.round(beam * ratio / (2 * STEP)), min, Math.min(max, half));
         }
-        double lean = 0.15 + 0.10 * draw(23);
-        double arcSize = beam * (0.26 + 0.30 * draw(31));
+        int head = center - half, tail = center + half;
+        // The bar lies beside the middle, as far as its widest place has room there. Seen in the direction it leans to, the bank of
+        // the narrower arm is on the right and that of the main current on the left.
+        byte[] near = side > 0 ? table.barRight : table.barLeft, far = side > 0 ? table.barLeft : table.barRight;
+        double aside = Math.max(0.5 * (beam - channel) + shore(far, center) + GAP,
+            Math.min(river * (0.15 + 0.10 * draw(23)), Math.min(0.25 * channel, 0.5 * (channel - beam) - shore(near, center) - GAP)));
+        double arm = 0.5 * channel - shore(far, center) + aside - 0.5 * beam;
+        divide(head, tail, arm);
+        double[] scour = scour(head, tail, far, aside - 0.5 * beam, arm, beam);
+        double nose = beam * (0.5 + 0.5 * draw(37));
         int peak = center - (int) Math.round(half * (0.19 + 0.25 * draw(29)));
         boolean old = cover == Cover.WOODED || cover == Cover.MATURE && beam >= 8 && 2 * half * STEP >= 32;
-        int head = center - half, tail = center + half;
+        double[] bays = LeeShore.bays(seed, key + center - first, tail - head + 1, peak - head, beam,
+            cover == Cover.WOODED ? LeeShore.WOODED : old ? LeeShore.MATURE : LeeShore.FRESH);
         for (int row = head - 1; row <= tail + 1; row++) {
             double t = Math.clamp((row - center) / (double) half, -1, 1);
             double w = width(row, true);
-            double u = (double) (row - peak) / (peak - head);
-            double taper = row < peak ? Math.sqrt(Math.max(0, 1 - u * u)) : t <= 0 ? 1 : 1 - t * (0.45 + 0.55 * t);
-            double rim = 1 - 0.14 * Math.abs(t) * ValueNoise.at(seed + 37, key, (row - head) * 0.36);
-            double radius = Math.min(beam * taper * rim, room(row, w)) * 0.5;
-            radius = row < head || row > tail ? 0 : Math.max(1, HALF * Math.round(radius / HALF));
-            // The head bows towards the bank. The longer tail hooks back into the main current.
-            double bow = arcSize * t * t * (t < 0 ? 0.52 : 1.25);
-            double drift = 0.07 * beam * ShoreCurve.noise(seed, row - head, key, 4);
-            double axis = side * (w * lean - bow) + drift;
+            // Coarse gravel stops the current at a blunt head. Behind it the bar widens slowly and runs out in sand.
+            double front = 1 - Math.min(1, (row - head + 0.5) * STEP / nose);
+            boolean land = row >= head && row <= tail;
+            double taper = !land ? 0 : row < peak
+                ? Math.sqrt(1 - front * front) * (0.75 + 0.25 * Planform.smooth((double) (row - head) / (peak - head)))
+                : t <= 0 ? 1 : 1 - t * (0.45 + 0.55 * t);
             double limit = Math.min(w * 0.25, Byte.MAX_VALUE * UNIT);
+            // The main current runs in the wider arm. It has rounded the head from both sides, and its edge gives way where the deep
+            // water comes near. Everything else is the lee: the taper of the tail, the bays, and what is lost where the river narrows.
+            // It stays where it is behind the body of the bar. Towards the tips the whole bar follows the current.
+            double base = aside - 0.5 * beam * (row < peak ? taper : 1), give = scour[Math.clamp(row, head, tail) - head];
+            double edge = base + give, radius = land ? 1 : 0, axis = side * edge;
+            if (land) {
+                // The sum of both edges is a whole number of blocks, so the lee also takes what is left over.
+                double even = HALF * Math.round(Math.max(edge, shore(far, row) + GAP + HALF - 0.5 * w) / HALF);
+                double span = Math.max(2, beam * taper), body = span - Math.max(0, give * taper);
+                double lee = base + give * (1 - taper) + span - Math.clamp(bays[row - head], 0, Math.max(0, body - Math.max(2, BODY * span)));
+                lee = Math.min(lee, Math.min(0.5 * w - shore(near, row) - GAP, 2 * limit - even));
+                radius = Math.max(1, 0.5 * (Math.floor(lee + even) - 2 * even));
+                axis = side * (even + radius);
+            }
             double low = Math.ceil(Math.max(-limit, shore(table.barLeft, row) + GAP + radius - w * 0.5) / UNIT);
             double high = Math.floor(Math.min(limit, w * 0.5 - shore(table.barRight, row) - GAP - radius) / UNIT);
             // A pinch can leave no centre even for a zero-width tip. Interpolate to the middle of the remaining slot.
@@ -156,8 +180,65 @@ final class MiddleBars {
                 table.islandTop[row] = height;
             }
         }
-        side = table.islandAt[center] > 0 ? -1 : 1;
+        // The next bar lies on the other side. Where a beach left no room, this one lies opposite to where it leaned.
+        side = aside > 0 ? -side : side;
         return true;
+    }
+
+    /**
+     * Gives the rows beside a bar the deep line of the main arm in place of that of the whole river. The current spreads over the head,
+     * so a new cycle of shallow and pool begins there, as long as the arm is wide for. Its first pool lies on the side that the river
+     * holds to beside the lower half of the bar. Over one width at both ends the lines pass into each other.
+     *
+     * @param arm width of the main arm in blocks
+     */
+    private void divide(int head, int tail, double arm) {
+        double hand = 0, length = (tail - head) * (double) STEP, ease = Math.min(arm, 0.25 * length);
+        for (int row = (head + tail) / 2; row <= tail; row++) hand += table.deepAt[row];
+        double period = RiverRhythm.cycle(arm, draw(31));
+        for (int row = head; row <= tail; row++) {
+            double at = (row - head) * (double) STEP, phase = at / period;
+            int cycle = (int) phase;
+            double sign = hand < 0 == (cycle % 2 == 0) ? -1 : 1;
+            double own = sign * RiverRhythm.offset(RiverRhythm.sideAt(phase - cycle), RiverRhythm.poolAt(phase - cycle)) / RiverTable.DEEP_AT_SHARE;
+            double share = Planform.smooth(Math.min(at, length - at) / ease);
+            table.deepAt[row] = (byte) Math.round(table.deepAt[row] + share * (own - table.deepAt[row]));
+        }
+    }
+
+    /**
+     * How far the main current has pushed the edge of a bar back at each row, in blocks, negative where the bar has grown out towards it.
+     * The deep line of its arm swings between shallows and pools. Where it comes near it scours the bar hollow, where it leaves the bar
+     * holds out: the edge keeps its distance from the line. Water that moves aside does so within about half the width of the arm, so a
+     * row answers to that much of the line up and down.
+     *
+     * @param far  beach at the other bank of that arm
+     * @param edge of a bar without scour, blocks from the middle of the river in the direction the bar leans to
+     * @param arm  width of the main arm in blocks
+     */
+    private double[] scour(int head, int tail, byte[] far, double edge, double arm, double beam) {
+        int rows = tail - head + 1;
+        double[] line = new double[rows], scour = new double[rows];
+        double mean = 0;
+        for (int i = 0; i < rows; i++) {
+            int row = head + i;
+            double w = width(row, false), depth = RiverSection.depth(lines, chord, 0) + table.deepBy[row] * RiverTable.FINE_BLOCKS;
+            line[i] = RiverSection.armLine(Math.min(shore(far, row) - 0.5 * w, edge - 2), edge, depth,
+                side * table.deepAt[row] * RiverTable.DEEP_AT_SHARE, 0.5 * w);
+            mean += line[i] / rows;
+        }
+        int reach = Math.max(1, (int) Math.round(0.5 * arm / STEP));
+        for (int i = 0; i < rows; i++) {
+            double sum = 0, weight = 0;
+            for (int k = Math.max(0, i - reach); k <= Math.min(rows - 1, i + reach); k++) {
+                double share = 1 - Math.abs(k - i) / (reach + 1.0);
+                sum += share * line[k];
+                weight += share;
+            }
+            double push = sum / weight - mean, most = MOST_SCOUR * beam;
+            scour[i] = push / Math.sqrt(1 + push * push / (most * most));
+        }
+        return scour;
     }
 
     static byte top(boolean old, int position, int run, int pastPeak) {

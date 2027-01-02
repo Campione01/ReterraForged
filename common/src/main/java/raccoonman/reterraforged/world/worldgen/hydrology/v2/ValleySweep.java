@@ -59,9 +59,12 @@ final class ValleySweep {
             if (!candidate(i)) continue;
             stats.profiles++;
             sites[size++] = i;
-            if (size == sites.length) examine(seeds);
+            if (size < sites.length) continue;
+            examine(seeds);
+            PublicationProgress.report(stats.inputs.control(), PublicationProgress.Step.SWEEP, k + 1, flow.stackSize);
         }
         if (size > 0) examine(seeds);
+        PublicationProgress.report(stats.inputs.control(), PublicationProgress.Step.SWEEP, 1, 1);
         crew.giveBack(borrowed);
     }
 

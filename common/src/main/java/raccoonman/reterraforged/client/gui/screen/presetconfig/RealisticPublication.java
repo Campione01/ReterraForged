@@ -29,9 +29,9 @@ import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialBu
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialResult;
 
 /**
- * Done for a REALISTIC preset (PIPELINE-SPEC 5.2): EXPORTING -> APPLYING -> SUCCEEDED / FAILED on DatapackPublicationTransaction.
- * The preset datapack and the result's bundle are written to a fresh staged zip off the client thread, checked, installed with a
- * backup, selected (a reload is forced when the pack id was already selected) and applied; the backup is dropped only after the
+ * Done of every preset (PIPELINE-SPEC 5.2): EXPORTING -> APPLYING -> SUCCEEDED / FAILED on DatapackPublicationTransaction.
+ * The preset datapack, with REALISTIC the result's bundle too, is written to a fresh staged zip off the client thread, checked, installed
+ * with a backup, selected (a reload is forced when the pack id was already selected) and applied; the backup is dropped only after the
  * real datapack reload succeeded, and any failure restores the previous zip and pack selection and keeps the editor open.
  */
 final class RealisticPublication {
@@ -71,16 +71,29 @@ final class RealisticPublication {
 			host.showFailure(this.transaction.error(), true);
 			return;
 		}
+		this.write(host, result, preparedSeed);
+	}
+
+	/**
+	 * Done of a preset without computed rivers, on the client thread.
+	 *
+	 * @param seed what the seed box gets once the datapack is loaded; null leaves it as it is
+	 */
+	void publishPreset(Host host, @Nullable Long seed) {
+		if (this.transaction.begin(true)) this.write(host, null, seed);
+	}
+
+	private void write(Host host, @Nullable FluvialResult result, @Nullable Long seed) {
 		Path output;
 		List<String> previousSelection;
 		FluvialBundle bundle;
 		try {
 			output = host.datapackDirectory().resolve(PACK_FILE);
 			previousSelection = List.copyOf(host.packs().selected());
-			bundle = result.bundle();
+			bundle = result == null ? null : result.bundle();
 		} catch (Throwable failure) {
 			this.transaction.fail(messageOf(failure));
-			RTFCommon.LOGGER.error("Could not start REALISTIC datapack publication", failure);
+			RTFCommon.LOGGER.error("Could not start the publication of the preset's datapack", failure);
 			host.showFailure(this.transaction.error(), false);
 			return;
 		}
@@ -88,46 +101,30 @@ final class RealisticPublication {
 		this.background.execute(() -> {
 			try {
 				writeZip(host, bundle, staged);
-				this.client.execute(() -> this.install(host, output, staged, previousSelection, preparedSeed));
+				this.client.execute(() -> this.install(host, output, staged, previousSelection, seed));
 			} catch (Throwable failure) {
 				DatapackZipPublication.deleteIfExists(staged);
 				this.client.execute(() -> {
 					this.transaction.exportFailed(unwrap(failure));
-					RTFCommon.LOGGER.error("Failed to export the REALISTIC datapack", failure);
+					RTFCommon.LOGGER.error("Failed to export the preset's datapack", failure);
 					host.showFailure(this.transaction.error(), false);
 				});
 			}
 		});
 	}
 
-	// D2-D5: preset datapack and bundle into a temporary directory, then a fresh zip, then the file set and the bundle's own check.
-	static void writeZip(Host host, FluvialBundle bundle, Path staged) throws IOException {
+	// D2-D5: preset datapack and bundle, if any, into a temporary directory, then a fresh zip, then the file set and the bundle's own check.
+	static void writeZip(Host host, @Nullable FluvialBundle bundle, Path staged) throws IOException {
 		Path temporary = Files.createTempDirectory("rtf-realistic-datapack-");
 		try {
 			Path content = temporary.resolve("output");
 			host.writePresetDatapack(content);
-			Set<String> preset = filesUnder(content);
-			if (preset.stream().anyMatch((name) -> name.startsWith(BUNDLE_DIRECTORY))) {
-				throw new IOException("The preset datapack already holds fluvial bundle files");
-			}
-			Map<String, Long> presetSums = checksums(content, preset);
-			bundle.export(content);
-			if (!checksums(content, preset).equals(presetSums)) {
-				throw new IOException("The fluvial bundle changed a file of the preset datapack");
-			}
+			if (bundle != null) exportBundle(bundle, content);
 			Set<String> expected = filesUnder(content);
-			for (String name : expected) {
-				if (!preset.contains(name) && !name.startsWith(BUNDLE_DIRECTORY)) {
-					throw new IOException("The fluvial bundle wrote " + name + " outside its directory");
-				}
-			}
-			if (expected.size() == preset.size()) {
-				throw new IOException("The fluvial bundle wrote no file");
-			}
 			Files.deleteIfExists(staged);
 			zip(content, staged);
 			verify(staged, expected);
-			bundle.verify(staged);
+			if (bundle != null) bundle.verify(staged);
 		} catch (IOException | RuntimeException failure) {
 			DatapackZipPublication.deleteIfExists(staged);
 			throw failure;
@@ -136,8 +133,29 @@ final class RealisticPublication {
 		}
 	}
 
+	private static void exportBundle(FluvialBundle bundle, Path content) throws IOException {
+		Set<String> preset = filesUnder(content);
+		if (preset.stream().anyMatch((name) -> name.startsWith(BUNDLE_DIRECTORY))) {
+			throw new IOException("The preset datapack already holds fluvial bundle files");
+		}
+		Map<String, Long> presetSums = checksums(content, preset);
+		bundle.export(content);
+		if (!checksums(content, preset).equals(presetSums)) {
+			throw new IOException("The fluvial bundle changed a file of the preset datapack");
+		}
+		Set<String> written = filesUnder(content);
+		for (String name : written) {
+			if (!preset.contains(name) && !name.startsWith(BUNDLE_DIRECTORY)) {
+				throw new IOException("The fluvial bundle wrote " + name + " outside its directory");
+			}
+		}
+		if (written.size() == preset.size()) {
+			throw new IOException("The fluvial bundle wrote no file");
+		}
+	}
+
 	// D6, on the client thread.
-	private void install(Host host, Path output, Path staged, List<String> previousSelection, long seed) {
+	private void install(Host host, Path output, Path staged, List<String> previousSelection, @Nullable Long seed) {
 		DatapackZipPublication.Installation installation = null;
 		try {
 			installation = DatapackZipPublication.install(staged, output);
@@ -160,7 +178,7 @@ final class RealisticPublication {
 			if (this.transaction.state() != DatapackPublicationTransaction.State.FAILED) {
 				this.transaction.fail(messageOf(unwrap(failure)));
 			}
-			RTFCommon.LOGGER.error("Failed to install the REALISTIC datapack", failure);
+			RTFCommon.LOGGER.error("Failed to install the preset's datapack", failure);
 			host.showFailure(this.transaction.error(), false);
 		} finally {
 			DatapackZipPublication.deleteIfExists(staged);
@@ -168,16 +186,9 @@ final class RealisticPublication {
 	}
 
 	// D7 and D8, on the client thread, after the real datapack reload.
-	private void completed(Host host, DatapackZipPublication.Installation installation, List<String> previousSelection, long seed, @Nullable Throwable failure) {
+	private void completed(Host host, DatapackZipPublication.Installation installation, List<String> previousSelection, @Nullable Long seed, @Nullable Throwable failure) {
 		if (this.transaction.state() != DatapackPublicationTransaction.State.APPLYING) {
 			return;
-		}
-		if (failure == null) {
-			try {
-				DatapackZipPublication.commit(installation);
-			} catch (Throwable commitFailure) {
-				failure = commitFailure;
-			}
 		}
 		if (failure != null) {
 			this.transaction.completeApplication(unwrap(failure));
@@ -185,12 +196,14 @@ final class RealisticPublication {
 			if (rollbackFailure != null) {
 				failure.addSuppressed(rollbackFailure);
 			}
-			RTFCommon.LOGGER.error("Failed to apply the REALISTIC datapack", failure);
+			RTFCommon.LOGGER.error("Failed to apply the preset's datapack", failure);
 			host.showFailure(this.transaction.error(), false);
 			return;
 		}
+		// Create World has the new pack, so nothing leads back from here.
+		DatapackZipPublication.commit(installation);
 		this.transaction.completeApplication(null);
-		host.writeSeed(seed);
+		if (seed != null) host.writeSeed(seed);
 		host.close();
 	}
 
@@ -242,10 +255,10 @@ final class RealisticPublication {
 			file.stream().forEach((entry) -> names.add(entry.getName()));
 		}
 		if (!names.contains("pack.mcmeta")) {
-			throw new IOException("The REALISTIC datapack has no pack.mcmeta");
+			throw new IOException("The preset's datapack has no pack.mcmeta");
 		}
 		if (!names.equals(expected)) {
-			throw new IOException("The REALISTIC datapack holds " + names + " instead of " + expected);
+			throw new IOException("The preset's datapack holds " + names + " instead of " + expected);
 		}
 	}
 
@@ -308,7 +321,7 @@ final class RealisticPublication {
 		/** Applies the selected packs; {@code completion} runs once on the client thread, with null when the real reload succeeded. */
 		void apply(boolean forceReload, Consumer<Throwable> completion);
 
-		/** Writes the seed the result was computed for into the create-world seed box. */
+		/** Writes the seed of the editor, with REALISTIC the one the result was computed for, into the create-world seed box. */
 		void writeSeed(long seed);
 
 		/** Shows the editor again with the failure; {@code notReady} when Done found no current result. */
@@ -326,12 +339,5 @@ final class RealisticPublication {
 		boolean add(String id);
 
 		void select(Collection<String> ids);
-
-		/** Selects a pack whose file was just written. True when it was selected before: Create World then sees no change and loads the new file only when told to. */
-		default boolean selectWritten(String id) throws IOException {
-			if (this.add(id)) return false;
-			if (!this.selected().contains(id)) throw new IOException("Generated ReTerraForged datapack could not be selected: " + id);
-			return true;
-		}
 	}
 }

@@ -1,6 +1,9 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.v2;
 
-/** The dry bar and its neighbouring shoal meet at zero width. Only narrow them, so island clearances still hold. */
+/**
+ * Sand on a bank runs out to nothing at both ends, the dry bar and the shoal under water alike, and the two meet at zero width. A spit
+ * below a join has a shape of its own. Only narrow them, so island clearances still hold.
+ */
 final class RiverBarEnds {
     private RiverBarEnds() {}
 
@@ -10,8 +13,10 @@ final class RiverBarEnds {
         taper(table.barRight, table.causes, RiverTable.CAUSE_RIGHT_SHIFT, first, end, length);
     }
 
-    private static boolean exposed(byte[] causes, int row, int shift) {
-        return ((causes[row] >> shift) & 15) == RiverTable.CAUSE_BAR;
+    /** {@link RiverTable#CAUSE_BAR} for a dry bar, {@link RiverTable#CAUSE_SPIT} for a spit, else a shoal. */
+    private static int form(byte[] causes, int row, int shift) {
+        int cause = causes[row] >> shift & 15;
+        return cause == RiverTable.CAUSE_BAR || cause == RiverTable.CAUSE_SPIT ? cause : RiverTable.CAUSE_NONE;
     }
 
     private static void taper(byte[] widths, byte[] causes, int shift, int first, int end, double length) {
@@ -23,15 +28,18 @@ final class RiverBarEnds {
                 continue;
             }
             int start = row, peak = widths[row] & 255;
-            boolean dry = exposed(causes, row++, shift);
-            while (row < end && widths[row] != 0 && exposed(causes, row, shift) == dry) {
+            int form = form(causes, row++, shift);
+            while (row < end && widths[row] != 0 && form(causes, row, shift) == form) {
                 peak = Math.max(peak, widths[row++] & 255);
             }
-            boolean before = start > first && exposed(causes, start - 1, shift);
-            boolean after = row < end && exposed(causes, row, shift);
-            if (!dry && !before && !after) continue;
-            double from = before ? (start - first) * step : dry ? (start - first - 1) * step : Double.NEGATIVE_INFINITY;
-            double to = after ? (row - first - 1) * step : dry ? Math.min(length, (row - first) * step) : Double.POSITIVE_INFINITY;
+            if (form == RiverTable.CAUSE_SPIT) continue;
+            // Where a shoal touches a dry bar, it is gone in its own last row and the bar in the first row beyond. Every other end lies one
+            // row outside.
+            boolean shoal = form == RiverTable.CAUSE_NONE;
+            boolean before = shoal && start > first && form(causes, start - 1, shift) == RiverTable.CAUSE_BAR;
+            boolean after = shoal && row < end && form(causes, row, shift) == RiverTable.CAUSE_BAR;
+            double from = (before ? start - first : start - first - 1) * step;
+            double to = after ? (row - first - 1) * step : Math.min(length, (row - first) * step);
             double run = Math.max(2 * step, 2 * peak * RiverTable.FINE_BLOCKS);
             for (int i = start; i < row; i++) {
                 double at = Math.min(length, (i - first) * step);

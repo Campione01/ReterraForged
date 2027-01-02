@@ -5,6 +5,8 @@ import java.util.function.IntPredicate;
 import org.jetbrains.annotations.Nullable;
 
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.cell.CellPopulator;
+import raccoonman.reterraforged.world.worldgen.cell.heightmap.Heightmap;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.PendingTile;
 
 /**
@@ -70,7 +72,8 @@ public interface FluvialOverlay {
 	 * Runs on owned nodes after Heightmap.applyTerrain and before climate and the tile filters. May set
 	 * {@link Cell#fluvialLandform}, the terrain type (RIVER on channels wide enough for the river biome, LAKE on lakes) and
 	 * {@link Cell#erosionMask} on every cell whose height {@link #compose} will set absolutely, so the filters leave those cells
-	 * alone, all through {@link FluvialMarks}. May also supply water geometry without changing the filter input, as for narrow
+	 * alone, all through {@link FluvialMarks}. A cell of a lake whose floor compose takes from the filtered ground stays open to
+	 * them. May also supply water geometry without changing the filter input, as for narrow
 	 * rills. Never writes height or riverMask. Both paths call it on the same applyTerrain result, so they mark alike.
 	 */
 	void mark(Cell cell, float x, float z);
@@ -95,6 +98,23 @@ public interface FluvialOverlay {
 	/** {@link #mark(Cell, float, float)} with the scratch of {@link #newScratch()}. */
 	default void mark(Cell cell, float x, float z, Object scratch) {
 		this.mark(cell, x, z);
+	}
+
+	/** An owned column of a structure piece. Older views may forward only mark and compose. */
+	default boolean wetsFootprint(Cell cell, int x, int z, Object scratch, @Nullable CellPopulator incoming) {
+		cell.fluvialFlags = FluvialMarks.CHECK_LAKE;
+		this.mark(cell, x, z, scratch);
+		// An unrelated overlay can leave the probe untouched.
+		if (cell.fluvialFlags == FluvialMarks.CHECK_LAKE) cell.fluvialFlags = 0;
+		if ((cell.fluvialFlags & FluvialMarks.NEAR_LAKE) != 0) {
+			// Discard the probe's divide at height zero. Forward both reads through
+			// this view so the owner's scratch never crosses the wrapper boundary.
+			cell.reset();
+			if (incoming != null) incoming.apply(cell, x, z);
+			this.mark(cell, x, z, scratch);
+			this.compose(cell, x, z, scratch);
+		}
+		return FluvialLandform.holdsWater(cell.fluvialLandform);
 	}
 
 	/**
@@ -156,6 +176,16 @@ public interface FluvialOverlay {
 	/** Current of a planned open channel. Water Y is the planned top block, place the column's reach. Same scratch as riverFlow. */
 	default byte plannedRiverFlow(int x, int z, int waterY, int place, Object scratch) {
 		return this.riverFlow(x, z, scratch);
+	}
+
+	/** Published ice column, or zero on uncovered ground. Does not open a terrain tile. */
+	default long glacier(int x, int z) {
+		return 0;
+	}
+
+	/** Aquatic plant exclusion at a glacier lake and its three-block margin. The reader uses the incoming land at divides. */
+	default boolean iceLake(int x, int z, Heightmap map) {
+		return false;
 	}
 
 	/**

@@ -55,7 +55,7 @@ class DriverLoanTest {
                 assertFalse(solved.result.empty);
             }
             assertEquals(expected, solved.result.contentHash, () -> "lent " + preparation.lent + ", threads " + threads);
-            assertEquals(1, preparation.shores);
+            assertEquals(1, preparation.packs);
             // Lent columns take the place of three: rock, rain and the opening cover.
             if (lent) assertEquals(copies.get(threads) - 3L * Float.BYTES * preparation.input.rain.length, preparation.material);
             else copies.put(threads, preparation.material);
@@ -69,11 +69,11 @@ class DriverLoanTest {
         var preparation = new Preparation(true, 16, false);
         preparation.cancelAt = 0.5;
         assertThrows(CancellationException.class, () -> HydrologySolver.solveForPublication(preparation.input));
-        assertEquals(0, preparation.shores);
+        assertEquals(0, preparation.packs);
         preparation.assertSampledDrivers();
         preparation.cancelAt = Double.POSITIVE_INFINITY;
         preparation.cancelled = false;
-        for (var failure : List.of(new IllegalStateException("no shore"), new Error("no shore"))) {
+        for (var failure : List.of(new IllegalStateException("not packed"), new Error("not packed"))) {
             preparation.failure = failure;
             assertSame(failure, assertThrows(failure.getClass(), () -> HydrologySolver.solveForPublication(preparation.input)));
             preparation.assertSampledDrivers();
@@ -96,12 +96,12 @@ class DriverLoanTest {
         var preparation = new Preparation(true, 16, false);
         preparation.failure = new Q4PlacementGate.PackedRefusal("no packed lake");
         var input = preparation.input.withQ4Placement(new NoLakes(), (reader, window, control) -> { throw new AssertionError("no lake"); }, 0, () -> {
-            assertEquals(1, preparation.shores);
+            assertEquals(1, preparation.packs);
             preparation.assertSampledDrivers();
             preparation.failure = null;
         });
         var solved = HydrologySolver.solveForPublication(input);
-        assertEquals(2, preparation.shores);
+        assertEquals(2, preparation.packs);
         preparation.assertSampledDrivers();
         assertEquals(HydrologySolver.solveForPublication(new Preparation(false, 1, false).input).result.contentHash, solved.result.contentHash);
     }
@@ -110,7 +110,7 @@ class DriverLoanTest {
         var preparation = new Preparation(true, 1, true);
         preparation.lent = false;
         var solved = HydrologySolver.solveForPublication(preparation.input);
-        assertEquals(1, preparation.shores);
+        assertEquals(1, preparation.packs);
         assertNotNull(solved.state.kRock);
         assertNotNull(solved.state.rain);
         preparation.assertSampledDrivers();
@@ -130,7 +130,7 @@ class DriverLoanTest {
         volatile boolean cancelled;
         double cancelAt = Double.POSITIVE_INFINITY;
         Throwable failure;
-        int shores, routes;
+        int packs, routes;
         long material;
         ErosionState state;
         EpochDrainage topology;
@@ -172,7 +172,7 @@ class DriverLoanTest {
                 this.flow = (RegularFlow) flow;
                 routes++;
                 return List.of();
-            }, 16, (reader, state, control) -> shore(state), (form, state, control) -> finish());
+            }, 16, (form, state, control) -> finish());
             var parameters = ErosionParameters.builder().set("epochFlow", "true").set("steps", "15").set("threads", Integer.toString(threads))
                 .set("upliftFactor", "0.4").set("upliftSteps", "6").set("sediment", "true").set("captureBudget", "0").set("beltPlaneMax", "4").build();
             var prepared = new HydrologyInput(0, 0, spacing, side, side, 63.3, island.terrain, island.kinds, owned,
@@ -188,11 +188,12 @@ class DriverLoanTest {
         /** Changes the island before it is sampled. */
         void shape(BorrowedTerrainTest.Island island) {}
 
-        void atShore() {}
+        /** The form is packed, and nothing of the solve has been given back for the survey. */
+        void atPack() {}
 
-        private LakeShoreRefinement shore(ErosionState state) {
-            shores++;
-            atShore();
+        private void packed() {
+            packs++;
+            atPack();
             if (failure instanceof Error error) throw error;
             if (failure != null) throw (RuntimeException) failure;
             material = ErosionSolver.publicationMaterial(state);
@@ -203,7 +204,6 @@ class DriverLoanTest {
                 assertFalse(Arrays.equals(rock, bits(input.erodibility)), "the solve never worked in the lent column");
                 assertThrows(IllegalStateException.class, () -> HydrologySolver.solveForPublication(input));
             }
-            return null;
         }
 
         BlockFacts finish() { return BlockFacts.EMPTY; }
@@ -217,6 +217,7 @@ class DriverLoanTest {
 
         @Override public void progress(String stage, double fraction) {
             cancelled = stage.equals("erosion") && fraction >= cancelAt;
+            if (stage.equals("stored form") && fraction == 1.0) packed();
         }
     }
 }

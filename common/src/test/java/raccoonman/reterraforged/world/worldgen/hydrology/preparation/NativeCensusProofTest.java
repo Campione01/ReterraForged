@@ -3,6 +3,7 @@ package raccoonman.reterraforged.world.worldgen.hydrology.preparation;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
@@ -10,10 +11,13 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
 import java.util.function.IntConsumer;
 
+import net.minecraft.core.BlockPos;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
+import raccoonman.reterraforged.data.worldgen.preset.settings.Presets;
+import raccoonman.reterraforged.data.worldgen.preset.settings.StratovolcanoSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQuality;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
@@ -142,6 +146,46 @@ class NativeCensusProofTest {
 		} finally {
 			world.close();
 		}
+	}
+
+	@Test
+	void anIslandThatOnlyAConeRaisesFromTheSeaIsComputed() {
+		var preset = Presets.makeRTFDefault().forNewWorld();
+		preset.rivers().hydrologyMode = HydrologyMode.REALISTIC;
+		preset.fluvialErosion().quality = FluvialQuality.DRAFT;
+		preset.fluvialErosion().fastMode = false;
+		var settings = preset.terrain().stratovolcano;
+		settings.footprintScale = StratovolcanoSettings.MIN_FOOTPRINT_SCALE;
+		settings.chance = 0;
+		settings.oceanicChance = settings.activeCraterChance = 1;
+		var noises = TestContexts.noise(preset);
+		BlockPos flank = null;
+		var world = GeneratorContext.makeUncached(preset, noises, 42, 3, 0, 2, null);
+		try {
+			var map = world.generator.getHeightmap();
+			// The rows of the grid are wider apart than two footprints.
+			for (int x = -40_000; x < 40_000 && flank == null; x += 2_000) {
+				var vent = map.volcanoes().liveNear(x, 0, 1_000);
+				if (vent == null) continue;
+				int reach = Math.round(30 * vent.rim());
+				boolean open = true;
+				for (int i = 0; i < 9; i++) {
+					open &= map.continent().getEdgeValue(vent.x() + (i % 3 - 1) * reach, vent.z() + (i / 3 - 1) * reach) < map.controlPoints().deepOcean;
+				}
+				if (open) flank = new BlockPos(Math.round(vent.x() + 3 * vent.rim()), 0, vent.z());
+			}
+		} finally {
+			world.close();
+		}
+		assertNotNull(flank, "a vent far from any other land");
+		var preparation = new LandmassPreparation(preset, noises, 42, () -> 2L << 30);
+		var work = PreparationWork.fixed(4, Thread.NORM_PRIORITY - 1, () -> false);
+		var island = assertInstanceOf(LandmassPreparation.Resolved.class, preparation.resolve(flank, work)).descriptor();
+		var plan = assertInstanceOf(LandmassPreparation.Plan.class, preparation.plan(island, new LandmassPreparation.Named(FluvialQuality.DRAFT)));
+		// RegularCensusRows refuses a node of land whose support holds no column of land.
+		var outcome = preparation.compute(plan, work);
+		var computed = assertInstanceOf(LandmassPreparation.Computed.class, outcome, () -> "" + outcome);
+		assertTrue(computed.ownership().owns(flank.getX(), flank.getZ()));
 	}
 
 	@Test

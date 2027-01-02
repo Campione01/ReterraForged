@@ -823,7 +823,7 @@ public final class LakeEvolution {
         int deepest = comp[0];
         for (int t = 1; t < size; t++) if (st.bedAt(comp[t]) < st.bedAt(deepest)) deepest = comp[t];
         if (shapeScratch == null) shapeScratch = new LakeShape.Scratch(lattice.size);
-        return LakeShape.measure(lattice, st::bedAt, deepest, level, st.lakeId::get, Integer.MAX_VALUE, shapeScratch).arms;
+        return LakeShape.measure(lattice, st::bedAt, deepest, level, st.lakeId::get, Integer.MAX_VALUE, shapeScratch).shapingArms;
     }
 
     /**
@@ -838,6 +838,7 @@ public final class LakeEvolution {
             int deepest = comp[0];
             for (int t = 1; t < kept; t++) if (st.bedAt(comp[t]) < st.bedAt(deepest)) deepest = comp[t];
             java.util.List<int[]> arms = LakeShape.arms(lattice, st::bedAt, deepest, level, st.lakeId::get, Integer.MAX_VALUE, shapeScratch);
+            arms.removeIf(arm -> arm.length < LakeShape.MIN_ARM_NODES);
             if (arms.size() <= p.lakeMaxArms) break;
             arms.sort((a, b) -> {
                 float da = level - minBed(st, a);

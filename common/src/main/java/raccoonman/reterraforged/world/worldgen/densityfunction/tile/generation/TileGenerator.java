@@ -25,6 +25,7 @@ import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialMarks;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialQueryOrigin;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialScratch;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialTile;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Heightmap;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.TerrainBatch;
 import raccoonman.reterraforged.world.worldgen.cell.rivermap.Rivermap;
@@ -208,9 +209,12 @@ public class TileGenerator {
 		if (HydrologySearch.reading(this.overlay) != HydrologySearch.Reading.UNFILTERED) {
 			throw new IllegalStateException("Bank confirmation needs the resident search view");
 		}
-		try (Tile tile = this.filteredBase(tileX, tileZ, this.overlay, HydrologySearch::checkTime, null)) {
-			this.composeWithOverlay(tile, this.overlay, false, 1, 0, 0);
+		FluvialOverlay view = this.overlay instanceof FluvialTile.Source source ? source.forTile(this.tileSizeChunks.total()) : this.overlay;
+		try (Tile tile = this.filteredBase(tileX, tileZ, view, HydrologySearch::checkTime, null)) {
+			this.composeWithOverlay(tile, view, false, 1, 0, 0);
 			return BiomePatches.prepare(tile, this.heightmap, this.overlay);
+		} finally {
+			if (view != this.overlay && view instanceof FluvialTile layer) layer.finish();
 		}
 	}
 
@@ -228,7 +232,13 @@ public class TileGenerator {
 					try {
 						int maxX = Math.min(total, chunkX + this.batchSize);
 						int maxZ = Math.min(total, chunkZ + this.batchSize);
-						this.fill(tile, placement, chunkX, chunkZ, maxX, maxZ, false, 1.0F, 0.0F, 0.0F);
+						FluvialOverlay batch = this.overlay != null && placement != this.overlay && placement instanceof FluvialTile view
+							? view.forFill() : placement;
+						try {
+							this.fill(tile, batch, chunkX, chunkZ, maxX, maxZ, false, 1.0F, 0.0F, 0.0F);
+						} finally {
+							if (batch != placement && batch instanceof FluvialTile layer) layer.finish();
+						}
 					} finally {
 						CellSampler.clearThreadLocalCache();
 					}
@@ -267,10 +277,10 @@ public class TileGenerator {
 				throw failure;
 			}
 		}
-		FluvialOverlay overlay = read.overlay();
-
 		CompletableFuture<?>[] futures = new CompletableFuture<?>[this.batchCount * this.batchCount];
+		FluvialOverlay overlay;
 		try {
+			overlay = read.view();
 			if (!zoomed && overlay != null) tile.prepareBarLinks();
 			for (int batchZ = 0; batchZ < this.batchCount; batchZ++) {
 				for (int batchX = 0; batchX < this.batchCount; batchX++) {
@@ -282,7 +292,12 @@ public class TileGenerator {
 							int maxX = Math.min(this.tileSizeChunks.total(), chunkX + this.batchSize);
 							int maxZ = Math.min(this.tileSizeChunks.total(), chunkZ + this.batchSize);
 							tile.open();
-							this.fill(tile, overlay, chunkX, chunkZ, maxX, maxZ, zoomed, zoom, translateX, translateZ);
+							FluvialOverlay batch = !zoomed && overlay instanceof FluvialTile view ? view.forFill() : overlay;
+							try {
+								this.fill(tile, batch, chunkX, chunkZ, maxX, maxZ, zoomed, zoom, translateX, translateZ);
+							} finally {
+								if (batch != overlay && batch instanceof FluvialTile layer) layer.finish();
+							}
 							if (this.farView) FluvialQueryOrigin.checkInterrupted();
 						} finally {
 							CellSampler.clearThreadLocalCache();
@@ -311,7 +326,7 @@ public class TileGenerator {
 				if (overlay != null) {
 					this.composeWithOverlay(tile, overlay, zoomed, zoom, translateX, translateZ);
 					if (this.heightmap.levels().biomeRules.sites() && !zoomed && this.heightmap.managedLand() != null) {
-						tile.setSites(BiomePatches.prepare(tile, this.heightmap, overlay));
+						tile.setSites(BiomePatches.prepare(tile, this.heightmap, read.overlay()));
 					}
 				}
 				if (!zoomed && this.heightmap.managedLand() != null) tile.setSnowCaps(SnowCaps.of(tile, this.heightmap.levels()));
@@ -334,11 +349,15 @@ public class TileGenerator {
 	}
 
 	// The overlay for one tile: null without an overlay (the only cost of REALISTIC off) or when it owns nothing near the tile.
-	private record OverlayRead(@Nullable FluvialOverlay overlay, @Nullable FluvialOverlay.ReadLease lease) {
-		private static final OverlayRead NONE = new OverlayRead(null, null);
+	private record OverlayRead(@Nullable FluvialOverlay overlay, @Nullable FluvialOverlay.ReadLease lease, @Nullable FluvialOverlay view) {
+		private static final OverlayRead NONE = new OverlayRead(null, null, null);
 
 		void close() {
-			if (this.lease != null) this.lease.close();
+			try {
+				if (this.view != this.overlay && this.view instanceof FluvialTile layer) layer.finish();
+			} finally {
+				if (this.lease != null) this.lease.close();
+			}
 		}
 	}
 
@@ -362,8 +381,10 @@ public class TileGenerator {
 			boolean touched = overlay.intersects(x0, z0, x1, z1, request);
 			if (this.farView) FluvialQueryOrigin.checkInterrupted();
 			if (!touched) return OverlayRead.NONE;
+			FluvialOverlay view = !zoomed && overlay instanceof FluvialTile.Source source
+				? source.forTile(this.tileSizeChunks.total()) : overlay;
 			retained = true;
-			return new OverlayRead(overlay, lease);
+			return new OverlayRead(overlay, lease, view);
 		} finally {
 			if (!retained) lease.close();
 		}
@@ -395,7 +416,8 @@ public class TileGenerator {
 					for (int i = 0; i < lane.cells.length; i++) {
 						float worldX = lane.x[i], worldZ = lane.z[i];
 						Cell cell = lane.cells[i];
-						boolean owned = overlay != null && overlay.owns(worldX, worldZ);
+						boolean owned = overlay instanceof FluvialTile view
+							? view.selectForMark(worldX, worldZ, cX, cZ, i) : overlay != null && overlay.owns(worldX, worldZ);
 						rivers = shape(this.heightmap, overlay, cell, worldX, worldZ, owned, scratch, rivers);
 						climate.applyClimate(cell, worldX, worldZ, true);
 						if (owned) FluvialMarks.afterClimate(overlay, cell, this.heightmap, worldX, worldZ);
@@ -454,7 +476,7 @@ public class TileGenerator {
 					this.cells[i] = chunk.getCell(dx, dz);
 				}
 			}
-			this.batch.filters(this.cells, this.x, this.z, this.cells.length);
+			this.batch.chunkFilters(this.cells, this.x, this.z);
 		}
 
 		void reset() {
@@ -510,10 +532,12 @@ public class TileGenerator {
 				int blockZ = originZ + z;
 				float worldX = zoomed ? blockX * zoom + translateX : blockX;
 				float worldZ = zoomed ? blockZ * zoom + translateZ : blockZ;
-				if (overlay.owns(worldX, worldZ)) {
+				if (overlay instanceof FluvialTile view
+						? view.selectForPlacement(x, z, worldX, worldZ) : overlay.owns(worldX, worldZ)) {
 					int index = size.indexOf(x, z);
 					if (steps != null) steps.column(index);
 					Cell cell = cells[index];
+					if (this.heightmap.liveCrater(cell, worldX, worldZ)) continue;
 					changed |= this.marksShores ? overlay.composeWithShores(cell, worldX, worldZ, scratch) : overlay.compose(cell, worldX, worldZ, scratch);
 					if (!zoomed && this.heightmap.levels().riverFaceCover && RiverCover.needsPatch(cell)) {
 						if (beach == null) beach = new BeachPatch();
@@ -588,7 +612,7 @@ public class TileGenerator {
 			heightmap.applyClimate(other, x, z, true);
 			FluvialMarks.afterClimate(overlay, other, heightmap, x, z);
 			heightmap.finishTerrain(other, x, z);
-			overlay.compose(other, x, z, scratch);
+			if (!heightmap.liveCrater(other, x, z)) overlay.compose(other, x, z, scratch);
 			return other;
 		}
 

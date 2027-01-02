@@ -73,7 +73,8 @@ class CourseLand implements PlanformLand {
 
     @Override public double width(int q) { return widths[q]; }
     @Override public boolean pinned(int q) { return held.get(q); }
-    @Override public boolean mayMove(int q) { return freeLeft[q] + freeRight[q] > 0 && widths[q] >= parameters.minWidth; }
+    /** A brook moves as a river does: what holds it is ground, rock and slope, not its size. */
+    @Override public boolean mayMove(int q) { return freeLeft[q] + freeRight[q] > 0; }
     @Override public double[] junctions() { return NONE; }
     @Override public double looseness(double floodplain) { return 1; }
 
@@ -85,9 +86,8 @@ class CourseLand implements PlanformLand {
         if (!mayMove(q) || pinned(q)) return 0;
         double w = width(q);
         double gentle = Planform.smooth((0.015 - slope) / 0.003);
-        double wide = ChannelNetwork.clamp01((w - 0.75 * parameters.minWidth) / (0.5 * parameters.minWidth));
         double belt = Planform.smooth((freeLeft[q] + freeRight[q]) / (2 * w));
-        return gentle * wide * softness(q) * belt;
+        return gentle * softness(q) * belt;
     }
 
     @Override public double floor(int q, double ux, double uz) {

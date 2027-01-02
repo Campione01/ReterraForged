@@ -38,7 +38,7 @@ public final class CanonicalLandmassResolver {
 	/**
 	 * A scope's allowance, included in every requirement it reports. With 262,144 entries, the six-word
 	 * terrain snapshots and the primitive tables even through rehash fit in 16 MiB, the coarse memo in 7.
-	 * The last MiB covers the subgrid search and one caller's {@link FloodSamples} batch.
+	 * The last MiB covers the subgrid search, one caller's {@link FloodSamples} batch and its discovery cell batch.
 	 */
 	public static final long SCOPE_MEMO_BYTES = 24L << 20;
 	private static final int[][] COARSE_NEIGHBORS = {{0, -1}, {-1, 0}, {1, 0}, {0, 1}, {-1, -1}, {1, -1}, {-1, 1}, {1, 1}};
@@ -364,7 +364,7 @@ public final class CanonicalLandmassResolver {
 		/** The callback decides ownership of the aligned samples the search reaches; misses may be null. */
 		public @Nullable LandProjection projectKnownLand(int x, int z, SubgridLandSearch.OwnedSite owned,
 			@Nullable Consumer<SubgridMiss> misses) {
-			var witness = this.witnessForKnownLand(x, z, owned, true);
+			var witness = this.witnessForKnownLand(x, z, owned, true, this.memo);
 			if (witness instanceof LandProjection projection) return projection;
 			if (misses != null) misses.accept(witness == null ? SubgridMiss.CLOSED_UNOWNED : SubgridMiss.CONNECTED_BEYOND_LIMIT);
 			return null;
@@ -372,16 +372,22 @@ public final class CanonicalLandmassResolver {
 
 		/** The predicate recognizes every canonical owner. A distant witness identifies the terrain's island after a bounded miss. */
 		public @Nullable LandWitness witnessForKnownLand(int x, int z, SubgridLandSearch.OwnedSite owned) {
-			return this.witnessForKnownLand(x, z, owned, false);
+			return this.witnessForKnownLand(x, z, owned, false, this.memo);
 		}
 
-		private @Nullable LandWitness witnessForKnownLand(int x, int z, SubgridLandSearch.OwnedSite owned, boolean legacyProjection) {
+		/** The cell and its attachment paths need only LAND. The topology keeps its independent, full terrain memo. */
+		public @Nullable LandWitness witnessForKnownLand(int x, int z, SubgridLandSearch.OwnedSite owned, TerrainSurfaceSampler land) {
+			return this.witnessForKnownLand(x, z, owned, false, land);
+		}
+
+		private @Nullable LandWitness witnessForKnownLand(int x, int z, SubgridLandSearch.OwnedSite owned,
+			boolean legacyProjection, TerrainSurfaceSampler terrain) {
 			check(this.request);
 			int sx = nearestFine(x), sz = nearestFine(z);
 			if (sx == x && sz == z) return new LandProjection(sx, sz, 0);
-			this.memo.sample(sx, sz, this.sample);
+			terrain.sample(sx, sz, this.sample);
 			boolean nearestIsLand = this.sample.land();
-			if (nearestIsLand && (cardinalWitness(x, z, sx, sz, true) || cardinalWitness(x, z, sx, sz, false))) {
+			if (nearestIsLand && (cardinalWitness(terrain, x, z, sx, sz, true) || cardinalWitness(terrain, x, z, sx, sz, false))) {
 				return new LandProjection(sx, sz, 0);
 			}
 			var refusal = this.cache.refused.find(RefusedLand.Grid.RAW, limits, x, z);
@@ -391,23 +397,23 @@ public final class CanonicalLandmassResolver {
 				throw refusal.failure(x, z);
 			}
 			if (this.subgrid == null) this.subgrid = new SubgridLandSearch();
-			var searched = this.subgrid.findDetailed(x, z, this.memo, owned, this.request.cancelled());
+			var searched = this.subgrid.findDetailed(x, z, terrain, owned, this.request.cancelled());
 			var hit = searched.hit();
 			if (hit != null) return new LandProjection(hit.x(), hit.z(), hit.steps());
 			// A naturally exhausted search has already closed a small raw component. A capped search has not.
 			if (searched.completedSteps() == SubgridLandSearch.MAX_STEPS) {
-				return SubgridLandComponent.close(x, z, nearestIsLand, this.memo, owned, this.request.cancelled(), limits, this::need, this.cache.refused);
+				return SubgridLandComponent.close(x, z, nearestIsLand, terrain, owned, this.request.cancelled(), limits, this::need, this.cache.refused);
 			}
 			return null;
 		}
 
-		private boolean cardinalWitness(int x, int z, int sx, int sz, boolean xFirst) {
+		private boolean cardinalWitness(TerrainSurfaceSampler terrain, int x, int z, int sx, int sz, boolean xFirst) {
 			int xStep = Integer.compare(sx, x), zStep = Integer.compare(sz, z);
 			while (x != sx || z != sz) {
 				if (x != sx && (xFirst || z == sz)) x += xStep;
 				else z += zStep;
 				if (x == sx && z == sz) return true;
-				this.memo.sample(x, z, this.sample);
+				terrain.sample(x, z, this.sample);
 				if (!this.sample.land()) return false;
 			}
 			return true;

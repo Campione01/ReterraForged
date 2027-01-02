@@ -15,6 +15,7 @@ import net.minecraft.client.gui.screens.inventory.tooltip.DefaultTooltipPosition
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.FormattedCharSequence;
 import raccoonman.reterraforged.client.data.RTFTranslationKeys;
+import raccoonman.reterraforged.client.gui.fluvialui.FluvialText;
 import raccoonman.reterraforged.data.worldgen.preset.settings.SpawnType;
 import raccoonman.reterraforged.data.worldgen.preset.settings.WorldSettings;
 
@@ -25,6 +26,7 @@ final class PreviewInfo {
 	private static final int NOTICE_COLOR = 0xF7D26A;
 	private static final String BETWEEN = " \u00B7 ";
 	private static final int GAP = 6;
+	private static final int GLYPH = 8;
 	/** The game puts a tooltip's text this much above the place it is asked for; this one begins 4 below the pointer. */
 	private static final int BELOW_POINTER = 12 + 4;
 
@@ -73,12 +75,19 @@ final class PreviewInfo {
 
 	/**
 	 * The value has its name in front of it, unless it is the name of a biome. Without room for all, the terrain goes first, which a view of its
-	 * own shows, then the biome with its mod goes beside the pointer. The coordinates always stay.
+	 * own shows, then the biome with its mod goes beside the pointer. The coordinates always stay. The atlas begins with the biome and has the
+	 * height too.
 	 */
 	static PlaceLine place(RenderMode view, PreviewCanvas.Place place, int room, ToIntFunction<String> width) {
 		String at = "(" + place.worldX() + ", " + place.worldZ() + ")";
 		String value = value(view, place);
 		boolean mods = view == RenderMode.BIOME_MOD;
+		if (view == RenderMode.ATLAS) {
+			String height = name(RTFTranslationKeys.GUI_LABEL_PREVIEW_HEIGHT) + " " + place.height();
+			for (String line : List.of(joined(value, place.terrain(), height, at), joined(value, height, at))) {
+				if (width.applyAsInt(line) <= room) return new PlaceLine(line, List.of());
+			}
+		}
 		String whole = mods ? joined(value, place.mod(), at) : joined(place.terrain(), value, at);
 		if (width.applyAsInt(whole) <= room) return new PlaceLine(whole, List.of());
 		String shorter = joined(value.isEmpty() && !mods ? place.terrain() : value, at);
@@ -125,8 +134,45 @@ final class PreviewInfo {
 		} else {
 			graphics.drawString(font, area(span, width - font.width(spawn) - GAP, font::width), left, y, VIEW_COLOR);
 			graphics.drawString(font, spawn, left + width - font.width(spawn), y, VIEW_COLOR);
-			if (second != null) graphics.drawString(font, second, left, y + EditorLayout.INFO_STEP, secondColor);
+			if (second != null) graphics.drawString(font, second, left, y + layout.infoStep(), secondColor);
 		}
+		if (under != null && !under.beside().isEmpty()) showNames(screen, under.beside());
+	}
+
+	/** The area of the flat preview of a pair. */
+	static String flatArea(int span) {
+		return span == 0 ? "" : Component.translatable(RTFTranslationKeys.GUI_PREVIEW_AREA_2D, String.valueOf(span), String.valueOf(span)).getString();
+	}
+
+	/** That of the 3D one. {@code quarters}: how far it is turned, see {@link TurnButton#direction}. */
+	static String solidArea(int span, int quarters) {
+		return span == 0 ? "" : Component.translatable(RTFTranslationKeys.GUI_PREVIEW_AREA_3D, String.valueOf(span), String.valueOf(span), TurnButton.direction(quarters)).getString();
+	}
+
+	/** The spawn beside the seed of a pair: with its name, without it, or cut where even that has no room. */
+	static String spawnBeside(WorldSettings.Properties properties, int room, ToIntFunction<String> width) {
+		String whole = spawn(properties);
+		return width.applyAsInt(whole) <= room ? whole : FluvialText.fit(width, spawnPlace(properties), room);
+	}
+
+	/**
+	 * The text around two previews: the area below each, the spawn on the right of the row of the seed, and one line for both below.
+	 *
+	 * @param view that of the preview under the mouse
+	 * @param spawnRoom what the row of the seed has left beside the seed and Fit Island
+	 * @param notice what the settings need, while there is something
+	 * @param place null while the mouse is not on the land
+	 */
+	static void drawPair(GuiGraphics graphics, Font font, Screen screen, EditorLayout layout, RenderMode view, int flatSpan, int solidSpan, int quarters,
+		WorldSettings.Properties properties, int spawnRoom, @Nullable Component notice, @Nullable PreviewCanvas.Place place) {
+		int left = layout.sideX(), width = layout.sideWidth(), y = layout.infoY();
+		graphics.drawString(font, flatArea(flatSpan), left, y, VIEW_COLOR);
+		graphics.drawString(font, solidArea(solidSpan, quarters), layout.pair().solidX(), y, VIEW_COLOR);
+		String spawn = spawnBeside(properties, spawnRoom, font::width);
+		graphics.drawString(font, spawn, left + width - font.width(spawn), layout.seedY() + (EditorLayout.CONTROL_HEIGHT - GLYPH) / 2, VIEW_COLOR);
+		PlaceLine under = place == null ? null : place(view, place, width, font::width);
+		if (under != null) graphics.drawString(font, under.text(), left, y + layout.infoStep(), PLACE_COLOR);
+		else if (notice != null) graphics.drawString(font, notice, left, y + layout.infoStep(), NOTICE_COLOR);
 		if (under != null && !under.beside().isEmpty()) showNames(screen, under.beside());
 	}
 

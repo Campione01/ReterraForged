@@ -141,7 +141,12 @@ class BankSectionReadTest {
         var vectors = ChannelVectors.of(new int[]{0, n, n + small}, x, z, water, depth, width, new int[]{2, 1}, new int[]{-1, -1},
             new byte[]{ChannelVectors.END_OCEAN, ChannelVectors.END_OCEAN}, new float[0], new int[0], -64, -64, 4, 4, offsets, pairs);
         var form = new StoredForm(new Header(VERSION, -64, -64, 8, 16, 16, 63, rp), new Tile[]{tile(-1)}, vectors);
-        return new FluvialReader(uneven ? form.withRiverTable(RiverSectionTest.uneven(vectors)) : form);
+        if (uneven) {
+            form = form.withRiverTable(RiverSectionTest.uneven(vectors));
+            // Attaching the table marks a copy of the read parameters with the current defaults.
+            form.header.read.softWaters = rp.softWaters;
+        }
+        return new FluvialReader(form);
     }
 
     /** A river along z = -10 that falls from 126 to 94 blocks at x = 0, and another one beside it, along {@code higherZ} at 138. */
@@ -270,12 +275,19 @@ class BankSectionReadTest {
     void banksOfDifferentHeightLeaveNoSegmentOut() {
         sectionOfAllSegments(false, true);
         sectionOfAllSegments(true, true);
+        sectionOfAllSegments(false, true, true);
+        sectionOfAllSegments(true, true, true);
     }
 
     private static void sectionOfAllSegments(boolean held, boolean uneven) {
+        sectionOfAllSegments(held, uneven, false);
+    }
+
+    private static void sectionOfAllSegments(boolean held, boolean uneven, boolean softWaters) {
         var rp = new ReadParameters();
         rp.c4Hydraulics = rp.confinedTerrainWrites = true;
         rp.heldBetweenRivers = held;
+        rp.softWaters = softWaters;
         try (var high = windingRivers(rp, 120, uneven); var low = windingRivers(rp, 100, uneven)) {
             var out = new BlockSample();
             var all = new BlockSample();
@@ -312,9 +324,10 @@ class BankSectionReadTest {
                         weights += weight;
                     }
                 }
-                String place = "block " + x + ", " + z;
-                assertEquals(nearestWater < 1, out.landform == BlockSample.CHANNEL, place);
-                if (nearestWater < 1) {
+                String place = "block " + x + ", " + z + ", held=" + held + ", softWaters=" + softWaters;
+                boolean channel = nearestWater < 1;
+                assertEquals(channel, out.landform == BlockSample.CHANNEL, place);
+                if (channel) {
                     wet++;
                     continue;
                 }

@@ -5,7 +5,6 @@ import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -25,36 +24,12 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class HybridPublicationTest {
-	@Test void exactTilesIncludeTheClosedShoreDiskAcrossNegativeCoordinates() {
-		var a = new LakeShoreRefinement.WetColumn(-2, -2, 75, 74, 76, 0);
-		var rows = List.of(a, a, new LakeShoreRefinement.WetColumn(3202, 2, 75, 74, 76, 0));
-		var grid = HybridPublication.ShoreGrid.enclosing(rows, 2, 32, SolveControl.NONE);
-		long[] bits = new long[grid.words()];
-		grid.index(rows, 2, 32, bits, SolveControl.NONE);
-		assertEquals(4, Arrays.stream(bits).map(Long::bitCount).sum());
-		assertTrue(grid.contains(bits, -1, -1));
-		assertTrue(grid.contains(bits, -1, 0));
-		assertTrue(grid.contains(bits, 0, -1));
-		assertTrue(grid.contains(bits, 100, 0));
-		assertFalse(grid.contains(bits, 0, 0));
-		assertFalse(grid.contains(bits, -2, 0));
-		assertFalse(grid.contains(bits, 101, -1));
-	}
-
 	private static SolveControl cancelAfter(int checks) {
 		return new SolveControl() {
 			int remaining = checks;
 			@Override public boolean cancelled() { return --remaining == 0; }
 			@Override public void progress(String stage, double fraction) {}
 		};
-	}
-
-	@Test void bothShorePassesPollAcrossDuplicateTileRuns() {
-		var shore = Collections.nCopies(8193, new LakeShoreRefinement.WetColumn(0, 0, 75, 74, 76, 0));
-		assertThrows(CancellationException.class, () -> HybridPublication.ShoreGrid.enclosing(shore, 2, 32, cancelAfter(2)));
-		var grid = HybridPublication.ShoreGrid.enclosing(shore, 2, 32, SolveControl.NONE);
-		assertEquals(1, grid.words());
-		assertThrows(CancellationException.class, () -> grid.index(shore, 2, 32, new long[1], cancelAfter(2)));
 	}
 
 	@Test void failedConstructionReturnsReservedAndAllocatedPartsSeparately() {
@@ -243,10 +218,10 @@ class HybridPublicationTest {
 	}
 
 	@Test @ResourceLock(Resources.SYSTEM_PROPERTIES)
-	void aColdEditRendersOnlyMissingLightEdges() {
+	void aColdEditRendersOnlyTheEdgesThatNobodyHasRead() {
 		TestContexts.bootstrapMinecraft();
 		var terrain = CanonicalWorldFixture.context(TestContexts.preset(), 42, (x, z) -> true, new AtomicInteger());
-		try (var reader = new FluvialReader(ExactProfileAssemblyTest.shoreChannel()); var pool = new RowParallel(2);
+		try (var reader = new FluvialReader(ExactProfileAssemblyTest.twoTileChannel()); var pool = new RowParallel(2);
 			 var scan = coldSurvey(terrain, pool)) {
 			scan.enableHybrid(terrain, reader);
 			scan.stage("PLAN");
@@ -257,43 +232,47 @@ class HybridPublicationTest {
 			var isolated = ExactProfileAssemblyTest.isolatedEdit(scan, 112, 16);
 			assertTrue(isolated.column(112, 16).overridesPlacement());
 			var cold = JsonParser.parseString(scan.metrics()).getAsJsonObject();
-			assertEquals(0, cold.get("dryPagePeakBytes").getAsLong());
-			assertEquals(0, cold.get("pageAllocations").getAsInt());
-			assertEquals(0, cold.get("requests").getAsInt());
+			assertEquals(1, cold.get("pageAllocations").getAsInt(), "all four edges are in the tile of the edit");
+			assertEquals(4, cold.get("storedColumns").getAsInt());
+			assertEquals(4, cold.get("requests").getAsInt());
 
-			// Only the west edge crosses the tile boundary. The second edit shares it and lacks its south neighbour.
+			// The west edge of the next one crosses the tile boundary. The third edit shares it and lacks its south neighbour.
 			ExactProfileAssemblyTest.isolatedEdit(scan, 96, 16);
 			scan.publishEdge(94, 16, HybridPublication.EAST | HybridPublication.SOUTH, true);
 			var mixed = JsonParser.parseString(scan.metrics()).getAsJsonObject();
 			assertEquals(0, mixed.get("generated").getAsInt());
-			assertEquals(2, mixed.get("storedColumns").getAsInt());
-			assertEquals(2, mixed.get("requests").getAsInt());
+			assertEquals(4, mixed.get("pageAllocations").getAsInt());
+			assertEquals(9, mixed.get("storedColumns").getAsInt());
+			assertEquals(9, mixed.get("requests").getAsInt());
 			var extra = scan.finish(BlockFacts.EMPTY, new NativeQ4Placement(terrain.levels));
-			assertEquals(2, extra.columns().size());
+			assertEquals(9, extra.columns().size());
 			assertNotNull(extra.column(95, 16));
 			assertNotNull(extra.column(94, 17));
+			assertNull(extra.column(112, 16), "an edit has its own centre");
 		} finally {
 			terrain.close();
 		}
 	}
 
 	@Test @ResourceLock(Resources.SYSTEM_PROPERTIES)
-	void aColdProfileIncludesTheDryBanksOfTheFirstFullTile() {
+	void aColdProfileIncludesTheDryBanksOfItsTiles() {
 		TestContexts.bootstrapMinecraft();
 		var terrain = CanonicalWorldFixture.context(TestContexts.preset(), 42, (x, z, cell, water) -> {
 			cell.height = 0.5F;
 			return true;
 		}, new AtomicInteger());
-		var form = ExactProfileAssemblyTest.shoreChannel();
-		try (var reader = new FluvialReader(form); var pool = new RowParallel(2); var scan = coldSurvey(terrain, pool)) {
-			scan.enableHybrid(terrain, reader);
-			ExactProfileAssemblyTest.measureShoreChannel(form, scan);
-			assertTrue(scan.batchProfiles());
-			var metrics = JsonParser.parseString(scan.metrics()).getAsJsonObject();
-			var measure = metrics.getAsJsonObject("stages").getAsJsonObject("MEASURE");
-			assertEquals(2, measure.get("generated").getAsInt());
-			assertEquals(2, measure.get("pageAllocations").getAsInt());
-			assertEquals(0, metrics.get("lookupLoads").getAsInt());
+		var form = ExactProfileAssemblyTest.twoTileChannel();
+		try (var reader = new FluvialReader(form); var pool = new RowParallel(2)) {
+			for (boolean hybrid : new boolean[]{false, true}) try (var scan = coldSurvey(terrain, pool)) {
+				if (hybrid) scan.enableHybrid(terrain, reader);
+				ExactProfileAssemblyTest.measureTwoTileChannel(form, scan);
+				assertTrue(scan.batchProfiles());
+				var metrics = JsonParser.parseString(scan.metrics()).getAsJsonObject();
+				var measure = metrics.getAsJsonObject("stages").getAsJsonObject("MEASURE");
+				assertEquals(hybrid ? 0 : 2, measure.get("generated").getAsInt(), "only the native way renders whole tiles");
+				assertEquals(2, measure.get("pageAllocations").getAsInt());
+				assertEquals(0, metrics.get("lookupLoads").getAsInt());
+			}
 		} finally {
 			terrain.close();
 		}
@@ -635,7 +614,7 @@ class HybridPublicationTest {
 				for (int i = 1; i <= 65; i++) assertTrue(Double.isFinite(scan.probeHeight(45 + i * 16, 6)));
 				assertTrue(Double.isFinite(scan.probeHeight(45, 6)));
 			}
-			assertEquals(0, scan.finiteCounts().requests(), "the empty shore set dispatches only LIGHT");
+			assertEquals(0, scan.finiteCounts().requests(), "a hybrid survey dispatches only LIGHT");
 			heights[5] = Double.doubleToRawLongBits(scan.height(45, 7));
 			scan.stage("MATERIAL");
 			var facts = scan.finish(BlockFacts.EMPTY, new NativeQ4Placement(terrain.levels));

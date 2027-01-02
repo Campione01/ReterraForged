@@ -4,6 +4,7 @@ package raccoonman.reterraforged.world.worldgen.hydrology.v2;
 final class RiverBedContact {
     private final FluvialReader profile;
     private final HydrologyInput.PaleRock rock;
+    private final BlockSample scratch = new BlockSample();
     private int chord;
 
     RiverBedContact(FluvialReader profile, HydrologyInput.PaleRock rock) {
@@ -29,7 +30,7 @@ final class RiverBedContact {
             int x = (int) Math.round(v.x[q] + t * ((double) v.x[q + 1] - v.x[q]));
             int z = (int) Math.round(v.z[q] + t * ((double) v.z[q + 1] - v.z[q]));
             double level = profile.effectiveLevel(q, t);
-            double bed = RiverSection.bed(profile, q, t, level, 0, x, z);
+            double bed = RiverSection.bed(profile, q, t, level, 0, x, z, scratch);
             if ((rock.below(x, z, (int) Math.floor(level), (int) Math.floor(bed)) & 1) != 0) return;
             if (at == length) break;
         }

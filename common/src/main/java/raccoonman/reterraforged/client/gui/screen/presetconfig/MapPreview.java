@@ -10,9 +10,10 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.renderer.texture.DynamicTexture;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.level.biome.Biome;
 import raccoonman.reterraforged.RTFCommon;
-import raccoonman.reterraforged.client.gui.fluvialui.FluvialCanvas;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialPreviewCoordinator;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.Tile;
 import raccoonman.reterraforged.world.worldgen.noise.NoiseUtil;
@@ -34,8 +35,8 @@ final class MapPreview extends PreviewCanvas {
 	@Override
 	void regenerate(boolean resize, ReadyPreviewHold hold) {
 		long generation = this.session.begin();
-		var request = this.panel.request();
-		PreviewView view = this.panel.view();
+		var request = this.panel.request(false);
+		PreviewView view = this.panel.view(false);
 		int sampleScale = this.sampleScale();
 		var frame = new PreviewFrame(null, view.centerX(), view.centerZ(), sampleScale, SIZE * sampleScale, 0.0F, PreviewHeights.of(request.preset().world().properties),
 			view.fit.fitted(), request.result() != null);
@@ -45,8 +46,8 @@ final class MapPreview extends PreviewCanvas {
 	}
 
 	private int sampleScale() {
-		double zoom = this.panel.zoom();
-		return this.panel.hydrology().realistic() ? this.panel.view().fit.span(zoom) / SIZE : PreviewScale.sampleScale(zoom);
+		double zoom = this.panel.zoom(false);
+		return this.panel.hydrology().realistic() ? this.panel.view(false).fit.span(zoom) / SIZE : PreviewScale.sampleScale(zoom);
 	}
 
 	@Override
@@ -78,10 +79,11 @@ final class MapPreview extends PreviewCanvas {
 	@Override
 	void redraw() {
 		if (this.frame == null) return;
-		RenderMode mode = this.panel.mode();
+		RenderMode mode = this.panel.mode(false);
 		ReadyPreviewFacts.Grid grid = this.shownFacts();
 		ReadyPreviewFacts.Grid facts = grid != null && grid.colours(mode) ? grid : null;
 		Tile tile = this.frame.tile();
+		this.highlight = null;
 		if (tile == null) this.paintDraft(facts);
 		else this.paint(tile, mode, facts);
 		this.texture.upload();
@@ -100,6 +102,8 @@ final class MapPreview extends PreviewCanvas {
 		NativeImage pixels = this.texture.getPixels();
 		RealisticMarks marks = this.shownMarks();
 		BiomeMap biomes = this.frame.biomes(mode);
+		BiomeMap atlas = this.frame.atlas();
+		if (mode == RenderMode.ATLAS && atlas != null) this.highlight = new AtlasHighlight(atlas, width);
 		PreviewHeights heights = this.frame.heights();
 		tile.iterate((cell, x, z) -> {
 			if (x < STROKE || z < STROKE || x >= width - STROKE || z >= width - STROKE) {
@@ -108,18 +112,21 @@ final class MapPreview extends PreviewCanvas {
 			}
 			int color = biomes != null ? biomes.color(x, z) : heights.color(mode, cell, tile.lookup(x + 1, z), tile.lookup(x, z + 1), this.frame.sampleScale());
 			if (facts != null) color = facts.color(x, z, color);
+			boolean outline = false;
 			if (marks != null && !heights.cutsOff(mode, cell)) {
 				if (!marks.owned(x, z)) color = UncomputedShade.apply(color, x, z);
-				if (facts == null) color = RealisticMarks.blendWater(color, marks.waterShade(x, z));
-				if (marks.outline(x, z)) color = ISLAND_OUTLINE;
+				if (facts == null) color = PreviewFrame.shadeWater(mode, cell, this.frame.levels(), color, marks.waterShade(x, z));
+				outline = marks.outline(x, z);
+				if (outline) color = ISLAND_OUTLINE;
 			}
+			if (this.highlight != null && !outline) this.highlight.save(x, z, color);
 			pixels.setPixelRGBA(x, z, color);
 		});
 	}
 
 	@Override
 	void refine(@Nullable FluvialPreviewCoordinator.ReadyFacts ready) {
-		var grid = this.refiner.poll(ready, this.panel.mode().fluvialFacts());
+		var grid = this.refiner.poll(ready, this.panel.mode(false).fluvialFacts());
 		if (grid == null || this.frame == null) return;
 		this.facts = grid;
 		this.redraw();
@@ -132,9 +139,7 @@ final class MapPreview extends PreviewCanvas {
 		if (this.frame == null) return;
 		RenderSystem.enableBlend();
 		RenderSystem.defaultBlendFunc();
-		graphics.enableScissor(this.getX(), this.getY(), this.getX() + this.width, this.getY() + this.height);
-		graphics.blit(this.textureId, this.getX() + shift.pixelX(), this.getY() + shift.pixelY(), 0, 0, this.width, this.height, this.width, this.height);
-		graphics.disableScissor();
+		this.drawAtPicture(graphics, (x, y) -> graphics.blit(this.textureId, x, y, 0, 0, this.width, this.height, this.width, this.height));
 	}
 
 	@Override
@@ -142,21 +147,20 @@ final class MapPreview extends PreviewCanvas {
 		Integer color = this.spawnColor();
 		if (color == null || this.frame.tile() == null) return;
 		PreviewPan.Centre spawn = this.panel.terrain().spawn();
-		int span = this.frame.visibleSpan();
+		int scale = WindowPixels.now().scale();
 		// On the picture, wherever that stands.
-		PreviewPan.Offset shift = this.frameOffset();
-		int x = this.getX() + this.width / 2 + NoiseUtil.round((float) (spawn.x() - this.frame.centerX()) / span * this.width + shift.x());
-		int y = this.getY() + this.height / 2 + NoiseUtil.round((float) (spawn.z() - this.frame.centerZ()) / span * this.height + shift.y());
-		if (x < this.getX() || x > this.getX() + this.width || y < this.getY() || y > this.getY() + this.height) return;
-		SpawnCross.draw(FluvialCanvas.of(graphics, Minecraft.getInstance().font), x, y, color);
+		int[] at = PreviewPicking.mapPixelOf(this.frame.samples(), spawn.x(), spawn.z(), this.width, scale, this.frameOffset());
+		if (at == null) return;
+		SpawnCross.drawAtPixel(graphics, this.getX(), this.getY(), at[0], at[1], scale, color);
 	}
 
 	@Override
 	PreviewPan.Offset frameOffset() {
 		if (this.frame == null) return PreviewPan.Offset.NONE;
-		PreviewView view = this.panel.view();
-		if (view.anchor() != null) return this.anchoredOffset(view.anchor());
-		return PreviewPan.mapOffset(this.frame.centerX(), this.frame.centerZ(), view.centerX(), view.centerZ(), this.frame.visibleSpan(), this.width, this.height);
+		PreviewView view = this.panel.view(false);
+		var shift = view.anchor() != null ? this.anchoredOffset(view.anchor())
+			: PreviewPan.mapOffset(this.frame.centerX(), this.frame.centerZ(), view.centerX(), view.centerZ(), this.frame.visibleSpan(), this.width, this.height);
+		return new PreviewPan.Offset(shift.pixelX(), shift.pixelY());
 	}
 
 	@Override
@@ -180,14 +184,26 @@ final class MapPreview extends PreviewCanvas {
 		return new PreviewPan.Centre(fromX - NoiseUtil.round((float) (dx * span / this.width)), fromZ - NoiseUtil.round((float) (dy * span / this.height)));
 	}
 
+	@Nullable
+	private PreviewPicking.Pick pick(double mouseX, double mouseY) {
+		if (this.frame == null || this.frame.tile() == null) return null;
+		return PreviewPicking.mapUnderMouse(WindowPixels.now(), mouseX,mouseY, this.getX(), this.getY(), this.width, this.frameOffset(), this.frame.size(),
+			(int) this.frame.sampleScale(), this.frame.centerX(), this.frame.centerZ());
+	}
+
+	@Override
+	@Nullable
+	ResourceKey<Biome> atlasBiome(double mouseX, double mouseY) {
+		if (this.highlight == null || this.panel.mode(false) != RenderMode.ATLAS) return null;
+		var pick = this.pick(mouseX, mouseY);
+		return pick == null ? null : this.highlight.biome(pick.cellX(), pick.cellZ());
+	}
+
 	@Override
 	@Nullable
 	Place place(double mouseX, double mouseY) {
-		if (this.frame == null || this.frame.tile() == null) return null;
-		// The pixel shown under the mouse, through the shift a drag gives the frame, read against the frame's own centre.
-		PreviewPicking.Pick pick = PreviewPicking.mapUnderMouse(mouseX, mouseY, this.getX(), this.getY(), this.width, this.frameOffset(), this.frame.size(),
-			(int) this.frame.sampleScale(), this.frame.centerX(), this.frame.centerZ());
-		return pick == null ? null : this.panel.describe(this.frame, this.shownFacts(), pick.cellX(), pick.cellZ(), pick.worldX(), pick.worldZ());
+		var pick = this.pick(mouseX, mouseY);
+		return pick == null ? null : this.panel.describe(false, this.frame, this.shownFacts(), pick.cellX(), pick.cellZ(), pick.worldX(), pick.worldZ());
 	}
 
 	@Override

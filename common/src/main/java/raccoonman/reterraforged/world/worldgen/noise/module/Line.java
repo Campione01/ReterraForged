@@ -54,6 +54,10 @@ public record Line(float x1, float z1, float x2, float z2, Noise radiusSq, Noise
 
 	@Override
 	public Noise mapAll(Visitor visitor) {
+		if (visitor instanceof NoiseGraph) {
+			return new Line(this.x1, this.z1, this.x2, this.z2, this.radiusSq.mapAll(visitor),
+				this.fadeIn.mapAll(visitor), this.fadeOut.mapAll(visitor), this.feather);
+		}
 		return new Line(this.x1, this.z1, this.x2, this.z2, this.radiusSq, this.fadeIn, this.fadeOut, this.feather);
 	}
 

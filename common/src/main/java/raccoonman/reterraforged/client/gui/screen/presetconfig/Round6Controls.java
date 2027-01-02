@@ -7,6 +7,8 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.IntConsumer;
 
+import org.jetbrains.annotations.Nullable;
+
 import net.minecraft.client.gui.components.AbstractSliderButton;
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.CycleButton;
@@ -274,6 +276,9 @@ final class Round6Controls {
 		private final Shown shown;
 		private final FluvialErosionSettings settings;
 		private final Runnable changed;
+		/** Where the slider stood when an arrow key was pressed; null while none is. */
+		@Nullable
+		private Double keyFrom;
 
 		FactorSlider(Key key, Control control, IntegerRange range, Shown shown, FluvialErosionSettings settings, Runnable changed) {
 			super(0, 0, 150, 20, CommonComponents.EMPTY, position(range, get(key, settings)));
@@ -291,7 +296,21 @@ final class Round6Controls {
 		}
 
 		int ticks() {
-			return this.range.minimum() + (int) Math.round(this.value * (this.range.maximum() - this.range.minimum()));
+			return this.ticks(this.value);
+		}
+
+		private int ticks(double position) {
+			return this.range.minimum() + (int) Math.round(position * (this.range.maximum() - this.range.minimum()));
+		}
+
+		@Override
+		public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
+			this.keyFrom = this.value;
+			try {
+				return super.keyPressed(keyCode, scanCode, modifiers);
+			} finally {
+				this.keyFrom = null;
+			}
 		}
 
 		@Override
@@ -307,6 +326,8 @@ final class Round6Controls {
 
 		@Override
 		protected void applyValue() {
+			// The key alone moves it by a pixel, which can be less than a tick.
+			if (this.keyFrom != null) this.value = position(this.range, this.ticks(this.keyFrom) + (int) Math.signum(this.value - this.keyFrom) * this.range.step());
 			int ticks = this.ticks();
 			if (ticks != get(this.key, this.settings)) {
 				set(this.key, this.settings, ticks);

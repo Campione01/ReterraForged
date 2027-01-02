@@ -18,6 +18,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.artifact.VectorsArtifac
 import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.HydrologyParallelism;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveFacts;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelVectors;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.GlacierIce;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ContentHash;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.DeltaColumns;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.EpochHistoryFacts;
@@ -52,8 +53,13 @@ public final class StoredFormFiles {
 	public static final int RIVER_PLAN_PROD_ALGORITHM_VERSION = 31;
 	public static final int FINER_RIVERS_PROD_ALGORITHM_VERSION = 32;
 	public static final int OPEN_MOUTHS_PROD_ALGORITHM_VERSION = 33;
+	/** Uneven banks, beds, shallows and sea floors where the header carries the softWaters mark. */
+	public static final int SOFT_WATERS_PROD_ALGORITHM_VERSION = 34;
+	/** Waterfalls and glaciers are selected by the stored landmass. */
+	public static final int WATERFALLS_PROD_ALGORITHM_VERSION = StoredForm.WATERFALLS_PRODUCER;
+	public static final int ICE_SHORE_PROD_ALGORITHM_VERSION = StoredForm.ICE_SHORE_PRODUCER;
 	/** All keys, headers and world records in this process must agree on one writer. */
-	public static final int PROD_ALGORITHM_VERSION = OPEN_MOUTHS_PROD_ALGORITHM_VERSION;
+	public static final int PROD_ALGORITHM_VERSION = StoredForm.CURRENT_PRODUCER;
 	public static final int COVERAGE_PROD_ALGORITHM_VERSION = 19;
 	public static final int PORTABLE_PROD_ALGORITHM_VERSION = 18;
 	public static final int BLOCK_PROD_ALGORITHM_VERSION = 17;
@@ -74,6 +80,8 @@ public final class StoredFormFiles {
 	private static final List<String> SHOULDER_ORDER = List.of("shoulder");
 	private static final List<String> DELTA_ORDER = List.of("deltaCells", "deltaColumns", "deltaWidths");
 	private static final List<String> DELTA_MOUTH_ORDER = List.of("deltaMouths", "deltaCellMouths");
+	private static final List<String> MOUTH_ORDER = List.of("mouthFans", "mouthTapers");
+	private static final String GLACIER_ROWS = "glacierRows";
 	private static final List<String> RIVER_COLUMN_ORDER = riverColumns(false);
 	private static final List<String> RIVER_TYPE_ORDER = List.of("riverTypeRow", "riverType", "riverTypeStrength");
 	private static final List<String> RIVER_TABLE_ORDER = Stream.of(RIVER_COLUMN_ORDER, RIVER_TYPE_ORDER).flatMap(List::stream).toList();
@@ -82,7 +90,7 @@ public final class StoredFormFiles {
 	private static final List<String> TERRACE_ORDER = List.of("terraceColumns", "terraceStrengths");
 	private static final String ADAPTIVE_FACTS = "adaptiveFacts";
 	private static final List<List<String>> OPTIONAL_GROUPS = List.of(RELICT_ORDER, SHOULDER_ORDER, DELTA_ORDER, DELTA_MOUTH_ORDER,
-		RIVER_TABLE_ORDER, SECOND_ISLAND_ORDER, List.of(SURFACE_ROWS), TERRACE_ORDER, CAPTURE_ORDER, List.of(ADAPTIVE_FACTS));
+		MOUTH_ORDER, List.of(GLACIER_ROWS), RIVER_TABLE_ORDER, SECOND_ISLAND_ORDER, List.of(SURFACE_ROWS), TERRACE_ORDER, CAPTURE_ORDER, List.of(ADAPTIVE_FACTS));
 
 	private static List<String> riverColumns(boolean second) {
 		return Arrays.stream(RiverTable.Column.values()).filter(column -> column.second() == second).map(RiverTable.Column::storedName).toList();
@@ -138,6 +146,8 @@ public final class StoredFormFiles {
 			+ 2 * stream + flags + (v.kind == null ? 0 : 2 * stream + flags)
 			+ 2 * arrayBytes(4L * v.lakeCount) + 2 * arrayBytes(8) + 2 * arrayBytes(4)
 			+ ChannelVectors.actualVectorIndexBytes(v.cellStart.length - 1, v.cellSegment.length);
+		if (form.header.read.softWaters) columns += Math.max(arrayBytes(0), v.mouthFanBytes()) + arrayBytes(4L * v.mouthTapers().length);
+		if (form.header.read.glaciers) columns += v.glaciers == null ? arrayBytes(0) : v.glaciers.bytes();
 		if (v.deltas != null) {
 			columns += arrayBytes(4L * v.deltas.cells().length) + arrayBytes(2L * v.deltas.columns().length) + arrayBytes(v.deltas.cellCount());
 			if (v.deltas.mouths() != null) columns += arrayBytes(4L * v.deltas.mouths().length) + arrayBytes(2L * v.deltas.cellMouths().length);
@@ -610,7 +620,9 @@ public final class StoredFormFiles {
 						|| algorithm == NATURAL_RIVERS_PROD_ALGORITHM_VERSION || algorithm == RIVER_DELTAS_PROD_ALGORITHM_VERSION
 						|| algorithm == COMPACT_FILES_PROD_ALGORITHM_VERSION || algorithm == RIVER_KINDS_PROD_ALGORITHM_VERSION
 						|| algorithm == POOL_LIPS_PROD_ALGORITHM_VERSION
-						|| algorithm == RIVER_PLAN_PROD_ALGORITHM_VERSION || algorithm == FINER_RIVERS_PROD_ALGORITHM_VERSION)) return;
+						|| algorithm == RIVER_PLAN_PROD_ALGORITHM_VERSION || algorithm == FINER_RIVERS_PROD_ALGORITHM_VERSION
+						|| algorithm == OPEN_MOUTHS_PROD_ALGORITHM_VERSION || algorithm == SOFT_WATERS_PROD_ALGORITHM_VERSION
+						|| algorithm == WATERFALLS_PROD_ALGORITHM_VERSION)) return;
 		int expectedAlgorithm = switch (storedVersion) {
 			case StoredForm.LEGACY_VERSION -> LEGACY_PROD_ALGORITHM_VERSION;
 			case StoredForm.ADAPTIVE_VERSION -> ADAPTIVE_PROD_ALGORITHM_VERSION;
@@ -631,6 +643,12 @@ public final class StoredFormFiles {
 		if (header.read.variedBars && !header.read.riverTable) {
 			throw new IllegalArgumentException("The variedBars mark requires a river table");
 		}
+		if (header.read.softWaters && !header.read.riverTable) {
+			throw new IllegalArgumentException("The softWaters mark requires a river table");
+		}
+		if (header.read.tallFalls && !header.read.waterfalls) {
+			throw new IllegalArgumentException("The tallFalls mark requires waterfalls");
+		}
 	}
 
 	public static StoredForm.Header readHeader(RasterContainer.Header header) throws IOException {
@@ -639,7 +657,7 @@ public final class StoredFormFiles {
 			throw new RequiredArtifactException("Unsupported fluvial stored form tiling " + header.tile() + " / " + header.apronLow()
 				+ " / " + header.apronHigh());
 		}
-		var read = ReadParameters.stored();
+		var read = ReadParameters.stored().forProducer(header.prodAlgorithmVersion());
 		try {
 			for (ReadParameter parameter : header.readParameters()) {
 				read.set(parameter.name(), Double.toString(parameter.value()));
@@ -653,6 +671,9 @@ public final class StoredFormFiles {
 				|| read.headHollows && (header.prodAlgorithmVersion() < FINER_RIVERS_PROD_ALGORITHM_VERSION || !read.valleySides || !read.riverTable)
 				|| read.riffleFronts && (header.prodAlgorithmVersion() < FINER_RIVERS_PROD_ALGORITHM_VERSION || !read.poolLips || !read.riverTable)
 				|| read.variedBars && (header.prodAlgorithmVersion() < FINER_RIVERS_PROD_ALGORITHM_VERSION || !read.riverTable)
+				|| read.softWaters && (header.prodAlgorithmVersion() < SOFT_WATERS_PROD_ALGORITHM_VERSION || !read.riverTable)
+				|| (read.waterfalls || read.glaciers) && header.prodAlgorithmVersion() < WATERFALLS_PROD_ALGORITHM_VERSION
+				|| read.tallFalls && !read.waterfalls
 				|| read.looseBanks && (header.prodAlgorithmVersion() < FINER_RIVERS_PROD_ALGORITHM_VERSION || !read.valleySides || !read.riverTable)
 				|| read.bayGrass && (header.prodAlgorithmVersion() < RIVER_PLAN_PROD_ALGORITHM_VERSION || !read.riverPlants || !read.lakeEnds)
 				|| read.riverPlants && !read.riverSurface || !readParameters(read).equals(header.readParameters())) {
@@ -710,7 +731,8 @@ public final class StoredFormFiles {
 				NATURAL_RIVERS_PROD_ALGORITHM_VERSION, RIVER_DELTAS_PROD_ALGORITHM_VERSION,
 				COMPACT_FILES_PROD_ALGORITHM_VERSION, RIVER_KINDS_PROD_ALGORITHM_VERSION,
 				POOL_LIPS_PROD_ALGORITHM_VERSION, RIVER_PLAN_PROD_ALGORITHM_VERSION, FINER_RIVERS_PROD_ALGORITHM_VERSION,
-				OPEN_MOUTHS_PROD_ALGORITHM_VERSION -> AdaptiveSegments.reading(workers, lattice);
+				OPEN_MOUTHS_PROD_ALGORITHM_VERSION, SOFT_WATERS_PROD_ALGORITHM_VERSION,
+				WATERFALLS_PROD_ALGORITHM_VERSION, ICE_SHORE_PROD_ALGORITHM_VERSION -> AdaptiveSegments.reading(workers, lattice);
 			default -> AdaptiveSegments.HISTORICAL;
 		};
 	}
@@ -756,7 +778,16 @@ public final class StoredFormFiles {
 				|| count[0] != value.facts().blockFacts().columns().size() || names.contains(ADAPTIVE_FACTS))) {
 			throw new RequiredArtifactException("Fluvial vectors and raster disagree about river surface rows");
 		}
-		ChannelVectors decoded = decodeVectors(vectors.arrays(), names.indexOf("kind"), names.indexOf("shoulder"), deltas, mouths, table, islands);
+		int fans = names.indexOf(MOUTH_ORDER.getFirst());
+		if ((fans >= 0) != coreHeader.read.softWaters) {
+			throw new RequiredArtifactException("Fluvial mouth fans disagree with the soft waters mark");
+		}
+		int ice = names.indexOf(GLACIER_ROWS);
+		if ((ice >= 0) != coreHeader.read.glaciers) {
+			throw new RequiredArtifactException("Glacier rows disagree with the glacier mark");
+		}
+		ChannelVectors decoded = decodeVectors(vectors.arrays(), names.indexOf("kind"), names.indexOf("shoulder"),
+			deltas, mouths, table, islands, fans, ice, coreHeader.read.iceShores);
 		double cellsX = Math.ceil((header.width() - 1) * header.spacing() / ChannelVectors.INDEX_CELL) + 1;
 		double cellsZ = Math.ceil((header.height() - 1) * header.spacing() / ChannelVectors.INDEX_CELL) + 1;
 		if (decoded.indexOriginX != header.originX() || decoded.indexOriginZ != header.originZ()
@@ -840,6 +871,9 @@ public final class StoredFormFiles {
 		if (vectors.deltas != null && vectors.deltas.mouths() != null) {
 			appendArrays(arrays, DELTA_MOUTH_ORDER, vectors.deltas.mouths(), vectors.deltas.cellMouths());
 		}
+		if (form.header.read.softWaters) appendArrays(arrays, MOUTH_ORDER, vectors.mouthFans(), vectors.mouthTapers());
+		if (form.header.read.glaciers) arrays.add(new NamedArray(GLACIER_ROWS,
+			vectors.glaciers == null ? new long[0] : vectors.glaciers.words()));
 		if (vectors.table != null) {
 			byte[][] columns = vectors.table.columns();
 			int first = RIVER_COLUMN_ORDER.size();
@@ -913,15 +947,15 @@ public final class StoredFormFiles {
 		}
 	}
 
-	private static ChannelVectors decodeTable(List<NamedArray> a, ChannelVectors lines, int table, int islands) {
+	private static ChannelVectors decodeTable(List<NamedArray> a, ChannelVectors lines, int table, int islands, boolean softWaters) {
 		int first = RIVER_COLUMN_ORDER.size(), types = table + first;
 		byte[][] columns = new byte[islands < 0 ? first : first + SECOND_ISLAND_ORDER.size()][];
 		for (int i = 0; i < columns.length; i++) columns[i] = array(a, i < first ? table + i : islands + i - first, byte[].class);
 		return RiverTable.attach(lines, columns, array(a, types, int[].class), array(a, types + 1, byte[].class),
-			array(a, types + 2, byte[].class));
+			array(a, types + 2, byte[].class), softWaters);
 	}
 
-	private static ChannelVectors decodeVectors(List<NamedArray> a, int relicts, int shoulder, int deltas, int mouths, int table, int islands)
+	private static ChannelVectors decodeVectors(List<NamedArray> a, int relicts, int shoulder, int deltas, int mouths, int table, int islands, int fans, int ice, boolean iceShores)
 		throws IOException {
 		try {
 			double[] originX = array(a, 11, double[].class);
@@ -947,8 +981,11 @@ public final class StoredFormFiles {
 				relicts < 0 ? null : array(a, relicts + 2, float[].class), array(a, 9, float[].class), array(a, 10, int[].class),
 				originX[0], originZ[0], cellsX[0], cellsZ[0], cellStart, cellSegment);
 			vectors = StoredFormCoreAccess.withShoulder(vectors, shoulder < 0 ? null : array(a, shoulder, float[].class));
-			if (table >= 0) vectors = decodeTable(a, vectors, table, islands);
+			if (table >= 0) vectors = decodeTable(a, vectors, table, islands, fans >= 0);
 			else if (vectors.hasDryRivers()) throw new IllegalArgumentException("dry river without a river table");
+			if (fans >= 0) vectors = vectors.withMouthFans(array(a, fans, int[].class))
+				.withMouthTapers(array(a, fans + 1, float[].class));
+			if (ice >= 0) vectors = vectors.withGlaciers(GlacierIce.decode(array(a, ice, long[].class), iceShores));
 			return deltas < 0 ? vectors : vectors.withDeltas(
 				DeltaColumns.of(array(a, deltas, int[].class), array(a, deltas + 1, short[].class), array(a, deltas + 2, byte[].class),
 					mouths < 0 ? null : array(a, mouths, int[].class), mouths < 0 ? null : array(a, mouths + 1, short[].class), table >= 0));

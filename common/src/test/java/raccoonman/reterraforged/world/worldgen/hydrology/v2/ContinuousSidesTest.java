@@ -60,6 +60,124 @@ class ContinuousSidesTest {
         return new StoredForm(h, tiles, v).withRiverTable(table);
     }
 
+    @Test void aRisingSideRoundsIntoDescendingGroundOnOneChord() {
+        // Two opposing grades meet at 116. The eight-block blend takes two
+        // off the crown and leaves both grades alone four blocks away.
+        double previous = 112;
+        for (int i = -4; i <= 4; i++) {
+            double height = ValleySides.meeting(116 - i, 116 + i, 8);
+            assertEquals(114 - i * i / 8.0, height, 1e-9);
+            assertTrue(Math.abs(height - previous) <= 1);
+            previous = height;
+        }
+        assertEquals(116, ValleySides.meeting(116, 116, 0));
+        try (var before = broadSlope(false); var after = broadSlope(true)) {
+            var a = new BlockSample();
+            var b = new BlockSample();
+            boolean changed = false;
+            for (int x = 380; x < 540; x++) {
+                for (int d = 24; d <= 37; d++) {
+                    int z = AXIS + 32 + d;
+                    before.sampleForPlacement(x, z, 150 - d, a);
+                    after.sampleForPlacement(x, z, 150 - d, b);
+                    assertTrue(Double.isNaN(b.water));
+                    assertTrue(b.height <= 150 - d);
+                    if (Math.abs(Math.floor(a.height) - Math.floor(b.height)) >= 2) changed = true;
+                }
+            }
+            assertTrue(changed);
+        }
+    }
+
+    private static FluvialReader broadSlope(boolean soft) {
+        var flat = GateFixtures.flatForm(0, null, 0, 0, "heldBetweenRivers", "1");
+        var v = GateFixtures.drawnVectors(flat, new GateFixtures.Drawn().at(300, AXIS, 100, 64).at(700, AXIS, 100, 64));
+        var table = RiverTable.neutral(v, 1);
+        Arrays.fill(table.bankLeft, (byte) RiverTable.BANK_AS_GROUND);
+        Arrays.fill(table.bankRight, (byte) RiverTable.BANK_AS_GROUND);
+        table.types.type()[0] = RiverTypes.POOL_RIFFLE;
+        var form = new StoredForm(flat.header, flat.tiles, v).withRiverTable(table);
+        form.header.read.softWaters = soft;
+        form.header.read.valleySides = true;
+        return new FluvialReader(form);
+    }
+
+    @Test void aWarpedMouthChoosesTheSameBankAfterAnotherColumn() {
+        try (var r = taperedBank()) {
+            // A guess on the short penultimate bend can beat the chord
+            // closest to the square centre only after the taper moves it.
+            compareBank(r, 376, 400, 378, 402, 76); // hillside height
+            compareBank(r, 376, 400, 378, 405, 66); // scree
+            compareBank(r, 376, 408, 379, 413, 62); // bank and wet-edge band
+        }
+    }
+
+    private static void compareBank(FluvialReader r, int px, int pz, int x, int z, int height) {
+        var warm = new BlockSample();
+        var fresh = new BlockSample();
+        r.sampleForPlacement(px, pz, height, warm);
+        r.sampleForPlacement(x, z, height, warm);
+        r.sampleForPlacement(x, z, height, fresh);
+        assertTrue(Double.isNaN(fresh.water));
+        assertEquals(fresh.height, warm.height);
+        assertEquals(fresh.landform, warm.landform);
+        assertEquals(fresh.columnClass, warm.columnClass);
+        assertEquals(fresh.bankSegment, warm.bankSegment);
+    }
+
+    private static FluvialReader taperedBank() {
+        var flat = GateFixtures.flatForm(0, null, 0, 0, "heldBetweenRivers", "1", "riverSurface", "1");
+        var line = new GateFixtures.Drawn().at(350, 424, 62, 6).at(365, 421, 62, 5.6)
+            .at(372, 420, 62, 5).at(374, 419, 62, 5).at(379, 416.5, 62, 5.5).at(381, 416, 62, 5.7);
+        var v = GateFixtures.drawnVectors(flat, line).withMouthTapers(new float[]{8.5f});
+        flat.header.read.minBankBlocks = 2;
+        flat.header.read.bankBlendWidths = 0.25;
+        flat.header.read.softWaters = flat.header.read.valleySides = true;
+        var form = RiverEdgesTest.river(flat, v, RiverEdgesTest.meander(v.start, v.x, v.z));
+        return new FluvialReader(form);
+    }
+
+    @Test void theBankRemainsContinuousAtTheFirstMouthRow() {
+        try (var old = mouthBorder(false); var soft = mouthBorder(true)) {
+            var a = new BlockSample();
+            var b = new BlockSample();
+            double previous = 0;
+            int oldTop = 0, newTop = 0;
+            for (int x = 128; x <= 142; x++) {
+                old.sampleForPlacement(x, 32, 120, a);
+                soft.sampleForPlacement(x, 32, 120, b);
+                assertTrue(Double.isNaN(a.water) && Double.isNaN(b.water));
+                double change = a.height - b.height;
+                int before = (int) Math.floor(a.height), after = (int) Math.floor(b.height);
+                if (x > 128) {
+                    assertTrue(Math.abs(change - previous) <= 1, "Added step at " + x);
+                    assertTrue(Math.abs(after - newTop) <= Math.max(1, Math.abs(before - oldTop)), "Ridge at " + x);
+                }
+                if (x >= 138) assertEquals(0, change, 1e-8);
+                previous = change;
+                oldTop = before;
+                newTop = after;
+            }
+        }
+    }
+
+    private static FluvialReader mouthBorder(boolean soft) {
+        var flat = GateFixtures.flatForm(0, null, 0, 0, "sideReach", "16", "bankBlendWidths", "0.75");
+        var north = new GateFixtures.Drawn().at(0, 0, 100, 32).to(400, 0, 100, 32, 8);
+        var south = new GateFixtures.Drawn().at(0, 64, 100, 32).to(400, 64, 100, 32, 8);
+        var v = GateFixtures.drawnVectors(flat, north, south);
+        int[] rows = RiverTable.rowStarts(v.start, v.x, v.z);
+        var table = RiverTable.of(v.start, v.x, v.z, RiverTable.neutralColumns(rows[2], 1),
+            new int[]{0, 140 / RiverTable.ROW_BLOCKS, rows[1]},
+            new byte[]{RiverTypes.POOL_RIFFLE, RiverTypes.MOUTH, RiverTypes.POOL_RIFFLE}, new byte[]{-1, -1, -1});
+        Arrays.fill(table.bankLeft, (byte) RiverTable.BANK_AS_GROUND);
+        Arrays.fill(table.bankRight, (byte) RiverTable.BANK_AS_GROUND);
+        var form = new StoredForm(flat.header, flat.tiles, v).withRiverTable(table);
+        form.header.read.softWaters = soft;
+        form.header.read.valleySides = true;
+        return new FluvialReader(form);
+    }
+
     @Test void neighbouringSidesAcrossATileBorder() throws IOException {
         var plan = RillPlan.readOrdered(31, true, true,
             i -> new RillPlan.Column(813, 383 + i, 120 - i * 4 / 5, 121 - i * 4 / 5));
@@ -96,6 +214,11 @@ class ContinuousSidesTest {
     }
 
     @Test void bothBanksLeaveTheLakeOutletAndTheFootOfTheFallOnALean() {
+        walkBanks(false);
+        walkBanks(true);
+    }
+
+    private static void walkBanks(boolean soft) {
         var flat = GateFixtures.flatForm(0, null, 0, 0, "heldBetweenRivers", "1");
         var wide = new GateFixtures.Drawn().at(300, AXIS, 112, 50).at(370, AXIS, 112, 50)
             .at(371, AXIS, 92, 50).to(700, AXIS, 92, 50, 16);
@@ -106,15 +229,25 @@ class ContinuousSidesTest {
         table.types.type()[0] = RiverTypes.MOUTH;
         table.reach[0] = ColumnClass.PLACE_ROCK;
         var form = new StoredForm(flat.header, flat.tiles, v).withRiverTable(table);
+        form.header.read.softWaters = soft;
         try (var r = open(form, true)) {
             var out = new BlockSample();
+            var shore = new RiverEdges();
             for (int side : new int[]{-1, 1}) for (int x : new int[]{310, 376, 411, 540}) {
+                int first = soft ? 19 : 25;
+                while (soft && RiverEdgesTest.wetBank(r, x, AXIS + side * first, shore)) first++;
+                assertTrue(first <= Math.ceil(25 + RiverEdges.amplitude(50)));
                 double level = x < 370 ? 112 : 92;
+                if (soft) {
+                    r.sampleForPlacement(x, AXIS, 132, out);
+                    assertTrue(Double.isFinite(out.water));
+                }
                 int previous = (int) level;
                 for (int d = 0; d < 40; d++) {
-                    int z = AXIS + side * (25 + d);
+                    int z = AXIS + side * (first + d);
                     r.sampleForPlacement(x, z, 132, out);
-                    if (d == 0) assertTrue(out.height >= level && out.height <= level + 6);
+                    if (d == 0) assertTrue(out.height >= level && out.height <= level + 6,
+                        "moved " + soft + " at " + x + "," + z + " top " + out.height + " water " + out.water);
                     else adjacent(x, z, previous, (int) out.height);
                     previous = (int) out.height;
                 }

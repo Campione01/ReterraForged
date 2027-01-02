@@ -392,6 +392,203 @@ class LakeFillReturnTest {
         }
     }
 
+    /** The two outlets share the row between the lake and its lower, filled half. The west exit is on natural ground. */
+    private ErosionState split(float incoming, boolean returns) {
+        var state = shore(
+            "#####################",
+            "###~~~~~#########ww##",
+            "###~~~~~#########ww##",
+            ".nnrrrOrrrrrnnnnnn###",
+            "###fffff#############",
+            "###fffff#############",
+            "#####################");
+        addLake(state, incoming, node(state, 17, 3), 17, 1, 18, 2);
+        var flow = new FlowRouting(state.lattice);
+        for (int x = 1; x <= 17; x++) {
+            flow.receiver[node(state, x, 3)] = node(state, x - 1, 3);
+            flow.area[node(state, x, 3)] = (float) RIVER_AREA;
+        }
+        if (returns) {
+            // Past the first dry exit the old path crosses the proposed bed again.
+            flow.receiver[node(state, 2, 3)] = node(state, 3, 4);
+            flow.receiver[node(state, 3, 4)] = node(state, 2, 5);
+        }
+        var topology = new EpochDrainage(state, flow);
+        try (var workers = new RowParallel(1)) {
+            LakeFillReturn.apply(state, topology, flow, RIVER_AREA, new LakeEvolution(state.lattice), report,
+                () -> rebuild(topology, workers, 1));
+        }
+        assertEquals(node(state, 17, 3), state.lakeOutlet[1]);
+        assertEquals(incoming, state.lakeLevel[1]);
+        assertDrains(state);
+        return state;
+    }
+
+    @Test
+    void aRefusedShoreKeepsTheOtherCatchmentsCutOutletAndSediment() {
+        // West, the split bowl and its incoming lake. East, two lobes touching only at their old outlet.
+        var state = shore(
+            "#####################" + "##########",
+            "###wwwww#########ww##" + "#f~~o~~~~#",
+            "###wwwww#########ww##" + "#~~n######",
+            ".nnrrrrrrrrrnnnnnn###" + "###n######",
+            "###fffff#############" + "###.######",
+            "###fffff#############" + "###.######",
+            "#####################" + "###.######");
+        addLake(state, LEVEL, node(state, 6, 3), 3, 1, 7, 2);
+        addLake(state, LEVEL + 0.01f, node(state, 17, 3), 17, 1, 18, 2);
+        int west = node(state, 5, 4), east = node(state, 22, 1);
+        state.deposited.set(west, 3f);
+        state.deposited.set(east, 2f);
+        report.deposited = 5;
+        var flow = new FlowRouting(state.lattice);
+        for (int x = 1; x <= 17; x++) {
+            flow.receiver[node(state, x, 3)] = node(state, x - 1, 3);
+            flow.area[node(state, x, 3)] = (float) RIVER_AREA;
+        }
+        flow.receiver[node(state, 25, 1)] = node(state, 24, 2);
+        flow.receiver[node(state, 24, 2)] = node(state, 24, 3);
+        flow.receiver[node(state, 24, 3)] = node(state, 24, 4);
+        var topology = new EpochDrainage(state, flow);
+        try (var workers = new RowParallel(1)) {
+            int[] attempts = {0};
+            LakeFillReturn.apply(state, topology, flow, RIVER_AREA, new LakeEvolution(state.lattice), report,
+                () -> rebuild(topology, workers, ++attempts[0]));
+            assertTrue(attempts[0] > 1);
+        }
+        assertEquals(-1, state.lakeId.get(east));
+        assertEquals(node(state, 25, 1), state.lakeOutlet[0]);
+        assertEquals(2f, state.deposited.get(east));
+        assertEquals(LEVEL, state.lakeLevel[1]);
+        assertEquals(node(state, 2, 3), state.lakeOutlet[1]);
+        assertEquals(node(state, 17, 3), state.lakeOutlet[2]);
+        for (int z = 1; z <= 5; z++) for (int x = 3; x <= 7; x++) assertEquals(1, state.lakeId.get(node(state, x, z)));
+        assertEquals(3f, state.lakeBedFill.get(west));
+        assertEquals(0f, state.deposited.get(west));
+        assertEquals(2d, report.deposited);
+        assertEquals(3d, report.lakeFill);
+        assertDrains(state);
+    }
+
+    @Test
+    void aSubmergedCutJoinsBothHalvesAndTheIncomingLakeKeepsItsOwnExit() {
+        var state = split(LEVEL + 0.01f, false);
+        assertEquals(node(state, 2, 3), state.lakeOutlet[0]);
+        assertEquals(LEVEL, state.lakeLevel[0]);
+        for (int z = 1; z <= 5; z++) for (int x = 3; x <= 7; x++) assertEquals(0, state.lakeId.get(node(state, x, z)));
+        assertEquals(12f, state.groundAt(node(state, 5, 4)));
+    }
+
+    @Test
+    void aReturningPathOrALowerIncomingLakeLeavesNeitherHalfPerched() {
+        for (var state : List.of(split(LEVEL + 0.01f, true), split(LEVEL - 0.01f, false))) {
+            assertEquals(-1, state.lakeOutlet[0]);
+            assertTrue(Float.isNaN(state.lakeLevel[0]));
+            for (int i = 0; i < state.lattice.size; i++) assertNotEquals(0, state.lakeId.get(i));
+        }
+    }
+
+    @Test
+    void aNewNeighbourInvalidatesOnlyTheSeedOnItsRim() {
+        var state = shore(
+            "###.#####.####",
+            "###o#####n####",
+            "##~~~~##wwww##",
+            "##bbbbbbbbbb##",
+            "##ffff##ffff##",
+            "##ffff##ffff##",
+            "##############");
+        addLake(state, LEVEL, node(state, 9, 1), 8, 2, 11, 2);
+        var flow = new FlowRouting(state.lattice);
+        for (int x = 2; x <= 11; x++) {
+            int cut = node(state, x, 3);
+            state.z[cut] = LEVEL + 1;
+            flow.area[cut] = (float) RIVER_AREA;
+        }
+        for (int x : new int[] {3, 9}) flow.receiver[node(state, x, 1)] = node(state, x, 0);
+        int added = LakeFillReturn.applyQuick(state, flow, RIVER_AREA, new LakeEvolution(state.lattice), ignored -> {});
+        assertEquals(25, added);
+        assertEquals(0, state.lakeId.get(node(state, 6, 3)));
+        assertEquals(-1, state.lakeId.get(node(state, 7, 3)));
+        for (int z = 3; z <= 5; z++) for (int x = 2; x <= 5; x++) {
+            assertEquals(0, state.lakeId.get(node(state, x, z)));
+            assertEquals(1, state.lakeId.get(node(state, x + 6, z)));
+        }
+        assertDrains(state);
+    }
+
+    @Test
+    void aRefusedTenThousandNodeCutLetsTheNextShoreStartSmall() {
+        int wide = 2_500, east = wide + 4;
+        String rim = "#".repeat(wide - 1);
+        String flat = "##" + "f".repeat(wide) + "##ffff##";
+        var state = shore(
+            "##." + rim + "##.#####",
+            "##o" + rim + "##n#####",
+            "##" + "~".repeat(wide) + "##wwww##",
+            flat, "##" + "b".repeat(wide) + "##bbbb##", flat, flat,
+            "#".repeat(flat.length()));
+        addLake(state, LEVEL, node(state, east, 1), east, 2, east + 3, 2);
+        var flow = new FlowRouting(state.lattice);
+        for (int x = 2; x <= east + 3; x++) {
+            if (x >= east - 2 && x < east) continue;
+            int cut = node(state, x, 4);
+            state.z[cut] = LEVEL + 1;
+            flow.area[cut] = (float) RIVER_AREA;
+        }
+        flow.receiver[node(state, 2, 1)] = node(state, 2, 2); // returns to the first lake
+        flow.receiver[node(state, east, 1)] = node(state, east, 0);
+        var claims = new ArrayList<Integer>();
+        var workspace = new LakeFillReturn.QuickWorkspace() {
+            @Override public void search(int joins, int wet, int capacity) {
+                assertEquals(wide + 4, wet);
+                if (state.lakeOutlet[0] < 0) assertEquals(16, capacity);
+                else assertEquals(0, joins);
+                if (joins > 0) {
+                    assertEquals(16, joins);
+                    assertEquals(-1, state.lakeId.get(node(state, east, 3)));
+                }
+                claims.add(capacity);
+            }
+
+            @Override public void reserve(int original, boolean isolating) {
+                assertEquals(16, original);
+                assertFalse(isolating);
+                claims.add(0);
+            }
+        };
+        int kept = LakeFillReturn.applyQuick(state, flow, RIVER_AREA, new LakeEvolution(state.lattice), workspace,
+            joined -> assertEquals(0, claims.getLast()));
+        assertEquals(List.of(0, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 16, 16, 0), claims);
+        assertEquals(16, kept);
+        assertEquals(-1, state.lakeOutlet[0]);
+        assertEquals(1, state.lakeId.get(node(state, east, 6)));
+    }
+
+    @Test
+    void aQuickBreachThroughTheBowlReturnsWithItsBanks() {
+        var state = shore(
+            "####.#######",
+            "####o#######",
+            "##~~~~~~~~##",
+            "##ffffffff##",
+            "##bbbbbbbb##",
+            "##ffffffff##",
+            "##ffffffff##",
+            "############");
+        var flow = new FlowRouting(state.lattice);
+        for (int x = 2; x <= 9; x++) {
+            int cut = node(state, x, 4);
+            state.z[cut] = LEVEL + 1;
+            flow.area[cut] = (float) RIVER_AREA;
+        }
+        flow.receiver[node(state, 4, 1)] = node(state, 4, 0);
+        int added = LakeFillReturn.applyQuick(state, flow, RIVER_AREA, new LakeEvolution(state.lattice), ignored -> {});
+        assertEquals(32, added);
+        for (int z = 3; z <= 6; z++) for (int x = 2; x <= 9; x++) assertEquals(0, state.lakeId.get(node(state, x, z)));
+        assertDrains(state);
+    }
+
     /** The lake of a quick solve has fallen by three blocks since f and r were filled. n has that height by itself. */
     private static ErosionState fallen(String... rows) {
         var state = shore(rows);
@@ -442,6 +639,75 @@ class LakeFillReturnTest {
     }
 
     @Test
+    void anOrdinaryQuickShoreIsClaimedWhileItGrows() {
+        int wide = 10_000;
+        var state = fallen(
+            "#." + "#".repeat(wide),
+            "#o" + "#".repeat(wide),
+            "#" + "~".repeat(wide) + "#",
+            "#" + "f".repeat(wide) + "#",
+            "#".repeat(wide + 2));
+        var claims = new ArrayList<Integer>();
+        var workspace = new LakeFillReturn.QuickWorkspace() {
+            private int claimed;
+
+            private void claim(int joins) {
+                int made = 0;
+                for (int x = 1; x <= wide; x++) if (state.lakeId.get(node(state, x, 3)) == 0) made++;
+                assertTrue(made <= claimed, made + " joins made, " + claimed + " claimed");
+                claimed = joins;
+                claims.add(joins);
+            }
+
+            @Override public void search(int joins, int wet, int capacity) { claim(joins); }
+
+            @Override public void reserve(int original, boolean isolating) {
+                assertFalse(isolating);
+                claim(original);
+            }
+        };
+        assertEquals(wide, LakeFillReturn.applyQuick(state, new FlowRouting(state.lattice), RIVER_AREA,
+            new LakeEvolution(state.lattice), workspace, joined -> assertEquals(wide, claims.getLast())));
+        assertTrue(claims.size() < 50 && claims.stream().allMatch(joins -> joins < wide + 256), claims::toString);
+    }
+
+    @Test
+    void isolatingOneQuickShoreKeepsTheOtherTenThousandJoinsInTheClaim() {
+        // The second and third lakes are set aside at different depths of the same refusal.
+        int tail = 9_999;
+        var state = fallen(
+            "#.##.##." + "#".repeat(tail),
+            "#o##n##n" + "#".repeat(tail),
+            "#~##w##" + "w".repeat(tail) + "#",
+            "#f##f##" + "f".repeat(tail) + "#",
+            "#".repeat(8 + tail));
+        addLake(state, LEVEL, node(state, 4, 1), 4, 2, 4, 2);
+        addLake(state, LEVEL, node(state, 7, 1), 7, 2, 6 + tail, 2);
+        int refused = node(state, 1, 3);
+        var claims = new ArrayList<Boolean>();
+        var attempts = new ArrayList<Integer>();
+        int kept = LakeFillReturn.applyQuick(state, new FlowRouting(state.lattice), RIVER_AREA, new LakeEvolution(state.lattice),
+            (original, isolating) -> {
+                assertEquals(10_001, original);
+                claims.add(isolating);
+            }, joined -> {
+                assertEquals(joined < 10_001, claims.getLast());
+                attempts.add(joined);
+                if (state.lakeId.get(refused) == 0) throw new EpochDrainage.InvalidDrainage("west shore");
+            });
+        assertEquals(List.of(false, true), claims);
+        assertEquals(List.of(10_001, 2, 1, 0, 1, 10_000), attempts);
+        assertEquals(10_000, kept);
+        assertEquals(LEVEL + 3f, state.z[refused]);
+        for (int x = 4; x <= 6 + tail; x++) {
+            if (x == 5 || x == 6) continue;
+            int i = node(state, x, 3);
+            assertEquals(x == 4 ? 1 : 2, state.lakeId.get(i));
+            assertEquals(Math.nextUp(LEVEL), state.z[i]);
+        }
+    }
+
+    @Test
     void aQuickShoreThatDoesNotDrainIsTakenBack() {
         var state = fallen(
             "######.######",
@@ -465,27 +731,59 @@ class LakeFillReturnTest {
         assertArrayEquals(lakes, SparseColumns.plain(state.lakeId));
     }
 
+    @Test
+    void aBankNeedsFourLakeCornersOnTheLattice() throws ReflectiveOperationException {
+        var grid = new Lattice(8, 4, 8);
+        var surface = new float[grid.size];
+        var owned = new byte[grid.size];
+        Arrays.fill(surface, LEVEL);
+        Arrays.fill(owned, (byte) 1);
+        var state = new ErosionState(grid, surface, owned, surface, surface, 0);
+        var net = ChannelNetwork.loopGeometry(new ChannelNetwork.Parameters());
+        var lattice = ChannelNetwork.class.getDeclaredField("state");
+        var terrain = ChannelNetwork.class.getDeclaredField("terrain");
+        lattice.setAccessible(true);
+        terrain.setAccessible(true);
+        lattice.set(net, state);
+        terrain.set(net, surface);
+        var ground = net.courseGround(owned);
+        assertEquals(Double.NaN, ground.lake(8, 24));
+
+        // Just west and east of row one, a flat index would borrow water from rows zero and two.
+        for (int node : new int[] {grid.width - 1, 2 * grid.width}) {
+            state.lakeId.set(node, state.addLake(LEVEL, -1));
+            state.flags[node] |= NodeFlags.LAKE;
+            surface[node] = LEVEL - 2;
+        }
+        assertAll(
+            () -> assertEquals(LEVEL, ground.lake(55, 1), "inside the last square"),
+            () -> assertEquals(Double.NaN, ground.lake(-1, 8), "previous row"),
+            () -> assertEquals(Double.NaN, ground.lake(57, 8), "next row"),
+            () -> assertEquals(Double.NaN, ground.lake(56, 0), "last column"),
+            () -> assertEquals(Double.NaN, ground.lake(8, 24), "last row"),
+            () -> assertEquals(Double.NaN, ground.lake(8, -1), "north of the grid"));
+    }
+
     /** Each of these islands had 20 to 52 such nodes when a quick solve left its fill where it was. */
     @Test
-    void noQuickSolveLeavesShoreThatOnlyFillKeepsDryExceptBesideARiver() {
-        int valleys = 0;
+    void noQuickSolveLeavesShoreThatOnlyFillKeepsDry() {
         for (int seed : new int[] {0, 5, 6, 26}) {
             var solved = FastPreparation.solveDetailed(quick(seed, 1));
             assertEquals(solved.result().contentHash, FastPreparation.solve(quick(seed, 16)).contentHash);
             var state = solved.terrain();
             assertTrue(state.lakeCount > 10);
+            int shores = 0;
             for (int i = 0; i < state.lattice.size; i++) {
                 int lake = state.active(i) ? lakeOfARim(state, i) : -1;
                 if (lake < 0) continue;
                 float level = state.lakeLevel[lake];
-                if (state.z[i] < level - 0.02f || state.bedAt(i) > level - 0.0625f) continue;
-                boolean river = riverAbove(solved, i, level);
-                for (int offset : state.lattice.offset) river |= riverAbove(solved, i + offset, level);
-                assertTrue(river, "seed " + seed + " node " + i + " is dry " + (state.z[i] - level) + " above the lake");
-                valleys++;
+                if (state.z[i] < level - 0.02f) continue;
+                shores++;
+                assertTrue(state.bedAt(i) > level - 0.0625f,
+                    "seed " + seed + " node " + i + " has bed " + state.bedAt(i) + " beside lake at " + level);
             }
+            assertTrue(shores >= 20, "seed " + seed + " checked only " + shores + " shore nodes");
         }
-        assertTrue(valleys > 10, valleys + " banks of rivers above a lake");
     }
 
     /** The level at its mouth reaches up a short river, but not into the lake that it leaves. */
@@ -506,10 +804,6 @@ class LakeFillReturnTest {
             }
         }
         assertTrue(leaving > 10, leaving + " rivers out of lakes");
-    }
-
-    private static boolean riverAbove(FastPreparation.Detailed solved, int node, float level) {
-        return solved.terrain().active(node) && solved.routing().area[node] >= 6000 && solved.terrain().z[node] > level + 0.02f;
     }
 
     private static HydrologyInput quick(int seed, int workers) {

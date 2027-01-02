@@ -225,6 +225,18 @@ public class NoiseUtil {
         int index = (int)(r * NoiseUtil.radToIndex) & NoiseUtil.SIN_MASK;
         return NoiseUtil.SIN[index];
     }
+
+    public static boolean needsWidePhase(float reach) {
+        return reach * radToIndex >= 0x1p31F;
+    }
+
+    /** Keep the old phase through the last product that narrows exactly as before. */
+    public static float wideSin(float coordinate, float frequency) {
+        float index = coordinate * frequency * radToIndex;
+        if (index >= -0x1p31F && index < 0x1p31F) return SIN[(int) index & SIN_MASK];
+        double phase = (double) coordinate * frequency * (SIN_COUNT / (2 * Math.PI));
+        return SIN[(int) ((long) phase & SIN_MASK)];
+    }
     
     public static float cos(float r) {
         return sin(r + 1.5708f);

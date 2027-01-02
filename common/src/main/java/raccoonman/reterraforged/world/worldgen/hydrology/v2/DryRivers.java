@@ -38,15 +38,17 @@ final class DryRivers {
     final double[] arc;
     final Reach[] heads;
     final List<Pool> pools = new ArrayList<>();
+    private final StoredForm form;
     private final double minHalfWidth;
     private final byte[] change;
     private final int[] joins;
     int active, dry;
     private int lastPools, returned;
 
-    private DryRivers(ChannelVectors v, int size, double minHalfWidth) {
-        this.v = v;
-        this.minHalfWidth = minHalfWidth;
+    private DryRivers(StoredForm form, int size) {
+        this.form = form;
+        v = form.vectors;
+        minHalfWidth = form.header.read.minHalfWidth;
         arc = new double[v.start[size]];
         change = new byte[arc.length];
         heads = new Reach[size];
@@ -87,7 +89,7 @@ final class DryRivers {
         long work = 2048 + 9L * v.start[streams.size()] + 288L * v.streamCount + 256L * starts + 96L * groups;
         lease.reserveRequired(RiverTable.PART, work);
         try {
-            var plan = new DryRivers(v, streams.size(), form.header.read.minHalfWidth);
+            var plan = new DryRivers(form, streams.size());
             plan.trace(streams, control);
             if (plan.dry == 0) {
                 if (METRICS) plan.report(v);
@@ -314,6 +316,8 @@ final class DryRivers {
                 || !wadi(v.table.types.type()[v.table.types.pieceAt(row)])) continue;
             while (q + 1 < last && arc[q + 1] <= at) q++;
             if (v.water[q] - v.water[q + 1] > 0.02 * (arc[q + 1] - arc[q])) continue;
+            // The line runs at the height of the fill there, and its floor lies deeper. A pool at the line would stand on a mound.
+            if (ColumnComposer.hollowBelow(form, along(v.x, q, at), along(v.z, q, at)) >= 1) continue;
             float width = Math.clamp(0.5f * v.width[q], 2f, 4f);
             addPool(part, at, at + 2, v.water[q + 1] - 1, width, false);
             next = at + BETWEEN_POOLS;
@@ -334,8 +338,13 @@ final class DryRivers {
         return (float) (values[q] + share * ((double) values[q + 1] - values[q]));
     }
 
+    static double sillEnd(FluvialReader reader, int first) {
+        double radius = RiverSection.halfWidth(Math.max(LEAST_WIDTH, reader.v.width[first]), reader.rp.minHalfWidth);
+        return POOL_LENGTH + radius + SILL_BLOCKS;
+    }
+
     /** This runs only on an already dry column. The first step extends one sill beyond the pool's round cap. */
-    static double bed(FluvialReader reader, int q, double t, double ground, BlockSample out) {
+    static double bed(FluvialReader reader, int q, double t, int x, int z, double ground, BlockSample out) {
         var v = reader.v;
         int s = reader.streamOf(q), row = v.table.start[s];
         if (v.table.reach[row] != ColumnClass.PLACE_STEP && v.table.reach[row] != ColumnClass.PLACE_DRY_BED) return ground;
@@ -344,19 +353,28 @@ final class DryRivers {
             (v.table.grain[nearest] & 255) >> RiverTable.GRAIN_STRENGTH_SHIFT);
         if (v.table.reach[row] != ColumnClass.PLACE_STEP) return ground;
         int first = v.start[s];
-        double radius = RiverSection.halfWidth(Math.max(LEAST_WIDTH, v.width[first]), reader.rp.minHalfWidth);
         double[] arc = reader.arcAt;
         double along = arc[q] - arc[first] + t * (arc[q + 1] - arc[q]);
-        if (along > POOL_LENGTH + radius + SILL_BLOCKS) return ground;
         double crest = v.water[first] + SILL_RISE;
+        double beyond = along - sillEnd(reader, first);
+        if (beyond > 0) {
+            if (!reader.rp.softWaters || beyond >= EndPools.RUNOUT || ground >= crest) return ground;
+            double half = RiverSection.halfWidth(v.width[first], reader.rp.minHalfWidth);
+            crest = EndPools.runout(v, first, q, t, x, z, half, beyond, crest, ground);
+            if (crest <= ground) return ground;
+        }
         out.bankFloor = Math.max(out.bankFloor, crest);
         if (crest > ground) out.absolute = true;
         return Math.max(ground, crest);
     }
 
+    static boolean remapsOutlets(ChannelVectors v, RiverDeltas.Rivers original) {
+        return original != null && v.readerCache != null && v.readerCache.source != null;
+    }
+
     /** Keep the original candidates, including a dry river whose sediment still reaches the sea. */
     static RiverDeltas.Rivers outlets(ChannelVectors v, RiverDeltas.Rivers original) {
-        if (original == null || v.readerCache == null || v.readerCache.source == null) return original;
+        if (!remapsOutlets(v, original)) return original;
         int count = v.readerCache.source.length;
         var rivers = new RiverDeltas.Rivers(new int[count], new double[count], new double[count], new double[count], new double[count]);
         Arrays.fill(rivers.outlet(), -1);

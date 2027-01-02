@@ -114,6 +114,16 @@ public final class ReadParameters {
     public boolean looseBanks;
     /** Asymmetric mid-channel bars with graded sediment. Absent through producer 31. */
     public boolean variedBars;
+    /** Uneven banks, beds, shallows and sea floors. Absent through producer 33. */
+    public boolean softWaters;
+    /** Landmass rules selected during preparation. Absent through producer 34. */
+    public boolean waterfalls;
+    public boolean tallFalls;
+    public boolean glaciers;
+    /** The display of a solved fill is derived from its producer and has no entry in the parameter map. */
+    public boolean gradedFills;
+    /** Derived from the producer, like gradedFills. */
+    public boolean iceShores;
     private DryBankCut bankCut;
     private int bankVertices;
 
@@ -218,6 +228,10 @@ public final class ReadParameters {
         if (riffleFronts) m.put("riffleFronts", 1.0);
         if (looseBanks) m.put("looseBanks", 1.0);
         if (variedBars) m.put("variedBars", 1.0);
+        if (softWaters) m.put("softWaters", 1.0);
+        if (waterfalls) m.put("waterfalls", 1.0);
+        if (tallFalls) m.put("tallFalls", 1.0);
+        if (glaciers) m.put("glaciers", 1.0);
         if (bankCut != DryBankCut.SECTION) m.put("bankCut", (double) bankCut.ordinal());
         if (bankVertices >= 0) m.put("bankVertices", (double) bankVertices);
         if (lakeEnds) m.put("lakeEnds", 1.0);
@@ -299,7 +313,8 @@ public final class ReadParameters {
                 if (v != 0.0 && v != 1.0) throw new IllegalArgumentException("riverSurface must be 0 or 1");
                 riverSurface = v == 1.0;
             }
-            case "valleySides", "riverPlants", "poolLips", "bayGrass", "shortRims", "headHollows", "riffleFronts", "looseBanks", "variedBars" -> {
+            case "valleySides", "riverPlants", "poolLips", "bayGrass", "shortRims", "headHollows", "riffleFronts", "looseBanks", "variedBars",
+                    "softWaters", "waterfalls", "tallFalls", "glaciers" -> {
                 if (v != 0.0 && v != 1.0) throw new IllegalArgumentException("River placement mark must be 0 or 1");
                 if (name.equals("valleySides")) valleySides = v == 1.0;
                 else if (name.equals("riverPlants")) riverPlants = v == 1.0;
@@ -309,6 +324,10 @@ public final class ReadParameters {
                 else if (name.equals("riffleFronts")) riffleFronts = v == 1.0;
                 else if (name.equals("looseBanks")) looseBanks = v == 1.0;
                 else if (name.equals("variedBars")) variedBars = v == 1.0;
+                else if (name.equals("softWaters")) softWaters = v == 1.0;
+                else if (name.equals("waterfalls")) waterfalls = v == 1.0;
+                else if (name.equals("tallFalls")) tallFalls = v == 1.0;
+                else if (name.equals("glaciers")) glaciers = v == 1.0;
                 else poolLips = v == 1.0;
             }
             case "bankCut" -> {
@@ -360,9 +379,17 @@ public final class ReadParameters {
         return this;
     }
 
-    ReadParameters copy() {
+    public ReadParameters forProducer(int producer) {
+        gradedFills = producer >= StoredForm.WATERFALLS_PRODUCER;
+        iceShores = producer >= StoredForm.ICE_SHORE_PRODUCER;
+        return this;
+    }
+
+    public ReadParameters copy() {
         ReadParameters r = stored();
         for (Map.Entry<String, Object> e : asMap().entrySet()) r.set(e.getKey(), String.valueOf(e.getValue()));
+        r.gradedFills = gradedFills;
+        r.iceShores = iceShores;
         return r;
     }
 }

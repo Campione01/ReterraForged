@@ -5,6 +5,7 @@ import java.util.concurrent.atomic.AtomicReferenceArray;
 import org.jetbrains.annotations.Nullable;
 
 import net.minecraft.core.QuartPos;
+import raccoonman.reterraforged.world.worldgen.HydrologySearch;
 import raccoonman.reterraforged.world.worldgen.biome.territory.BiomeGround;
 import raccoonman.reterraforged.world.worldgen.biome.territory.BiomeTrials;
 import raccoonman.reterraforged.world.worldgen.biome.territory.Site;
@@ -79,6 +80,8 @@ public final class CellSamples {
 		int tileChanges = this.tileChanges();
 		int index = field.ordinal();
 		if (current(sample, quart, tileChanges) && index < sample.values.length) return sample.values[index];
+		Cell road = HydrologySearch.roadClimate(lookup, blockX, blockZ, field);
+		if (road != null) return field.read(road, heightmap);
 
 		// A diagnostic miss must bypass both the tile wait and publication to the shared samples.
 		Cell debug = lookup.debugCell(blockX, blockZ);

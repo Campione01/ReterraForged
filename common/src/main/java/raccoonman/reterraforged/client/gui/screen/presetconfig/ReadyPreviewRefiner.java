@@ -59,20 +59,21 @@ final class ReadyPreviewRefiner implements AutoCloseable {
 	/**
 	 * Starts the frame of a view: the job's first copy is ready once its coarsest level is. Any earlier job stops at once, the one on
 	 * display included, which keeps its last copy. Without a READY result the first copy is null at once.
+	 *
+	 * @param firstX where the first sample lies, see {@link ReadyPreviewBase.Viewport}
 	 */
-	ReadyPreviewJob start(@Nullable FluvialPreviewCoordinator.ReadyFacts ready, RenderMode mode, boolean geometry, float originX,
-		float originZ, float step, int size, BooleanSupplier current) {
-		return this.start(ready, mode, geometry, originX, originZ, step, size, current, null);
+	ReadyPreviewJob start(@Nullable FluvialPreviewCoordinator.ReadyFacts ready, RenderMode mode, boolean geometry, float firstX,
+		float firstZ, float step, int size, BooleanSupplier current) {
+		return this.start(ready, mode, geometry, new ReadyPreviewBase.Viewport(firstX, firstZ, step, size, size), current, null);
 	}
 
-	ReadyPreviewJob start(@Nullable FluvialPreviewCoordinator.ReadyFacts ready, RenderMode mode, boolean geometry, float originX,
-		float originZ, float step, int size, BooleanSupplier current, @Nullable CompletableFuture<? extends CellLookup> climate) {
+	ReadyPreviewJob start(@Nullable FluvialPreviewCoordinator.ReadyFacts ready, RenderMode mode, boolean geometry, ReadyPreviewBase.Viewport view,
+		BooleanSupplier current, @Nullable CompletableFuture<? extends CellLookup> climate) {
 		this.stop();
 		if (ready == null || !current.getAsBoolean()) {
 			this.pending = ReadyPreviewJob.settled(null);
 			return this.pending;
 		}
-		var view = new ReadyPreviewBase.Viewport(originX, originZ, step, size, size);
 		var job = new ReadyPreviewJob(mode, geometry, view, ready.identity(), this.workers, this.parallelism, this.publishNanos,
 			this.exactTileCap, current);
 		this.pending = job;
@@ -81,7 +82,7 @@ final class ReadyPreviewRefiner implements AutoCloseable {
 			if (failure != null) {
 				job.fail(failure);
 			} else if (source.blocking()) {
-				job.settle(ReadyPreviewFacts.render(ready, mode, originX, originZ, step, size, current));
+				job.settle(ReadyPreviewFacts.render(ready, mode, view.firstX(), view.firstZ(), view.step(), view.columns(), current));
 			} else {
 				job.begin(source.source(), opened, climate);
 			}

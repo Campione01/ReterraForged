@@ -8,6 +8,10 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class RiverRidgeTest {
     private static FluvialReader bend(int width, int turn, int shelf) {
+        return bend(width, turn, shelf, true);
+    }
+
+    private static FluvialReader bend(int width, int turn, int shelf, boolean moving) {
         var flat = GateFixtures.flatForm(0, null, 0, 0, "riverSurface", "1");
         var line = new GateFixtures.Drawn().at(100, 400, 90, width)
             .to(400, 400, 90, width, 20).to(400, 700, 90, width, 20);
@@ -19,18 +23,68 @@ class RiverRidgeTest {
         Arrays.fill(rows.bankRight, (byte) 0);
         Arrays.fill(rows.barRight, (byte) (shelf / RiverTable.FINE_BLOCKS));
         if (shelf > 0) Arrays.fill(rows.causes, (byte) (RiverTable.CAUSE_BAR << RiverTable.CAUSE_RIGHT_SHIFT));
-        return new FluvialReader(new StoredForm(flat.header, flat.tiles, v).withRiverTable(rows));
+        var form = new StoredForm(flat.header, flat.tiles, v).withRiverTable(rows);
+        form.header.read.softWaters = moving;
+        return new FluvialReader(form);
     }
 
     @Test void theTwoBanksRotateWithTheBendAndOnlyTheInsideCarriesSand() {
-        try (var r = bend(30, 127, 0)) {
+        try (var r = bend(30, 127, 0, false)) {
             check(r, 3, 15, 0);
         }
-        try (var r = bend(30, 50, 0)) {
+        try (var r = bend(30, 50, 0, false)) {
             check(r, 2, 15, 0);
         }
-        try (var r = bend(30, 127, 15)) {
+        try (var r = bend(30, 127, 15, false)) {
             check(r, 2, 15, 15);
+        }
+    }
+
+    @Test void eachLegMeasuresTheSameCrestsFromItsOwnMovingEdge() {
+        movingBend(127, 0, 3);
+        movingBend(50, 0, 2);
+        movingBend(127, 15, 2);
+    }
+
+    private static void movingBend(int turn, int shelf, int expected) {
+        try (var r = bend(30, turn, shelf); var plain = bend(30, 0, shelf)) {
+            var section = new RiverEdges();
+            var p = new BlockSample();
+            var bank = new BlockSample();
+            for (boolean south : new boolean[]{false, true}) {
+                int crests = 0, last = -1, top = 0;
+                // Start before the first crest even on the retreating shore.
+                for (int offset = 7; offset <= 41; offset++) {
+                    int d = 15 + offset;
+                    int x = south ? 400 - d : 308, z = south ? 492 : 400 + d;
+                    double edge = RiverBandTest.edge(r, section, 0, x, z);
+                    r.sampleForPlacement(x, z, 92, p);
+                    double flank = 2.5 * Math.min(1, turn / 127.0 / 0.65);
+                    double nearest = Double.POSITIVE_INFINITY;
+                    for (int k = 0; k < expected; k++) nearest = Math.min(nearest, Math.abs(edge - (10 + 8 * k)));
+                    double rise = Planform.smooth((flank - nearest) / (0.32 * flank));
+                    // The moving beach can reach between the ridges. There the
+                    // same section without scrolls gives the unraised ground.
+                    plain.sampleForPlacement(x, z, 92, bank);
+                    assertEquals(rise == 0 ? bank.height : 92 + rise, p.height, "ridge at " + x + "," + z);
+                    if (p.height > 92) {
+                        assertTrue(edge + shelf <= 40);
+                        assertEquals(ColumnClass.PLACE_NONE, ColumnClass.place(p.columnClass));
+                        assertEquals(ColumnClass.GRAIN_FINE_SAND, ColumnClass.grain(p.columnClass));
+                        assertEquals(7, ColumnClass.strength(p.columnClass));
+                        if (last + 1 < offset) {
+                            assertTrue(offset - last >= 3, "two low blocks between ridges");
+                            crests++;
+                        }
+                        last = offset;
+                        if (p.height == 93) top++;
+                    }
+                    r.sample(south ? 400 + d : 308, south ? 492 : 400 - d, 92, p);
+                    assertEquals(92, p.height);
+                }
+                assertEquals(expected, crests);
+                assertTrue(top >= 2 * expected);
+            }
         }
     }
 
@@ -56,7 +110,7 @@ class RiverRidgeTest {
         var rows = RiverTable.neutral(v, 1);
         rows.types.type()[0] = RiverTypes.MEANDERING;
         rows.types.strength()[0] = (byte) 255;
-        RiverRows.write(rows, v, Collections.singletonList(new ChannelNetwork.Stream()), null, 1, null, SolveControl.NONE, null);
+        RiverRows.write(rows, v, Collections.singletonList(new ChannelNetwork.Stream()), null, 1, null, SolveControl.NONE, null, BankMarks.Land.UNKNOWN);
         return new FluvialReader(new StoredForm(flat.header, flat.tiles, v).withRiverTable(rows));
     }
 

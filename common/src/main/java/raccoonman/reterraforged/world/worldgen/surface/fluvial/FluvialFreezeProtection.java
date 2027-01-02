@@ -8,6 +8,7 @@ import org.jetbrains.annotations.Nullable;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.IntArrayTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.Blocks;
@@ -16,7 +17,7 @@ import net.minecraft.world.level.chunk.ImposterProtoChunk;
 
 /** One protected generated water block per local column, at its settled surface Y. */
 public final class FluvialFreezeProtection {
-	static final String NBT_KEY = "reterraforged:fluvial_no_freeze";
+	public static final String NBT_KEY = "reterraforged:fluvial_no_freeze";
 	private static final int ABSENT = Integer.MIN_VALUE;
 	private static final int COLUMN_BITS = 8;
 	private final int[] heights;
@@ -90,11 +91,16 @@ public final class FluvialFreezeProtection {
 		}
 	}
 
-	/** Array layout: chunk X/Z, then one signed Y and unsigned local column packed into each int, ordered by column. */
 	public static void write(ChunkAccess chunk, CompoundTag root) {
+		var tag = encode(chunk);
+		if (tag != null) root.put(NBT_KEY, tag);
+	}
+
+	/** Array layout: chunk X/Z, then one signed Y and unsigned local column packed into each int, ordered by column. */
+	public static @Nullable IntArrayTag encode(ChunkAccess chunk) {
 		chunk = unwrap(chunk);
 		if (!(chunk instanceof Slot slot) || slot.reterraforged$freezeProtection() == null) {
-			return;
+			return null;
 		}
 		int[] heights = slot.reterraforged$freezeProtection().heights;
 		int[] encoded = new int[2 + heights.length];
@@ -107,9 +113,7 @@ public final class FluvialFreezeProtection {
 				encoded[count++] = y << COLUMN_BITS | column;
 			}
 		}
-		if (count > 2) {
-			root.putIntArray(NBT_KEY, Arrays.copyOf(encoded, count));
-		}
+		return count > 2 ? new IntArrayTag(Arrays.copyOf(encoded, count)) : null;
 	}
 
 	public static void read(ChunkAccess chunk, CompoundTag root) {

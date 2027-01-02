@@ -7,6 +7,7 @@ import java.util.function.DoubleUnaryOperator;
 import it.unimi.dsi.fastutil.floats.FloatConsumer;
 import net.minecraft.client.gui.components.CycleButton;
 import net.minecraft.util.Mth;
+import net.minecraft.world.level.dimension.DimensionType;
 import raccoonman.reterraforged.client.data.RTFTranslationKeys;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.SettingsHost.Change;
 import raccoonman.reterraforged.client.gui.widget.Slider;
@@ -21,6 +22,10 @@ import raccoonman.reterraforged.world.worldgen.noise.function.DistanceFunction;
 /** The continents, the points of the way from the sea to the land, and the measures of the world. */
 final class WorldGroup extends SettingsGroup {
 	private static final int HEIGHT_STEP = WorldHeight.STEP;
+	// The deepest floor WorldHeight.valid takes, in blocks below zero.
+	static final int GREATEST_DEPTH = -DimensionType.MIN_Y;
+	// In blocks: the continents halve the scale in whole numbers.
+	private static final int LEAST_CONTINENT = 2;
 
 	private final WorldSettings.Properties properties;
 
@@ -50,6 +55,7 @@ final class WorldGroup extends SettingsGroup {
 	private final CycleButton<SeabedMode> seabedMode;
 	private final CycleButton<ShoreProfileMode> shoreProfile;
 	private final Slider shoreDepth;
+	private final CycleButton<Boolean> fitVillageSlope;
 
 	WorldGroup(SettingsHost editor) {
 		super(editor);
@@ -63,19 +69,20 @@ final class WorldGroup extends SettingsGroup {
 			});
 		this.continentShape = this.choice(Arrays.asList(DistanceFunction.values()), continent.continentShape, RTFTranslationKeys.GUI_BUTTON_CONTINENT_SHAPE, Change.MAP,
 			value -> continent.continentShape = value);
-		this.continentScale = this.whole(continent.continentScale, 100, 10000, RTFTranslationKeys.GUI_SLIDER_CONTINENT_SCALE, Change.MAP, value -> continent.continentScale = value);
+		this.continentScale = this.whole(continent.continentScale, 100, 10000, RTFTranslationKeys.GUI_SLIDER_CONTINENT_SCALE, Change.MAP, value -> continent.continentScale = value)
+			.covering(continent.continentScale, LEAST_CONTINENT);
 		this.continentJitter = this.real(continent.continentJitter, 0.5F, 1.0F, RTFTranslationKeys.GUI_SLIDER_CONTINENT_JITTER, Change.MAP,
-			value -> continent.continentJitter = value);
+			value -> continent.continentJitter = value).covering(continent.continentJitter, 0.0D);
 		this.continentSkipping = this.real(continent.continentSkipping, 0.0F, 1.0F, RTFTranslationKeys.GUI_SLIDER_CONTINENT_SKIPPING, Change.MAP,
 			value -> continent.continentSkipping = value);
 		this.continentSizeVariance = this.real(continent.continentSizeVariance, 0.0F, 0.75F, RTFTranslationKeys.GUI_SLIDER_CONTINENT_SIZE_VARIANCE, Change.MAP,
 			value -> continent.continentSizeVariance = value);
 		this.continentNoiseOctaves = this.whole(continent.continentNoiseOctaves, 1, 6, RTFTranslationKeys.GUI_SLIDER_CONTINENT_NOISE_OCTAVES, Change.MAP,
-			value -> continent.continentNoiseOctaves = value);
+			value -> continent.continentNoiseOctaves = value).covering(continent.continentNoiseOctaves, 0.0D);
 		this.continentNoiseGain = this.real(continent.continentNoiseGain, 0.0F, 0.5F, RTFTranslationKeys.GUI_SLIDER_CONTINENT_NOISE_GAIN, Change.MAP,
 			value -> continent.continentNoiseGain = value);
 		this.continentNoiseLacunarity = this.real(continent.continentNoiseLacunarity, 1.0F, 10.0F, RTFTranslationKeys.GUI_SLIDER_CONTINENT_NOISE_LACUNARITY, Change.MAP,
-			value -> continent.continentNoiseLacunarity = value);
+			value -> continent.continentNoiseLacunarity = value).covering(continent.continentNoiseLacunarity, 0.0D);
 		this.useFor(continent.continentType);
 
 		WorldSettings.ControlPoints points = world.controlPoints;
@@ -105,19 +112,24 @@ final class WorldGroup extends SettingsGroup {
 			return slider.getSliderValue(properties.worldHeight);
 		}).stepsOf(HEIGHT_STEP);
 		this.worldDepth = PresetWidgets.createIntSlider(properties.worldDepth, 0, 1024, RTFTranslationKeys.GUI_SLIDER_WORLD_DEPTH, (slider, value) -> {
-			int depth = stepped(slider, value);
+			// The slider can reach above zero, and the top may have come down since.
+			int depth = Math.max(stepped(slider, value), WorldHeight.MIN - properties.worldHeight);
 			boolean other = properties.worldDepth != depth;
 			properties.worldDepth = depth;
 			this.showOceanDepth();
 			if (other) editor.changed(Change.MAP);
 			return slider.getSliderValue(depth);
-		}).stepsOf(HEIGHT_STEP);
+		}).covering(properties.worldDepth, WorldHeight.MIN - properties.worldHeight, GREATEST_DEPTH).stepsOf(HEIGHT_STEP);
 		this.seaLevel = this.whole(properties.seaLevel, 0, 255, RTFTranslationKeys.GUI_SLIDER_SEA_LEVEL, Change.MAP, value -> {
 			properties.seaLevel = value;
 			this.showOceanDepth();
+		}).covering(properties.seaLevel, -properties.worldDepth);
+		// Not to the depth of a file: the world has no room for more, see showOceanDepth.
+		this.oceanDepth = PresetWidgets.createIntSlider(properties.oceanDepth, 0, properties.maximumOceanDepth(), RTFTranslationKeys.GUI_SLIDER_OCEAN_DEPTH, (slider, value) -> {
+			properties.oceanDepth = (int) slider.scaleValue(value);
+			editor.changed(Change.MAP);
+			return value;
 		});
-		this.oceanDepth = this.whole(properties.oceanDepth, 0, properties.maximumOceanDepth(), RTFTranslationKeys.GUI_SLIDER_OCEAN_DEPTH, Change.MAP,
-			value -> properties.oceanDepth = value);
 		this.seabedMode = this.choice(Arrays.asList(SeabedMode.values()), properties.seabedMode, RTFTranslationKeys.GUI_BUTTON_SEABED_MODE, Change.MAP,
 			value -> properties.seabedMode = value);
 		this.shoreProfile = this.choice(Arrays.asList(ShoreProfileMode.values()), properties.shoreProfile, RTFTranslationKeys.GUI_BUTTON_SHORE_PROFILE, Change.MAP, value -> {
@@ -125,6 +137,8 @@ final class WorldGroup extends SettingsGroup {
 			editor.showRows();
 		});
 		this.shoreDepth = this.whole(properties.shoreDepth, 0, 32, RTFTranslationKeys.GUI_SLIDER_SHORE_DEPTH, Change.MAP, value -> properties.shoreDepth = value);
+		var structures = editor.preset().structures();
+		this.fitVillageSlope = this.toggle(structures.fitVillageSlope, RTFTranslationKeys.GUI_STRUCTURES_FIT_VILLAGE_SLOPE, Change.WORLD, value -> structures.fitVillageSlope = value);
 	}
 
 	@Override
@@ -139,6 +153,7 @@ final class WorldGroup extends SettingsGroup {
 		rows.heading(RTFTranslationKeys.GUI_LABEL_PROPERTIES)
 			.add(this.spawnType, this.worldHeight, this.worldDepth, this.seaLevel, this.oceanDepth, this.seabedMode, this.shoreProfile);
 		if (this.properties.shoreProfile == ShoreProfileMode.LEGACY_DEPTH) rows.add(this.shoreDepth);
+		rows.add(this.fitVillageSlope);
 	}
 
 	@Override

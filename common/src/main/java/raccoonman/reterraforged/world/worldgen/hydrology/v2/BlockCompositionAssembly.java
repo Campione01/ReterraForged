@@ -304,12 +304,12 @@ public final class BlockCompositionAssembly {
     private static final int[] RING_Z = {-1, -1, -1, 0, 1, 1, 1, 0};
     private static final int CARDINAL = 0b10101010;
 
-    public static Result compile(StoredForm form, ErosionState state, AdaptiveLakeShore.OwnedBase base,
+    public static Result compile(StoredForm form, ErosionState state, OwnedBase base,
                                  Round6Contracts.Quantizer quantizer, SolveControl control) {
         return compile(form, state, base, quantizer, control, null);
     }
 
-    public static Result compile(StoredForm form, ErosionState state, AdaptiveLakeShore.OwnedBase base,
+    public static Result compile(StoredForm form, ErosionState state, OwnedBase base,
             Round6Contracts.Quantizer quantizer, SolveControl control, MaterialWitness witness) {
         Lease owner = Lease.of(base);
         Result result;
@@ -329,7 +329,7 @@ public final class BlockCompositionAssembly {
         return result;
     }
 
-    private static Result compose(StoredForm form, ErosionState state, AdaptiveLakeShore.OwnedBase base, SolveControl control,
+    private static Result compose(StoredForm form, ErosionState state, OwnedBase base, SolveControl control,
                                   ExactBase input, ExactProfileAssembly.Active active, Rows rows, MaterialWitness witness) {
         boolean typed = form.header.read.c4Hydraulics;
         for (int i = 0; i < active.size(); i++) {
@@ -508,7 +508,9 @@ public final class BlockCompositionAssembly {
         var reader = input.reader;
         var scratch = new BlockSample();
         var h = form.header;
+        int done = 0;
         for (var tile : form.tiles) {
+            PublicationProgress.report(control, PublicationProgress.Step.DRY_MATERIAL, done++, form.tiles.length);
             if (tile == null || tile.landLaid == null) continue;
             int x0 = tile.tx * StoredForm.TILE, z0 = tile.tz * StoredForm.TILE;
             for (int j = 0; j < StoredForm.TILE && z0 + j < h.height; j++) {
@@ -1954,7 +1956,7 @@ public final class BlockCompositionAssembly {
     private static final class ExactBase implements JointBlockComposition.Ground {
         private final FluvialReader reader;
         private final ErosionState state;
-        private final AdaptiveLakeShore.OwnedBase base;
+        private final OwnedBase base;
         private final Round6Contracts.Quantizer quantizer;
         private final int seaFloor;
         private final BlockSample sample = new BlockSample(), without = new BlockSample();
@@ -1965,7 +1967,7 @@ public final class BlockCompositionAssembly {
 
         @Override public Lease lease() { return lease; }
 
-        ExactBase(StoredForm form, ErosionState state, AdaptiveLakeShore.OwnedBase base, Round6Contracts.Quantizer quantizer, Lease lease,
+        ExactBase(StoredForm form, ErosionState state, OwnedBase base, Round6Contracts.Quantizer quantizer, Lease lease,
                   FluvialReader reader) {
             this.lease = lease;
             this.surveyed = new SurveyCache(lease);

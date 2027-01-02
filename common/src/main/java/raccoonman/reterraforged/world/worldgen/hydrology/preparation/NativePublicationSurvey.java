@@ -26,15 +26,13 @@ import raccoonman.reterraforged.world.worldgen.densityfunction.tile.generation.T
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.generation.TileGenerator;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveDrainage;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveDrainage.Bounds;
-import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveLakeShore.OwnedBase;
-import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveLakeShore.SeedPlan;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveSamplingRows;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockCompositionAssembly;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockFacts;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChangeSet;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
-import raccoonman.reterraforged.world.worldgen.hydrology.v2.LakeShoreReach;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.LiveSolveControl;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.OwnedBase;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.PublicationProgress;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.PublicationColumns;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RowParallel;
@@ -72,7 +70,6 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 	private GeneratorContext context;
 	private NativeAdaptivePlacementBase.Layout layout;
 	private NativeAdaptivePlacementBase placement;
-	private PublicationHeightCache shorePages;
 	private FinalBases finalBases;
 	private NativeFiniteEvidence finiteEvidence;
 	private FiniteProofKey finiteKey;
@@ -232,7 +229,6 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 	private long planExtension, replayExtension;
 	private long plannedBytes, lookupBytes, lookupPayload;
 	private boolean loading, generated, profileWalk, measuring;
-	private boolean shoreline;
 	private long plannedCandidates, consumedCandidates;
 
 	record LaneBudget(long totalBytes, long cacheBytes) {}
@@ -586,7 +582,7 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 	void retainedMaterial(long bytes) {
 		this.memory.handoff(bytes, this.control::cancelled);
 		this.materialPayload = bytes;
-		// The in-world planning limit applies only after the final handoff, not to shore recovery.
+		// The in-world planning limit applies only after the final handoff.
 		this.setLimits(this.memory.surveyLimit());
 	}
 
@@ -681,7 +677,7 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 
 	private void setLimits(long limit) {
 		// surveyLimit is the entire remaining island envelope, including the named
-		// shore, consumed and material grants. Only the proved page window is fungible.
+		// consumed and material grants. Only the proved page window is fungible.
 		if (this.hybrid != null && limit != Long.MAX_VALUE) {
 			limit = Math.min(limit, workingBytes(this.size, this.lane, true, true));
 		}
@@ -689,21 +685,6 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 		this.planLimit = limit == Long.MAX_VALUE ? Long.MAX_VALUE
 			: limit - workingBytes(this.size, this.lane, false, this.hybrid != null);
 		this.counters.replayLimit = this.planLimit - this.plannedBytes;
-	}
-
-	/** Bind the already funded shore view before the first seed. The caller owns the
-	 * epoch, retention plan and shared pool. No FINAL or Q4 view may borrow them. */
-	void bindShore(RawHeightPages.Access filtered, HeightRetentionPlan frozen) {
-		this.bindShore(new PublicationHeightCache(filtered, frozen, this.overlay, this.layout));
-	}
-
-	void bindShore(PublicationHeightCache pages) {
-		if (this.closed || this.context == null || this.shoreline || this.shorePages != null
-				|| this.hybrid != null || this.finiteKey != null || this.finalBases != null || !this.pages.isEmpty()) {
-			throw new IllegalStateException("Bind SHORE before planning");
-		}
-		pages.require(this.overlay, this.layout, this.units);
-		this.shorePages = pages;
 	}
 
 	@FunctionalInterface
@@ -724,7 +705,7 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 	void bindFinalBase(RawHeightPages.Access access, HeightRetentionPlan plan, OwnedBase read, RetainBase write) {
 		access.check();
 		var key = access.source;
-		if (this.closed || this.layout == null || this.shoreline || this.shorePages != null || this.finalBases != null
+		if (this.closed || this.layout == null || this.finalBases != null
 				|| !this.pages.isEmpty() || this.resolving || key.context().stage() != SurfaceView.Stage.FINAL
 				|| key.layer() != SurfaceView.Layer.PUBLICATION_BASE || key.unit() != SurfaceView.Unit.BLOCKS_DOUBLE
 				|| !key.context().layout().equals(this.layout.toString()) || key.context().halo() != this.size.border()
@@ -755,7 +736,7 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 	/** The owner grants the evidence directory, masks and a temporary full core.
 	 * The actual full renderer borrows the survey's ordinary drained lane. */
 	void bindFinite(ChangeSet.Lease epoch, SurfaceView.Key surface, String ownership, int pageCapacity) {
-		if (this.closed || this.context == null || this.shoreline || this.shorePages != null || pageCapacity < 0
+		if (this.closed || this.context == null || pageCapacity < 0
 				|| surface.context().stage() != SurfaceView.Stage.FINAL || !this.pages.isEmpty() || this.resolving) {
 			throw new IllegalStateException("Bind finite evidence to the initial FINAL view");
 		}
@@ -775,7 +756,6 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 	}
 
 	private void checkBinding() {
-		if (this.shorePages != null) this.shorePages.check();
 		if (this.finiteSource != null) this.finiteSource.check();
 		if (this.finalBases != null) this.finalBases.access.check();
 		if (this.finiteEvidence == null) return;
@@ -831,7 +811,6 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 	 * Their rivers may also stand level with a bank.
 	 */
 	void enableHybrid(GeneratorContext context, FluvialReader reader, boolean naturalCourses) {
-		if (this.shorePages != null || this.shoreline) throw new IllegalStateException("SHORE cannot become FINAL");
 		this.hybrid = new HybridPublication(context, this.overlay, reader, this.size.size(), this, this.control,
 			naturalCourses ? (AdaptiveSamplingRows) this.domain : null);
 		this.levelBanks = naturalCourses;
@@ -962,7 +941,7 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 			if (page != null && page.ready && page.allFinite && !page.coastal && (demand == null || page.renderId == 0)) {
 				return LightFiniteEvidence.Tile.COMPLETE;
 			}
-			if (!hybrid.light(key) || page != null && (page.rejected || page.failure != null)) return LightFiniteEvidence.Tile.ORDERED;
+			if (page != null && (page.rejected || page.failure != null)) return LightFiniteEvidence.Tile.ORDERED;
 			try {
 				if (page != null && page.ready ? !page.coastal : certified(tileX, tileZ)) return LightFiniteEvidence.Tile.LIGHT;
 				return hybrid.coast(key, NativePublicationSurvey.this) != null ? LightFiniteEvidence.Tile.COAST
@@ -1011,76 +990,6 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 		if (!this.report) return;
 		this.demand = new ExactDemand(this, view, this.size, this.counters);
 		if (this.placement != null) this.placement.observe(this.demand);
-	}
-
-	/** A separate view of the unrefined overlay. A connected component may leave a
-	 * seed tile, so retain its entire core and use ordinary ordered reads beyond it. */
-	SeedPlan shoreline() {
-		if (this.hybrid != null || this.finiteKey != null || this.finalBases != null || this.shoreline) throw new IllegalStateException("Expected new SHORE view");
-		// The optional price trace owns a kernel-specific scalar renderer and
-		// its image table. Only normal production can borrow the F11 scalar.
-		if (this.shorePages != null && this.prices == null) {
-			this.placement.close();
-			var next = NativeAdaptivePlacementBase.shore(this.context, this.overlay, this.layout,
-				this.control, this::scalarAdmission, this.shorePages);
-			this.placement = next;
-			this.scalar = next::height;
-		}
-		this.shoreline = true;
-		this.stage("SHORE");
-		this.trace("SHORE");
-		return new SeedPlan() {
-			@Override public void seed(int x, int z, double plane) {
-				if (diagnostics) counters.phase.candidates++;
-				if (!addressable(x, z) || batchProfiles()) return;
-				var page = page(x, z, true);
-				if (page == null || page.bits[0] != 0) return;
-				if (planLimit != Long.MAX_VALUE && !plan((long) size.size() * size.size() * Float.BYTES)) return;
-				Arrays.fill(page.bits, -1L);
-			}
-
-			@Override public void renderSeeds() {
-				if (!batchProfiles()) generate(pages.values(), null);
-			}
-
-			@Override public void renderReach(LakeShoreReach reach) {
-				NativePublicationSurvey.this.renderReach(reach);
-			}
-
-			@Override public double height(int x, int z) {
-				return NativePublicationSurvey.this.height(x, z);
-			}
-		};
-	}
-
-	/** The ordered walk reads the tiles that shore components grow into one by one. Render them ahead in the pool, with
-	 * nothing but the memory that the drained seed lanes gave back: too little of it means no lookahead, never a refusal.
-	 * The price trace images its own scalar tiles. */
-	private void renderReach(LakeShoreReach reach) {
-		if (this.batchProfiles() || this.placement == null || this.prices != null) return;
-		long working = renderer(this.size.size(), this.lane, 0, false);
-		// The last share holds the tiles.
-		int lanes = (int) Math.min(this.rows.threads(), this.spare / working - 1);
-		if (lanes < 2) return;
-		int area = this.size.size() * this.size.size();
-		long tile = pageBytes(Math.ceilDiv(area, Long.SIZE)) + heightBytes(area);
-		long wall = this.diagnostics ? System.nanoTime() : 0;
-		var ahead = new ShoreLookahead(this.pages, this.size.size(), this.units, this::certified, this.sharing(Integer.MAX_VALUE, working),
-			lanes, (int) Math.min(Integer.MAX_VALUE, working / tile));
-		this.spare -= working * (lanes + 1);
-		try {
-			ahead.render(reach, this.rows, this.control, this::workerCheck);
-		} finally {
-			this.spare += working * (lanes + 1);
-		}
-		this.spare -= tile * ahead.tiles().size();
-		this.placement.ahead(ahead.tiles());
-		if (!this.diagnostics) return;
-		// The ordered read that loads a tile counts it. Only the time was spent here.
-		this.counters.phase.generationWallSeconds += (System.nanoTime() - wall) / 1e9;
-		for (Page page : ahead.tiles().values()) this.counters.phase.generationCpuSeconds += page.cpu / 1e9;
-		if (this.report) System.err.println("RTF_SHORE_AHEAD tiles=" + ahead.tiles().size() + " rounds=" + ahead.rounds()
-			+ " lanes=" + lanes);
 	}
 
 	@Override public boolean hybrid() { return this.hybrid != null; }
@@ -1181,7 +1090,7 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 		if ("PLAN".equals(name)) this.plannedCandidates = 0;
 		this.measuring = "MEASURE".equals(name) && this.batchProfiles();
 		if (this.diagnostics) this.profileWalk = this.measuring || "REPLAY".equals(name);
-		// Batched MEASURE is also the first render pass. Its last consumed packet reaches .910.
+		// Batched MEASURE is also the first render pass. Its last consumed packet ends GENERATE.
 		if (this.measuring) return;
 		switch (name) {
 			case "GENERATE", "MEASURE", "RESOLVE", "COMPOSE", "SAFETY", "TREADS", "JOINT",
@@ -1477,7 +1386,7 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 				int words = Math.ceilDiv(this.size.size() * this.size.size(), Long.SIZE);
 				// Includes both map directories during rehash, the page, mask, rank index and work list.
 				if (this.materialPages == null && (this.planLimit != Long.MAX_VALUE || this.hybrid != null)
-						&& !this.plan(plannedPage(words, this.hybrid != null && this.hybrid.light(key)))) return null;
+						&& !this.plan(plannedPage(words, this.hybrid != null))) return null;
 				this.require(pageBytes(words));
 				page = new Page(tx, tz, key, words);
 				directory.put(key, page);
@@ -1679,7 +1588,7 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 				continue;
 			}
 			int columns = page.count();
-			if (this.hybrid != null && this.hybrid.light(page.key)) {
+			if (this.hybrid != null) {
 				this.require(lightBytes(page.bits.length));
 				page.lightBits = new long[page.bits.length];
 				this.retainedPages(this.pagePayload + (long) Long.BYTES * page.bits.length);
@@ -1728,7 +1637,7 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 				this.control.check();
 				workers[lane] = this.hybrid == null ? full.get() : this.hybrid.worker(full);
 			}
-			boolean reports = !this.shoreline && this.materialPages == null && !this.batchProfiles();
+			boolean reports = this.materialPages == null && !this.batchProfiles();
 			// The price trace plans and publishes its images run by run. It keeps one page per lane and the page order.
 			var order = this.prices == null ? dearestFirst(jobs) : jobs;
 			int run = this.prices != null ? lanes
@@ -1778,15 +1687,11 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 		}
 		// Workers have drained. Failures stay on their original pages until the
 		// first ordered read. No speculative or sparse value is a retained core.
-		if (this.finiteEvidence != null || this.shorePages != null) {
+		if (this.finiteEvidence != null) {
 			this.checkBinding();
 			for (var page : jobs) {
 				if (!page.ready || page.rejected || page.failure != null || page.lightBits != null) continue;
-				if (this.finiteEvidence != null) this.finiteEvidence.completed(this.finiteKey, page);
-				if (this.shoreline && this.shorePages != null && page.values.length == this.size.size() * this.size.size()) {
-					this.control.check();
-					this.shorePages.completedCore(page.x, page.z, page.values);
-				}
+				this.finiteEvidence.completed(this.finiteKey, page);
 			}
 		}
 		// Workers and filter tables are now drained. Reuse the existing grant for ordered replay
@@ -1839,8 +1744,7 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 			}
 			// A previous refusal, deferred failure or resident numeric slot must win.
 			// In particular, do not let page() issue a bounded lookup before C2.
-			if (this.resolving && this.finiteEvidence != null
-					&& (this.hybrid == null || !this.hybrid.light(key))
+			if (this.resolving && this.finiteEvidence != null && this.hybrid == null
 					&& (page == null || page.ready && !page.rejected && page.failure == null
 						&& page.lightBits == null && page.find(this.index(x, z)) < 0)) {
 				this.finiteX = x;
@@ -1900,7 +1804,6 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 	}
 
 	private double readHeight(int x, int z, boolean numeric, Probe probe) {
-		if (this.shorePages != null) this.shorePages.check();
 		if (!this.ownedPage(x, z)) {
 			var coast = this.hybrid == null ? null : this.hybrid.coast(this.tileKey(x, z), this);
 			if (coast == null ? !this.ownedColumn(x, z) : !coast.land(x, z)) {
@@ -1922,7 +1825,7 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 		if (bases != null) {
 			bases.access.check();
 			long key = this.tileKey(x, z);
-			if (this.hybrid != null && this.hybrid.light(key) || !bases.plan.wants(bases.access.source, x, z)) {
+			if (this.hybrid != null || !bases.plan.wants(bases.access.source, x, z)) {
 				bases = null;
 			} else if (this.materialPages == null && this.window == null && !this.pages.containsKey(key)) {
 				if (!this.certified((int) (key >> 32), (int) key)) return Double.NaN;
@@ -1966,18 +1869,16 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 		if (this.batchProfiles()) throw new IllegalStateException("missing bounded publication page");
 		if (this.hybrid != null) {
 			long key = this.tileKey(x, z);
-			if (this.hybrid.light(key)) {
-				if (page == null && !this.hybrid.certified(key, this) && this.hybrid.coast(key, this) == null) return Double.NaN;
-				Page patch = this.hybrid.patch(x, z, this.control::check, this.diagnostics ? phase : null);
-				int index = HybridPublication.patchIndex(x, z);
-				float raw = patch.values[index];
-				if (!Float.isFinite(raw)) {
-					throw new AdaptiveDrainage.Refusal(AdaptiveDrainage.Reason.MISSING_SURFACE,
-						"Nonfinite light placement at " + x + ", " + z);
-				}
-				if (this.meter != null && this.hybrid.builtPatch()) this.meter.acquired();
-				return this.accept(patch, index, x, z, raw, numeric, probe);
+			if (page == null && !this.hybrid.certified(key, this) && this.hybrid.coast(key, this) == null) return Double.NaN;
+			Page patch = this.hybrid.patch(x, z, this.control::check, this.diagnostics ? phase : null);
+			int index = HybridPublication.patchIndex(x, z);
+			float raw = patch.values[index];
+			if (!Float.isFinite(raw)) {
+				throw new AdaptiveDrainage.Refusal(AdaptiveDrainage.Reason.MISSING_SURFACE,
+					"Nonfinite light placement at " + x + ", " + z);
 			}
+			if (this.meter != null && this.hybrid.builtPatch()) this.meter.acquired();
+			return this.accept(patch, index, x, z, raw, numeric, probe);
 		}
 		if (!this.diagnostics && this.meter == null && bases == null) return this.scalar.height(x, z);
 		this.loading = this.generated = false;
@@ -2002,10 +1903,6 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 	private double accept(Page page, int index, int x, int z, float raw, boolean numeric, Probe probe) {
 		if (page.price != null) page.price.use(x, z);
 		double blocks = raw * this.units;
-		if (this.shoreline && this.diagnostics && !page.consumed) {
-			page.consumed = true;
-			this.counters.phase.consumedTiles++;
-		}
 		if (page.lightBits != null && (page.lightBits[index >>> 6] & (1L << index)) != 0) {
 			if (numeric) this.hybrid.consume(x, z, blocks);
 			else if (probe != null) probe.pending = blocks;
@@ -2062,7 +1959,7 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 			if (this.materialPayload > 0) this.memory.handoff(0, this.control::cancelled);
 			else this.memory.release();
 		}
-		if (this.report) System.err.println((this.shoreline ? "RTF_PLACEMENT " : "RTF_PUBLICATION ") + this.metrics());
+		if (this.report) System.err.println("RTF_PUBLICATION " + this.metrics());
 	}
 
 	/** One immutable rank index and one packed raw float per requested tile column. */
@@ -2079,7 +1976,7 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 			if (this.price != null) this.price.retire(reason);
 		}
 		float[] values;
-		boolean rejected, ready, allFinite, hasEdit, consumed, prefetched;
+		boolean rejected, ready, allFinite, hasEdit, prefetched;
 		/** Certified column by column. Not every column that the page holds can be read. */
 		boolean coastal;
 		long cpu, generation, countedPhase;
@@ -2122,8 +2019,7 @@ final class NativePublicationSurvey implements BlockCompositionAssembly.Replay, 
 		}
 	}
 
-	/** The renderers of one drained run, which sample a chunk that several of its tiles need only once. Nothing outlives the run, so
-	 * no value of a SHORE view can reach a FINAL one. */
+	/** The renderers of one drained run, which sample a chunk that several of its tiles need only once. Nothing outlives the run. */
 	private Supplier<Renderer> sharing(int tiles, long laneBytes) {
 		return this.factory instanceof HeightWorkers workers ? workers.sharing(tiles, laneBytes) : this.factory;
 	}

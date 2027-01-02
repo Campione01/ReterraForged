@@ -59,6 +59,68 @@ class RiverCoverTest {
 	}
 
 	@Test
+	void onlyThinUnmanagedStripsBehindAcceptedBeachKeepTheLocalSurface() {
+		var p = Presets.makeRTFDefault();
+		for (int version : new int[]{WorldRules.ORIGINAL, WorldRules.RIVER_FACE_COVER, WorldRules.BAR_FRONT, WorldRules.BEACH_TURF}) {
+			for (boolean management : new boolean[]{true, false}) {
+				p.biomes().enabled = management;
+				var levels = new Levels(new Preset(p.world(), p.surface(), p.caves(), p.climate(), p.terrain(), p.island(),
+					p.fakeWaterBiomes(), p.rivers(), p.filters(), p.structures(), p.miscellaneous(), p.fluvialErosion(),
+					p.overworldTerrainOverrides(), version, p.biomes()));
+				boolean enabled = version == WorldRules.BEACH_TURF && !management;
+				assertEquals(enabled, levels.beachTurf);
+				for (int width : new int[]{1, 2, 3}) {
+					checkBeach(levels, width, false, enabled && width <= 2);
+					checkBeach(levels, width, true, enabled && width <= 2);
+				}
+			}
+		}
+	}
+
+	private static void checkBeach(Levels levels, int width, boolean acrossZ, boolean local) {
+		var cells = new Cell[16 * 16];
+		java.util.Arrays.setAll(cells, i -> new Cell());
+		var patch = new BeachPatch();
+		int stride = acrossZ ? 16 : 1;
+		for (int row = 0; row < 2; row++) {
+			int start = row * (acrossZ ? 1 : 16);
+			cells[start].fluvialLandform = FluvialLandform.CHANNEL;
+			cells[start].fluvialWaterLevel = levels.scale(80);
+			for (int n = 1; n <= 7; n++) {
+				int i = start + n * stride;
+				var c = cells[i];
+				c.height = levels.scale(80);
+				c.fluvialFlags = Cell.RIVER_SURFACE;
+				c.fluvialLandform = FluvialLandform.BANK;
+				int band = n <= 2 ? ColumnClass.BAND_WET_EDGE : n <= 6 ? ColumnClass.BAND_FLOODED : ColumnClass.BAND_BANK;
+				c.fluvialClass = ColumnClass.of(0, 0, band, 0);
+				int bank = n <= 6 - width ? SandBand.BEACH : SandBand.SOIL;
+				WetBed.apply(c, RiverDeposit.DESERT | (acrossZ ? 0 : 4) | (long) bank << 32, false);
+				if (RiverCover.needsPatch(c)) patch.add(i);
+			}
+		}
+		patch.finish(cells, 16, levels);
+		for (int n = 1; n <= 6; n++) {
+			var c = cells[n * stride];
+			assertEquals(0, WetBed.cover(c));
+			var material = RiverCover.top(c, levels, 42, new BlockPos(0, 80, n), null, null);
+			if (n <= 6 - width) assertSame(Blocks.SAND, material);
+			else if (local) assertNull(material);
+			else assertTrue(Set.of(Blocks.GRASS_BLOCK, Blocks.DIRT).contains(material));
+		}
+	}
+
+	@Test
+	void aBorrowedWadiBedInAGuestRiverStaysWet() {
+		var c = new Cell();
+		c.fluvialLandform = FluvialLandform.CHANNEL;
+		int bed = RiverDeposit.DESERT | RiverDeposit.DRY | (ColumnClass.PLACE_BED << 3) | ColumnClass.GRAIN_FINE_SAND;
+		WetBed.apply(c, RiverDeposit.DESERT | (long) bed << 32, true);
+		assertEquals(bed, WetBed.cover(c));
+		assertEquals(0, WetBed.bank(c));
+	}
+
+	@Test
 	void aRejectedSingleSandBlockKeepsTheForeignBiomesSoil() {
 		var bank = new Cell();
 		bank.biome = BiomeType.DESERT;
@@ -90,6 +152,25 @@ class RiverCoverTest {
 	}
 
 	@Test
+	void dampRockInSprayGetsPatchesAndSnowKeepsItsOwnCap() {
+		var cell = new Cell();
+		cell.fluvialLandform = FluvialLandform.BANK;
+		cell.fluvialClass = (short) (ColumnClass.HARD_SIDE | ColumnClass.of(ColumnClass.GRAIN_ROCK,
+			ColumnClass.PLACE_ROCK, ColumnClass.BAND_WET_EDGE, 0));
+		assertTrue(RiverDeposit.spray(cell.fluvialClass));
+		assertFalse(RiverDeposit.spray((short) (cell.fluvialClass | ColumnClass.SIDE)));
+		cell.moisture = 1;
+		int moss = 0;
+		for (int x = 0; x < 48; x++) {
+			var pos = new BlockPos(x, 90, 18);
+			if (RiverCover.top(cell, LEVELS, 42, pos, null, null) == Blocks.MOSSY_COBBLESTONE) moss++;
+		}
+		assertTrue(moss > 0 && moss < 48);
+		cell.biome = BiomeType.ALPINE;
+		assertNull(RiverCover.top(cell, LEVELS, 42, new BlockPos(1, 90, 18), null, null));
+	}
+
+	@Test
 	void exposedRiffleAtTheWaterKeepsItsGravelInsteadOfGrowingTurf() {
 		var cell = new Cell();
 		cell.fluvialLandform = FluvialLandform.BANK;
@@ -101,7 +182,12 @@ class RiverCoverTest {
 				p.overworldTerrainOverrides(), version, p.biomes()));
 			var top = RiverCover.top(cell, levels, 42, new BlockPos(1240, 71, 1601), null, null);
 			if (version == WorldRules.EXTRA_AIR) assertNull(top);
-			else assertTrue(Set.of(Blocks.GRAVEL, Blocks.COBBLESTONE, Blocks.ANDESITE, Blocks.TUFF).contains(top));
+			else {
+				assertTrue(Set.of(Blocks.GRAVEL, Blocks.COBBLESTONE, Blocks.ANDESITE, Blocks.TUFF).contains(top));
+				// An old rock shoal raised by an exact BASE column keeps its biome surface.
+				cell.fluvialClass = ColumnClass.of(ColumnClass.GRAIN_ROCK, ColumnClass.PLACE_RIFFLE, ColumnClass.BAND_FLOODED, 0);
+				assertNull(RiverCover.top(cell, levels, 42, new BlockPos(1240, 101, 1601), null, null));
+			}
 		}
 	}
 
@@ -112,7 +198,7 @@ class RiverCoverTest {
 			Round6Contracts.Material.BED_GRAVEL, 1, 0, false, 0, null, List.of());
 		var chunk = chunk();
 		var source = new RealisticFluvialOverlay(List.of(), 256);
-		var facts = new FluvialWaterPlacement.BedFacts(chunk.getPos(), source);
+		var facts = new FluvialWaterPlacement.BedFacts(chunk.getPos(), source, LEVELS.waterY);
 		var plan = new WaterPlan(0, 0);
 		var water = new Cell();
 		water.fluvialLandform = FluvialLandform.CHANNEL;

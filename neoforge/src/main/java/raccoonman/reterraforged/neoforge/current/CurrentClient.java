@@ -12,6 +12,7 @@ import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.common.NeoForge;
 import raccoonman.reterraforged.world.worldgen.hydrology.current.ChunkCurrent;
 import raccoonman.reterraforged.world.worldgen.hydrology.current.CurrentHooks;
+import raccoonman.reterraforged.world.worldgen.hydrology.current.CurrentOptions;
 
 /** Takes the currents a server sends and shows them as faint traces on the water around the player. */
 public final class CurrentClient {
@@ -42,7 +43,7 @@ public final class CurrentClient {
 	private static void tick(ClientTickEvent.Post event) {
 		Minecraft client = Minecraft.getInstance();
 		ClientLevel level = client.level;
-		if (level == null || (NeoForgeCurrents.options(level) & NeoForgeCurrents.TRACES) == 0 || client.player == null || client.isPaused()
+		if (level == null || (NeoForgeCurrents.options(level) & CurrentOptions.TRACES) == 0 || client.player == null || client.isPaused()
 				|| level.getGameTime() % INTERVAL_TICKS != 0) {
 			return;
 		}
@@ -69,6 +70,16 @@ public final class CurrentClient {
 			return;
 		}
 		double y = water.getY() + chunk.getFluidState(water).getHeight(chunk, water) + ABOVE_WATER;
+		if ((NeoForgeCurrents.options(level) & CurrentOptions.QUIET) != 0) {
+			double strength = ChunkCurrent.strength(flow);
+			if (RANDOM.nextDouble() < 0.2 + 0.45 * strength) {
+				double speed = 0.2 + 0.2 * strength;
+				// The darker dot has the colour of the water and cannot be made out alone.
+				level.addParticle(TIP, x + 0.2 + RANDOM.nextDouble() * 0.6, y, z + 0.2 + RANDOM.nextDouble() * 0.6,
+					speed * ChunkCurrent.x(flow), 0, speed * ChunkCurrent.z(flow));
+			}
+			return;
+		}
 		double dx = HALF_TRACE * ChunkCurrent.x(flow), dz = HALF_TRACE * ChunkCurrent.z(flow);
 		level.addParticle(TAIL, x + 0.5 - dx, y, z + 0.5 - dz, 0, 0, 0);
 		level.addParticle(TIP, x + 0.5 + dx, y, z + 0.5 + dz, 0, 0, 0);

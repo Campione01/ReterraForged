@@ -56,12 +56,14 @@ final class EditorStandIn implements SettingsHost {
 	/** The real screen over this preset, never laid out, for a world with this seed. */
 	static PresetConfigScreen screen(FluvialPreviewCoordinator coordinator, PresetEntry entry, long seed) {
 		var settings = new WorldCreationContext(new WorldOptions(seed, true, false), null, null, RegistryLayer.createRegistryAccess(), null, WorldDataConfiguration.DEFAULT);
-		return new PresetConfigScreen(coordinator, Runnable::run, Runnable::run, entry) {
+		var screen = new PresetConfigScreen(coordinator, Runnable::run, Runnable::run, entry) {
 			@Override
 			public WorldCreationContext getSettings() {
 				return settings;
 			}
 		};
+		screen.takeSeed(seed);
+		return screen;
 	}
 
 	/** The rows the groups show with the preset as it is now. */

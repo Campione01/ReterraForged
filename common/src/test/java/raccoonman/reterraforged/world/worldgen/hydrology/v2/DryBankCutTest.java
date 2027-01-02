@@ -1,10 +1,56 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.v2;
 
+import java.util.Arrays;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class DryBankCutTest {
+    @Test
+    void highGroundRisesFromTheFirstBlockAndLowGroundIsLevel() {
+        for (int cause : new int[]{RiverTable.CAUSE_NONE, RiverTable.CAUSE_BAR}) {
+            try (var old = strip(false, cause); var soft = strip(true, cause)) {
+                int span = cause == RiverTable.CAUSE_BAR ? 7 : 6;
+                var out = new BlockSample();
+                for (int arc = 1; arc < 400; arc += 7) {
+                    for (int d = 0; d <= 19; d++) {
+                        String at = "cause " + cause + ", " + arc + " along, " + d + " from the water";
+                        assertEquals(90 + Math.clamp(1 + d - span, 0, 3), back(old, arc, d, 93, out), at);
+                        assertEquals(90 + Math.min(d, 3), back(soft, arc, d, 93, out), at);
+                        assertEquals(d < span ? 90 : 91, back(soft, arc, d, 91, out), at);
+                    }
+                }
+            }
+        }
+        try (var rock = strip(true, RiverTable.CAUSE_ROCK)) {
+            assertEquals(93, back(rock, 123, 2, 93, new BlockSample()));
+        }
+    }
+
+    private static FluvialReader strip(boolean soft, int cause) {
+        var f = GateFixtures.flatForm(0, null, 0, 0, "riverSurface", "1");
+        var v = GateFixtures.drawnVectors(f, new GateFixtures.Drawn().at(100, 400, 90, 32).to(500, 400, 90, 32, 20));
+        var table = RiverTable.neutral(v, 1);
+        table.types.type()[0] = RiverTypes.MEANDERING;
+        Arrays.fill(table.bankRight, (byte) 0);
+        Arrays.fill(table.phase, (byte) 128);
+        Arrays.fill(table.causes, (byte) (cause << RiverTable.CAUSE_RIGHT_SHIFT));
+        if (cause == RiverTable.CAUSE_BAR) Arrays.fill(table.barRight, (byte) (15 / RiverTable.FINE_BLOCKS));
+        var form = new StoredForm(f.header, f.tiles, v).withRiverTable(table);
+        form.header.read.softWaters = soft;
+        return new FluvialReader(form);
+    }
+
+    private static double back(FluvialReader r, int arc, int d, double ground, BlockSample out) {
+        out.distanceToWater = 16;
+        out.water = Double.NaN;
+        out.bankFloor = 91;
+        double result = DryBankCut.strip(r, 100 + arc, 416 + d, arc / 20, arc % 20 / 20.0, d, 32, ground, StoredForm.OWNED, out);
+        assertTrue(Double.isNaN(out.water));
+        assertEquals(91, out.bankFloor);
+        return result;
+    }
+
     @Test
     void aCommonBankUsesBothWingsAndRecoversItsOuterSlope() {
         assertSame(DryBankCut.SECTION, DryBankCut.parse("section"));

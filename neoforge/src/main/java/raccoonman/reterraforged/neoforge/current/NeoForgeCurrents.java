@@ -1,5 +1,10 @@
 package raccoonman.reterraforged.neoforge.current;
 
+import static raccoonman.reterraforged.world.worldgen.hydrology.current.CurrentOptions.DRIFT;
+import static raccoonman.reterraforged.world.worldgen.hydrology.current.CurrentOptions.LEGACY;
+import static raccoonman.reterraforged.world.worldgen.hydrology.current.CurrentOptions.STEPS;
+import static raccoonman.reterraforged.world.worldgen.hydrology.current.CurrentOptions.SWIMMERS;
+
 import java.lang.ref.WeakReference;
 import java.util.Objects;
 
@@ -9,11 +14,16 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.ByteArrayTag;
+import net.minecraft.util.Mth;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.vehicle.Boat;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.bus.api.IEventBus;
+import net.neoforged.bus.api.EventPriority;
 import net.neoforged.fml.ModContainer;
 import net.neoforged.fml.config.ModConfig;
 import net.neoforged.neoforge.attachment.AttachmentType;
@@ -24,6 +34,7 @@ import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.level.ChunkWatchEvent;
 import net.neoforged.neoforge.event.server.ServerAboutToStartEvent;
 import net.neoforged.neoforge.event.server.ServerStoppedEvent;
+import net.neoforged.neoforge.event.tick.EntityTickEvent;
 import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
 import net.neoforged.neoforge.network.handling.IPayloadHandler;
@@ -36,15 +47,14 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.registries.RTFRegistries;
 import raccoonman.reterraforged.world.worldgen.hydrology.current.ChunkCurrent;
 import raccoonman.reterraforged.world.worldgen.hydrology.current.CurrentHooks;
+import raccoonman.reterraforged.world.worldgen.hydrology.current.CurrentOptions;
+import raccoonman.reterraforged.world.worldgen.hydrology.current.SwimmerCurrent;
 
 /**
  * Keeps the currents of the rivers with their chunks, tells the players who see these chunks, and lets them carry boats. A chunk
  * without a river has nothing of it: no data, no packet. In a world without currents no boat looks for one either.
  */
 public final class NeoForgeCurrents {
-	/** What is done with currents, one bit each: they carry boats, they show on the water, they help a boat up a step. */
-	static final int DRIFT = 1, TRACES = 2, STEPS = 4, ALL = DRIFT | TRACES | STEPS;
-
 	private static final ModConfigSpec SPEC;
 	private static final ModConfigSpec.BooleanValue RECORD_FLOW, STEP_LIFT, BOAT_DRIFT, SHOW_TRACES;
 
@@ -91,6 +101,7 @@ public final class NeoForgeCurrents {
 		NeoForge.EVENT_BUS.addListener(NeoForgeCurrents::serverStarts);
 		NeoForge.EVENT_BUS.addListener(NeoForgeCurrents::serverStopped);
 		NeoForge.EVENT_BUS.addListener(NeoForgeCurrents::chunkSent);
+		NeoForge.EVENT_BUS.addListener(EventPriority.LOWEST, NeoForgeCurrents::carrySwimmer);
 		CurrentHooks.bind((chunk, current) -> chunk.setData(FIELD, current), NeoForgeCurrents::moveBoat);
 	}
 
@@ -100,19 +111,22 @@ public final class NeoForgeCurrents {
 	}
 
 	private static void registerPayload(RegisterPayloadHandlersEvent event) {
-		event.registrar(CurrentPayload.PROTOCOL_VERSION).optional().playToClient(CurrentPayload.TYPE, CurrentPayload.CODEC, (payload, context) -> {
+		IPayloadHandler<CurrentPayload> receive = (payload, context) -> {
 			var handler = clientHandler;
 			if (handler != null) {
 				handler.handle(payload, context);
 			}
-		});
+		};
+		var optional = event.registrar(CurrentPayload.PROTOCOL_VERSION).optional();
+		optional.playToClient(CurrentPayload.TYPE, CurrentPayload.CODEC, receive);
+		optional.playToClient(CurrentPayload.EXTENDED, CurrentPayload.EXTENDED_CODEC, receive);
 	}
 
 	private static void serverStarts(ServerAboutToStartEvent event) {
 		Preset preset = event.getServer().registryAccess().lookup(RTFRegistries.PRESET).flatMap(presets -> presets.get(Preset.KEY)).map(Holder::value).orElse(null);
 		boolean currents = CurrentHooks.hasCurrents(preset);
 		CurrentHooks.record(currents && RECORD_FLOW.get());
-		serverOptions = currents ? (BOAT_DRIFT.get() ? DRIFT : 0) | (SHOW_TRACES.get() ? TRACES : 0) | (STEP_LIFT.get() ? STEPS : 0) : 0;
+		serverOptions = CurrentOptions.server(preset, BOAT_DRIFT.get(), SHOW_TRACES.get(), STEP_LIFT.get());
 		checkBoats(serverOptions);
 	}
 
@@ -133,7 +147,12 @@ public final class NeoForgeCurrents {
 			return;
 		}
 		ChunkCurrent current = current(event.getChunk());
-		if (!current.isEmpty() && NetworkRegistry.hasChannel(event.getPlayer().connection, CurrentPayload.TYPE.id())) {
+		if (current.isEmpty()) return;
+		var connection = event.getPlayer().connection;
+		boolean extended = (options & ~LEGACY) != 0 && NetworkRegistry.hasChannel(connection, CurrentPayload.EXTENDED.id());
+		boolean legacy = !extended && NetworkRegistry.hasChannel(connection, CurrentPayload.TYPE.id());
+		options = CurrentOptions.client(options, legacy, extended);
+		if (options != 0) {
 			PacketDistributor.sendToPlayer(event.getPlayer(), new CurrentPayload(event.getLevel().dimension().location(), event.getPos().x, event.getPos().z,
 				current, options));
 		}
@@ -160,6 +179,42 @@ public final class NeoForgeCurrents {
 
 	static ChunkCurrent current(LevelChunk chunk) {
 		return chunk.hasData(FIELD) ? chunk.getData(FIELD) : ChunkCurrent.EMPTY;
+	}
+
+	private static void carrySwimmer(EntityTickEvent.Pre event) {
+		if (!(event.getEntity() instanceof LivingEntity swimmer)) return;
+		Level level = swimmer.level();
+		if ((options(level) & SWIMMERS) == 0 || !swimmer.isInWater() || swimmer.isPassenger() || swimmer.isVehicle()
+				|| !swimmer.isAlive() || swimmer.isFallFlying() || !swimmer.isPushedByFluid()) return;
+		// A local player predicts movement. The server owns the mobs. Never apply the same push on both sides.
+		if (level.isClientSide) {
+			if (!(swimmer instanceof Player player) || !player.isLocalPlayer() || player.isSpectator() || player.getAbilities().flying) return;
+		} else if (!(swimmer instanceof Mob)) return;
+		BlockPos pos = swimmer.blockPosition();
+		int x = pos.getX(), z = pos.getZ();
+		LevelChunk chunk = level.getChunkSource().getChunkNow(x >> 4, z >> 4);
+		if (chunk == null) return;
+		ChunkCurrent current = current(chunk);
+		int column = ChunkCurrent.column(x, z);
+		byte flow = current.flow(column);
+		if (flow == 0) return;
+		Vec3 velocity = swimmer.getDeltaMovement();
+		boolean navigating = swimmer instanceof Mob mob && !mob.getNavigation().isDone();
+		Vec3 moved = SwimmerCurrent.carry(flow, velocity, swimmer.xxa, swimmer.zza, navigating);
+		// Vanilla's flow reads the four adjoining columns. Never load a neighbouring chunk on their behalf.
+		if (moved != velocity && level.hasChunksAt(x - 1, z - 1, x + 1, z + 1)
+				&& SwimmerCurrent.stillRiver(level, pos, current.surface(column))) {
+			// A tick without thrust can clear horizontalCollision while the swimmer still rests against the wall.
+			if (swimmer.horizontalCollision || (velocity.x == 0 && moved.x != 0) || (velocity.z == 0 && moved.z != 0)) {
+				var body = swimmer.getBoundingBox();
+				var sweep = body.expandTowards(moved.x - velocity.x, 0, moved.z - velocity.z);
+				// BlockCollisions also visits the one-block rim, including exact boundary contacts.
+				if (!level.hasChunksAt(Mth.floor(sweep.minX - 1e-7) - 1, Mth.floor(sweep.minZ - 1e-7) - 1,
+						Mth.floor(sweep.maxX + 1e-7) + 1, Mth.floor(sweep.maxZ + 1e-7) + 1)) return;
+				moved = SwimmerCurrent.slide(body, velocity, moved, level.getBlockCollisions(swimmer, sweep));
+			}
+			if (moved != velocity) swimmer.setDeltaMovement(moved);
+		}
 	}
 
 	private static Vec3 moveBoat(Boat boat, Boat.Status status, Vec3 velocity, boolean forward, boolean backward) {

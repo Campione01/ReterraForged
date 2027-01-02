@@ -155,6 +155,37 @@ class CourseRoundTest {
         for (int i = 0; i < 30; i++) assertEquals(0, rows[Z][i]);
     }
 
+    @Test void aCornerBesideAHeldStationIsRoundedWithoutTearingTheLine() {
+        for (int held = 38; held <= 47; held++) {
+            double[][] start = CourseSwingTest.turn(100, 8, 40, 40, 1.1, 180), rows = CourseSwingTest.turn(100, 8, 40, 40, 1.1, 180);
+            var river = line(rows, false);
+            river.held().set(held);
+            fit(river);
+            assertEquals(start[X][held], rows[X][held]);
+            assertEquals(start[Z][held], rows[Z][held]);
+            assertEquals(List.of(), CourseSwingTest.jumps(rows), "held at " + held);
+            for (int i = held - 1; i <= held + 1; i += 2) {
+                double moved = Math.hypot(rows[X][i] - start[X][i], rows[Z][i] - start[Z][i]);
+                assertTrue(moved < 2, "Station " + i + " beside " + held + " moved " + moved);
+            }
+        }
+    }
+
+    @Test void aBendThatEntersACleftGivesWayToItsWallsOverAWidth() {
+        for (int wall = 20; wall <= 90; wall += 5) {
+            int from = wall;
+            double[][] rows = CourseSwingTest.turn(100, 8, 40, 40, 1.1, 90);
+            var stream = line(rows, false);
+            var cleft = new Ground() {
+                @Override public double height(double x, double z) { return z > from ? 95 : 81; }
+                @Override public Refusal refusal(double x, double z) { return null; }
+                @Override public boolean terrace(double x, double z, double top) { return false; }
+            };
+            CourseRound.apply(0, stream, valley.rules, cleft, new CourseNeighbours(List.of(stream), valley.rules, true), null);
+            assertEquals(List.of(), CourseSwingTest.jumps(rows), "walls from " + wall);
+        }
+    }
+
     @Test void refusedApproachFindsContactAgainAndGivesBackOnlyTheRefusedShare() {
         double[][] trunk = CourseMotionTest.straight(21, 8, 16);
         Arrays.fill(trunk[WATER], 80);

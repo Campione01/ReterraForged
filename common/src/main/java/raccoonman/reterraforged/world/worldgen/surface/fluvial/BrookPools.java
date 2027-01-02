@@ -1,5 +1,6 @@
 package raccoonman.reterraforged.world.worldgen.surface.fluvial;
 
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverDeposit;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ValueNoise;
 
 /** Classify the level water on both sides of a fall, including its ends outside the chunk. */
@@ -34,7 +35,7 @@ final class BrookPools {
 
 	byte cap(int x, int z, FluvialWaterPlanner.Column column, byte settled, boolean shallow) {
 		// Cut across the channel on the closer grid axis. Project that chord on the river normal.
-		int axis = column.reach();
+		int axis = column.reach() & RiverDeposit.AXIS;
 		int dx = axis >= 2 && axis <= 6 ? 1 : 0, dz = 1 - dx;
 		double scale = (axis & 1) != 0 ? OBLIQUE : (axis & 2) != 0 ? DIAGONAL : 1.0;
 		boolean edge = this.columns.levels.riverIceEdge && !column.smallPool() && this.steps(x, z) == 0;

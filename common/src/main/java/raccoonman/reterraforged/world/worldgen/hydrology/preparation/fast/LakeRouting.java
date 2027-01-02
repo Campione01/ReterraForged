@@ -135,41 +135,9 @@ final class LakeRouting {
 		return false;
 	}
 
-	/**
-	 * Keep the initial water band at spill level where it touches the lake. The mouth flares on
-	 * entry, while the outflow holds its level to the first shore crossing before it starts to fall.
-	 * The level at its mouth can reach up a short river as far as this lake.
-	 * With natural courses it is held after they are drawn, and starts to fall no later than at its
-	 * first tributary, which has its level from there. An outlet of {@link #addOutlets} falls in its
-	 * own second half.
-	 */
-	static void holdOutflows(ErosionState terrain, ChannelNetwork network, double lakeStrip) {
-		int[] first = new int[network.streams.size()];
-		Arrays.fill(first, Integer.MAX_VALUE);
-		if (network.params.naturalCourses) {
-			for (var stream : network.streams) {
-				if (stream.receivingStream < 0 || stream.joinStation < 0) continue;
-				first[stream.receivingStream] = Math.min(first[stream.receivingStream], stream.joinStation);
-			}
-		}
-		for (int s = 0; s < first.length; s++) {
-			var stream = network.streams.get(s);
-			int lake = network.reaches.get(stream.reaches[0]).fromLake;
-			if (lake < 0 || stream.nodes.length == 0) continue;
-			double level = terrain.lakeLevel[lake];
-			double startX = stream.x[0];
-			double startZ = stream.z[0];
-			double reach = Math.max(terrain.lattice.spacing, 0.5 * stream.width[0] + lakeStrip);
-			for (int i = 0, end = Math.min(first[s], stream.x.length - 1); i < end; i++) {
-				if (Math.hypot(stream.x[i] - startX, stream.z[i] - startZ) > reach) break;
-				stream.bed[i] += level - stream.water[i];
-				stream.water[i] = level;
-			}
-		}
-	}
-
 	/** The standard builder prepends the lake vertex at a reach head. Where the sill is inside a
-	 * receiving reach, join that reach from the spill instead of leaving a branch of dry shore. */
+	 * receiving reach, join that reach from the spill instead of leaving a branch of dry shore.
+	 * Such an outlet falls in its own second half. */
 	static void addOutlets(ErosionState terrain, FlowRouting flow, ChannelNetwork network, HydrologyInput input,
 		int[] spills) {
 		if (spills.length == 0) return;

@@ -36,20 +36,20 @@ final class ClimateGroup extends SettingsGroup {
 			RTFTranslationKeys.GUI_SLIDER_MOISTURE_BIAS);
 
 		ClimateSettings.BiomeShape shape = climate.biomeShape;
-		this.biomeSize = this.whole(shape.biomeSize, 50, 2000, RTFTranslationKeys.GUI_SLIDER_BIOME_SIZE, Change.MAP, value -> shape.biomeSize = value);
+		this.biomeSize = this.whole(shape.biomeSize, 50, 2000, RTFTranslationKeys.GUI_SLIDER_BIOME_SIZE, Change.MAP, value -> shape.biomeSize = value).covering(shape.biomeSize, 1);
 		this.macroNoiseSize = this.whole(shape.macroNoiseSize, 1, 20, RTFTranslationKeys.GUI_SLIDER_MACRO_NOISE_SIZE, Change.MAP, value -> shape.macroNoiseSize = value);
 		this.biomeWarpScale = this.whole(shape.biomeWarpScale, 1, 500, RTFTranslationKeys.GUI_SLIDER_BIOME_WARP_SCALE, Change.MAP, value -> shape.biomeWarpScale = value);
 		this.biomeWarpStrength = this.whole(shape.biomeWarpStrength, 1, 500, RTFTranslationKeys.GUI_SLIDER_BIOME_WARP_STRENGTH, Change.MAP,
-			value -> shape.biomeWarpStrength = value);
+			value -> shape.biomeWarpStrength = value).covering(shape.biomeWarpStrength, 0);
 
 		ClimateSettings.BiomeNoise edge = climate.biomeEdgeShape;
 		this.edge = List.of(
 			this.choice(Arrays.asList(ClimateSettings.BiomeNoise.EdgeType.values()), edge.type, RTFTranslationKeys.GUI_BUTTON_BIOME_EDGE_TYPE, Change.MAP, value -> edge.type = value),
 			this.whole(edge.scale, 1, 500, RTFTranslationKeys.GUI_SLIDER_BIOME_EDGE_SCALE, Change.MAP, value -> edge.scale = value),
-			this.whole(edge.octaves, 1, 5, RTFTranslationKeys.GUI_SLIDER_BIOME_EDGE_OCTAVES, Change.MAP, value -> edge.octaves = value),
+			this.whole(edge.octaves, 1, 5, RTFTranslationKeys.GUI_SLIDER_BIOME_EDGE_OCTAVES, Change.MAP, value -> edge.octaves = value).covering(edge.octaves, 0),
 			this.real(edge.gain, 0.0F, 5.5F, RTFTranslationKeys.GUI_SLIDER_BIOME_EDGE_GAIN, Change.MAP, value -> edge.gain = value),
 			this.real(edge.lacunarity, 0.0F, 10.5F, RTFTranslationKeys.GUI_SLIDER_BIOME_EDGE_LACUNARITY, Change.MAP, value -> edge.lacunarity = value),
-			this.whole(edge.strength, 1, 500, RTFTranslationKeys.GUI_SLIDER_BIOME_EDGE_STRENGTH, Change.MAP, value -> edge.strength = value));
+			this.whole(edge.strength, 1, 500, RTFTranslationKeys.GUI_SLIDER_BIOME_EDGE_STRENGTH, Change.MAP, value -> edge.strength = value).covering(edge.strength, 0));
 	}
 
 	@Override
@@ -76,7 +76,7 @@ final class ClimateGroup extends SettingsGroup {
 			this.names = new String[] { scale, falloff, min, max, bias };
 			this.sliders = new Slider[] {
 				ClimateGroup.this.whole(range.scale, 1, 20, scale, Change.MAP, value -> range.scale = value),
-				ClimateGroup.this.whole(range.falloff, 1, 10, falloff, Change.MAP, value -> range.falloff = value),
+				ClimateGroup.this.whole(range.falloff, 1, 10, falloff, Change.MAP, value -> range.falloff = value).covering(range.falloff, 0),
 				ClimateGroup.this.real(range.min, 0.0F, 1.0F, min, Change.MAP, value -> range.min = value),
 				ClimateGroup.this.real(range.max, 0.0F, 1.0F, max, Change.MAP, value -> range.max = value),
 				ClimateGroup.this.real(range.bias, -1.0F, 1.0F, bias, Change.MAP, value -> range.bias = value) };

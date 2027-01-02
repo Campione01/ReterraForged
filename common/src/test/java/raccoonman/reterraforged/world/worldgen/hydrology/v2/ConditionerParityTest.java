@@ -2,15 +2,131 @@ package raccoonman.reterraforged.world.worldgen.hydrology.v2;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.BitSet;
 import java.util.Random;
+import java.util.concurrent.CancellationException;
 
 import org.junit.jupiter.api.Test;
+
+import it.unimi.dsi.fastutil.ints.IntArrayList;
 
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.SolveBatches;
 
 class ConditionerParityTest {
+    @Test void aDrySillCutFromTheSouthLowersThePreviouslyFilledEasternPit() {
+        var lattice = new Lattice(7, 7, 1);
+        var bed = new float[lattice.size];
+        var land = new byte[lattice.size];
+        var unit = new float[lattice.size];
+        java.util.Arrays.fill(unit, 1f);
+        for (int i = 0; i < lattice.size; i++) if (!lattice.onBorder(i)) {
+            bed[i] = 140f;
+            land[i] = 1;
+        }
+        int sill = 3 * lattice.width + 3;
+        bed[lattice.width + 1] = 92f;
+        bed[2 * lattice.width + 2] = 93f;
+        bed[sill] = 100f;
+        bed[sill + 1] = 70f; // Visited first. A 30-block breach exceeds the limit.
+        bed[sill + lattice.width] = 97f;
+        var state = new ErosionState(lattice, bed, land, unit, unit, 0);
+        var parameters = ErosionParameters.builder().set("breachMaxDepth", "24").build();
+        HydrologicalConditioner.condition(state, parameters);
+        assertEquals(95f, state.z[sill]);
+        assertTrue((state.flags[sill + 1] & NodeFlags.FILLED) != 0);
+        assertEquals(Math.nextUp(95f), state.z[sill + 1]);
+    }
+
+    @Test void aBreachAcrossAnAlreadyFilledBowlCannotHoldUpEitherHalf() {
+        var lattice = new Lattice(11, 9, 12);
+        for (int sill : new int[] {100, 90, 70}) {
+            var bed = new float[lattice.size];
+            var land = new byte[lattice.size];
+            var unit = new float[lattice.size];
+            java.util.Arrays.fill(unit, 1f);
+            java.util.Arrays.fill(bed, 120f);
+            int exit = 4 * lattice.width + 2;
+            bed[exit] = sill;
+            land[exit] = 1;
+            int[] bowl = new int[15];
+            for (int q = 0; q < bowl.length; q++) {
+                int i = exit + 1 + q % 5 + (q / 5 - 1) * lattice.width;
+                bowl[q] = i;
+                land[i] = 1;
+                bed[i] = q < 5 ? 95f : 82f;
+            }
+            var state = new ErosionState(lattice, bed, land, unit, unit, 0);
+            var fill = bed.clone();
+            int[] parent = new int[lattice.size];
+            for (int q = 0; q < bowl.length; q++) {
+                int i = bowl[q];
+                boolean cut = q / 5 == 1;
+                if (cut) state.flags[i] |= NodeFlags.BREACHED;
+                state.z[i] = fill[i] = cut ? 100.3f : 101.5f;
+            }
+            var cuts = new IntArrayList();
+            for (int q = 5; q < 10; q++) cuts.add(bowl[q]);
+            settle(state, bed, fill, parent, cuts);
+            for (int i : bowl) {
+                assertEquals(Math.max(bed[i], sill), fill[i]);
+                int at = i;
+                for (int hops = 0; hops < bowl.length && at != exit; hops++) at = parent[at];
+                assertEquals(exit, at);
+            }
+        }
+    }
+
+    @Test void aSaddleSeparatesTheBowlsAndEqualExitsAlwaysTakeTheFirstNode() {
+        var lattice = new Lattice(13, 9, 12);
+        int left = 4 * lattice.width + 2, right = left + 8;
+        int[] first = null;
+        for (int pass = 0; pass < 3; pass++) {
+            boolean saddle = pass == 0;
+            var bed = new float[lattice.size];
+            var land = new byte[lattice.size];
+            var unit = new float[lattice.size];
+            java.util.Arrays.fill(unit, 1f);
+            java.util.Arrays.fill(bed, 120f);
+            for (int i = left; i <= right; i++) {
+                land[i] = 1;
+                bed[i] = 75;
+            }
+            bed[left] = 90;
+            bed[right] = saddle ? 96 : 90;
+            if (saddle) bed[left + 4] = 102;
+            var state = new ErosionState(lattice, bed, land, unit, unit, 0);
+            var fill = bed.clone();
+            int[] parent = new int[lattice.size];
+            for (int i = left + 1; i < right; i++) {
+                state.z[i] = fill[i] = i == left + 2 || i == right - 2 ? 104 : 110;
+            }
+            var cuts = new IntArrayList();
+            cuts.add(pass == 2 ? right - 2 : left + 2);
+            cuts.add(pass == 2 ? left + 2 : right - 2);
+            settle(state, bed, fill, parent, cuts);
+            assertEquals(90f, fill[left + 3]);
+            assertEquals(saddle ? 102f : 90f, fill[left + 4]);
+            assertEquals(saddle ? 96f : 90f, fill[right - 3]);
+            assertEquals(saddle ? right : right - 2, parent[right - 1]);
+            if (pass == 1) first = parent;
+            if (pass == 2) assertArrayEquals(first, parent);
+        }
+    }
+
+    private static void settle(ErosionState st, float[] bed, float[] fill, int[] parent, IntArrayList cuts) {
+        var seen = new BitSet();
+        var nodes = new IntArrayList();
+        var grade = st.z.clone();
+        BreachRims.seed(st, bed, fill, cuts, seen, nodes, new RegularPoll(SolveControl.NONE));
+        assertTrue(!nodes.isEmpty());
+        BreachRims.settle(st, bed, fill, parent, seen, nodes, true, SolveControl.NONE, i -> {});
+        assertTrue(seen.isEmpty());
+        for (int i = 0; i < grade.length; i++) assertTrue(st.z[i] <= grade[i]);
+    }
+
     @Test void queueKeepsTheOrderOfTheSingleHeap() {
         for (int seed = 0; seed < 40; seed++) {
             var random = new Random(seed);
@@ -40,6 +156,35 @@ class ConditionerParityTest {
             }
             assertTrue(actual.isEmpty());
         }
+    }
+
+    @Test void cancellationIsSeenDuringSeedCollectionAndBeforeTheFirstExitIsLoaded() {
+        var lattice = new Lattice(5, 5, 1);
+        var bed = new float[lattice.size];
+        var land = new byte[lattice.size];
+        var unit = new float[lattice.size];
+        java.util.Arrays.fill(unit, 1f);
+        int centre = 12;
+        land[centre] = 1;
+        var state = new ErosionState(lattice, bed, land, unit, unit, 0);
+        var fill = bed.clone();
+        fill[centre] = 10f;
+        var control = new SolveControl() {
+            int polls;
+            public boolean cancelled() { return ++polls == 2; }
+            public void progress(String stage, double fraction) {}
+        };
+        var cuts = new IntArrayList();
+        for (int i = 0; i <= 65536; i++) cuts.add(centre - 1);
+        var open = new BitSet();
+        var nodes = new IntArrayList();
+        assertThrows(CancellationException.class,
+            () -> BreachRims.seed(state, bed, fill, cuts, open, nodes, new RegularPoll(control)));
+        assertEquals(1, nodes.size());
+        control.polls = 0;
+        assertThrows(CancellationException.class,
+            () -> BreachRims.settle(state, bed, fill, new int[lattice.size], open, nodes, false, control, i -> {}));
+        assertEquals(centre, nodes.getInt(0));
     }
 
     @Test void conditioningEqualsTheSingleHeapFlood() {

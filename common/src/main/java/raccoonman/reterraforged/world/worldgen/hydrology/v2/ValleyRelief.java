@@ -270,7 +270,10 @@ final class ValleyRelief {
         ReliefSurvey survey = null;
         ValleyPaths routes = null;
         for (int i = 0; i < state.lattice.size; i++) {
-            if ((i & 4095) == 0) in.control().check();
+            if ((i & 4095) == 0) {
+                in.control().check();
+                PublicationProgress.report(in.control(), PublicationProgress.Step.RELIEF, i, state.lattice.size);
+            }
             if (in.dz()[i] > -4 || !eligible(i)) continue;
             if (!state.epochWriteMask.containsCommittedLand(i)) mandatory++;
             examined++;
@@ -309,12 +312,12 @@ final class ValleyRelief {
         long surveyed = time();
         int candidateCount = stats.log ? candidates.cardinality() : 0;
         if (!candidates.isEmpty()) {
-            solve(Math.min(RADIUS, 8 * h), candidates);
-            solve(RADIUS, extended);
+            solve(Math.min(RADIUS, 8 * h), candidates, PublicationProgress.Step.PANELS);
+            solve(RADIUS, extended, PublicationProgress.Step.PANELS_WIDE);
             // A finite end on an artificial boundary is not a discharge
             // certificate. Follow the low across the adjoining panel, after
             // the projection at every nearer outlet is known.
-            solve(2 * RADIUS, downstream);
+            solve(2 * RADIUS, downstream, PublicationProgress.Step.PANELS_FAR);
         }
         if (stats.log) {
             System.err.println("RTF_RELIEF_BATCH scansAbreast=" + scansAbreast + " panelsAbreast=" + panelsAbreast
@@ -346,10 +349,16 @@ final class ValleyRelief {
     private ReliefWindow window;
     private static final int EVENTS = 1 << 14;
     private int eventRoom = EVENTS;
+    private PublicationProgress.Step stage;
+    // Sites of this stage, all of them and those put into a window so far.
+    private int planned, stageSites;
 
-    private void solve(int radius, BitSet sites) {
+    private void solve(int radius, BitSet sites, PublicationProgress.Step step) {
         long stageStart = time(), stageWorker = stats.workerNs, stageFloods = floods;
-        int stageSites = 0, stageDense = dense, stageChanges = changes;
+        int stageDense = dense, stageChanges = changes;
+        stage = step;
+        stageSites = 0;
+        planned = sites.cardinality() - (sites == candidates ? extended.cardinality() : 0);
         if (window == null) {
             crew.borrow(ReliefWindow.BYTES);
             window = new ReliefWindow(width);
@@ -375,10 +384,17 @@ final class ValleyRelief {
         while (!window.done()) {
             rounds++;
             scan(radius, sites);
+            report();
             panels(radius);
             commit(radius, sites);
+            report();
         }
         window.size = 0;
+    }
+
+    // The first scan of a window takes about as long as all the rest of it.
+    private void report() {
+        PublicationProgress.report(in.control(), stage, 2 * stageSites - window.open(), 2 * planned);
     }
 
     private long room() {
@@ -473,9 +489,8 @@ final class ValleyRelief {
             return terrain instanceof HeightColumns && reader.representable(x - shiftX, z - shiftZ, ReliefScan.EDGE);
         }
 
-        @Override public void quarter(int x, int z, float[] base, float[] surface, int offset) {
-            int side = ReliefScan.EDGE / 2;
-            reader.load(x - shiftX, z - shiftZ, side, side, terrain, base, surface, offset, ReliefScan.EDGE);
+        @Override public void part(int x, int z, int width, int height, float[] base, float[] surface, int offset) {
+            reader.load(x - shiftX, z - shiftZ, width, height, terrain, base, surface, offset, ReliefScan.EDGE);
         }
 
         @Override public void change(int x, int z, float base, double[] splineAndFade) {
@@ -503,6 +518,31 @@ final class ValleyRelief {
         boolean cramped = false;
         int[] strips = new int[count + 1];
         ReliefRow[] spareRows = null;
+        // A private decision which needs more labels is still DEEP and is picked by the normal pass below.
+        if (radius >= RADIUS && h <= 16 && crew.terrain(0) instanceof HeightColumns) {
+            for (int from = 0; from < n; from += count) {
+                int first = from, group = Math.min(count, n - from);
+                crew.run(group, group, (lane, g) -> {
+                    int i = window.picked[first + g];
+                    // At the last stage there is no wider panel to promote to. The exit flag is unused.
+                    panels[g].open(window.anchors[i], window.exit[i]);
+                    panels[g].local(sections[lane], crew.terrain(lane), radius <= RADIUS);
+                    return true;
+                });
+                ReliefRows.solve(panels, group, section, h, ReliefRows.parts(radius), crew,
+                    count * ReliefPanel.rowBytes(radius), room - readers - count * each);
+                for (int g = 0; g < group; g++) {
+                    if (panels[g].outside || panels[g].truncated()) continue;
+                    int i = window.picked[first + g];
+                    window.outcome[i] = panels[g].outcome();
+                    window.state[i] = ReliefWindow.READY;
+                    kept += window.outcome[i].bytes();
+                    dense++;
+                    if (radius > RADIUS) additional++;
+                }
+            }
+            n = window.pick();
+        }
         for (int from = 0; from < n; from += count) {
             int first = from, group = Math.min(count, n - from);
             for (int g = 0; g < group; g++) {

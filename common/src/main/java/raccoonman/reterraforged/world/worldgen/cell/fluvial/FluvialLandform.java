@@ -23,6 +23,8 @@ public final class FluvialLandform {
 	public static final byte SHORE = 10;
 	/** A wet rill from a stepped plan. Its sides seal up to the water without an extra crest. */
 	public static final byte CREEK = 11;
+	/** A published dry ice column. All eight fluvial flag bits already belong to river materials. */
+	public static final byte GLACIER = 12;
 
 	private FluvialLandform() {
 	}

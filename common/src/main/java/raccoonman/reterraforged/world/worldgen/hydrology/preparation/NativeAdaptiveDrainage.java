@@ -145,14 +145,13 @@ final class NativeAdaptiveDrainage implements AdaptiveDrainage.Source, AdaptiveS
 
 	static AdaptiveEpochInput create(HydrologyInput input, PreparationLattice lattice, NativeAdaptiveTerrain terrain,
 		Limits limits, Boundary boundary, EpochProjection projection, AdaptiveEpochInput.CorridorCandidates corridors,
-		AdaptiveEpochInput.ShoreFacts shore, long providerWorkspace, LongConsumer reserve) {
-		return create(input, lattice, terrain, limits, boundary, projection, corridors, shore, providerWorkspace, reserve, null);
+		long providerWorkspace, LongConsumer reserve) {
+		return create(input, lattice, terrain, limits, boundary, projection, corridors, providerWorkspace, reserve, null);
 	}
 
 	static AdaptiveEpochInput create(HydrologyInput input, PreparationLattice lattice, NativeAdaptiveTerrain terrain,
 		Limits limits, Boundary boundary, EpochProjection projection, AdaptiveEpochInput.CorridorCandidates corridors,
-		AdaptiveEpochInput.ShoreFacts shore, long providerWorkspace, LongConsumer reserve,
-		NativeAdaptivePreparation.CensusInput incoming) {
+		long providerWorkspace, LongConsumer reserve, NativeAdaptivePreparation.CensusInput incoming) {
 		if (projection == null) throw new Refusal(Reason.MISSING_SURFACE, "exact native epoch projection is required");
 		if (boundary == null) throw new Refusal(Reason.UNCERTIFIED_TERMINAL, "native outlet authority is required");
 		if (input.boundaryMode != HydrologyInput.BoundaryMode.OWNED_DIVIDE
@@ -166,7 +165,7 @@ final class NativeAdaptiveDrainage implements AdaptiveDrainage.Source, AdaptiveS
 		var graph = withProvider(reserve, residentProvider, limits.columnLimit() <= LINEAR_PIN_LIMIT);
 		var domain = new AdaptiveDrainage.Domain(bounds, limits.profile(), source, limits.nodeLimit(), graph);
 		return new AdaptiveEpochInput(terrain.domainKey(), domain, (state, topology) -> source.bind(projection.bind(state, topology)),
-			corridors, input.network.areaChannel, shore);
+			corridors, input.network.areaChannel);
 	}
 
 	static AdaptiveDrainage.AllocationAdmission withProvider(LongConsumer reserve, long provider, boolean stageCoarse) {

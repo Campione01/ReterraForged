@@ -1,11 +1,12 @@
 package raccoonman.reterraforged.data.worldgen.preset.settings;
 
-import java.math.BigDecimal;
+import static raccoonman.reterraforged.data.worldgen.preset.settings.PresetCodecs.exactInt;
+import static raccoonman.reterraforged.data.worldgen.preset.settings.PresetCodecs.finite;
+
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
-import com.google.gson.JsonPrimitive;
 import com.mojang.datafixers.util.Pair;
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.DataResult;
@@ -14,7 +15,6 @@ import com.mojang.serialization.JsonOps;
 import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.MapLike;
 import com.mojang.serialization.RecordBuilder;
-import com.mojang.serialization.codecs.PrimitiveCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 
 import raccoonman.reterraforged.data.worldgen.preset.settings.FilterSettings.Erosion;
@@ -137,48 +137,5 @@ final class FilterSettingsCodecs {
 
 	private static Set<String> keys(MapCodec<?> codec) {
 		return codec.keys(JsonOps.INSTANCE).map(key -> key.getAsString()).collect(Collectors.toUnmodifiableSet());
-	}
-
-	private static <T> DataResult<Number> number(DynamicOps<T> ops, T input) {
-		if (input instanceof JsonPrimitive value && !value.isNumber()) {
-			return DataResult.error(() -> "Expected a number, got " + value);
-		}
-		return ops.getNumberValue(input);
-	}
-
-	private static Codec<Float> finite(float min, float max) {
-		return new PrimitiveCodec<Float>() {
-			@Override
-			public <T> DataResult<Float> read(DynamicOps<T> ops, T input) {
-				return number(ops, input).map(Number::floatValue);
-			}
-
-			@Override
-			public <T> T write(DynamicOps<T> ops, Float value) {
-				return ops.createFloat(value);
-			}
-		}.validate(value -> Float.isFinite(value) && value >= min && value <= max
-			? DataResult.success(value)
-			: DataResult.error(() -> "Expected a finite number in [" + min + ", " + max + "], got " + value));
-	}
-
-	private static Codec<Integer> exactInt(int min, int max) {
-		return new PrimitiveCodec<Integer>() {
-			@Override
-			public <T> DataResult<Integer> read(DynamicOps<T> ops, T input) {
-				return number(ops, input).flatMap(value -> {
-					try {
-						return DataResult.success(new BigDecimal(value.toString()).intValueExact());
-					} catch (ArithmeticException | NumberFormatException invalid) {
-						return DataResult.error(() -> "Expected an integer, got " + value);
-					}
-				});
-			}
-
-			@Override
-			public <T> T write(DynamicOps<T> ops, Integer value) {
-				return ops.createInt(value);
-			}
-		}.validate(Codec.checkRange(min, max));
 	}
 }

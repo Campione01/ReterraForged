@@ -86,6 +86,11 @@ public final class WaterPlan {
 		this.empty = false;
 	}
 
+	void setDrySeal(int column, int bottom, int top, byte landform) {
+		this.landform[column] = landform;
+		setSeal(column, bottom, top);
+	}
+
 	public static int column(int localX, int localZ) {
 		return localX + localZ * CHUNK_SIZE;
 	}

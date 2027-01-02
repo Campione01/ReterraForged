@@ -23,7 +23,9 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
+import raccoonman.reterraforged.world.worldgen.hydrology.domain.CanonicalLandmassResolver;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.HydrologyDomainDescriptor;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.NearestCoarseLand;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.TerrainSurfaceSampler;
@@ -89,6 +91,13 @@ class DiscoverCellTest {
 		var fine = new NearestCoarseLand(CELL, terrain, () -> false);
 		int x = cellX * CELL, z = cellZ * CELL;
 		Set<String> plans = new TreeSet<>();
+		// The fixtures are disjoint rectangles. Opposite corners suffice to put the entire ring on one island.
+		var inside = Island.at(x - CELL, z - CELL);
+		if (inside != null && inside == Island.at(x + 2 * CELL, z + 2 * CELL)) {
+			String[] owners = new String[CELL * CELL];
+			Arrays.fill(owners, ids.get(inside));
+			return new Expected(Set.of(ids.get(inside)), owners, new boolean[owners.length]);
+		}
 		for (int gz = Math.floorDiv(z - REACH, 256); gz <= Math.floorDiv(z + CELL + REACH, 256); gz++) {
 			for (int gx = Math.floorDiv(x - REACH, 256); gx <= Math.floorDiv(x + CELL + REACH, 256); gx++) {
 				long dx = Math.max(x - gx * 256, Math.max(0, gx * 256 - (x + CELL - 1))), dz = Math.max(z - gz * 256, Math.max(0, gz * 256 - (z + CELL - 1)));
@@ -137,6 +146,65 @@ class DiscoverCellTest {
 		assertArrayEquals(expected.owners(), owners, name);
 		if (!stored || starts.length > 1) assertArrayEquals(expected.suppressed(), suppressed, name);
 		assertNull(exact.unattachedRuns(), name);
+	}
+
+	@Test
+	void aDryPatchInsideALakeBelongsToTheSurroundingIslandBeforeAndAfterPublication(@TempDir Path directory) throws Exception {
+		// All sixteen aligned nodes belong to the mainland. The block at (8,8) has no LAND path to any of them.
+		CanonicalWorldFixture.Land land = (x, z) -> Math.abs(x) <= 1024 && Math.abs(z) <= 1024
+			&& (x < 5 || x > 11 || z < 5 || z > 11 || x == 8 && z == 8);
+		try (var world = StoredFloodWorld.open(directory, land)) {
+			var initial = world.source.discoverCell(0, 0, 0);
+			var before = initial.exactOwnership();
+			assertArrayEquals(new int[] { 0 }, before.starts());
+			assertArrayEquals(new String[] { initial.plans().getFirst().id() }, before.owners());
+			assertArrayEquals(new boolean[] { false }, before.regularSeaSuppression());
+			world.awaitPublications();
+			assertEquals(before.owners()[0], world.source.screenGeometry().page(0, 0).owner(0, 0));
+			var samples = new AtomicInteger();
+			var after = world.source.discoverCell(0, 0, 0, () -> false, samples::incrementAndGet).exactOwnership();
+			assertEquals(0, samples.get());
+			assertArrayEquals(before.starts(), after.starts());
+			assertArrayEquals(before.owners(), after.owners());
+			assertArrayEquals(before.regularSeaSuppression(), after.regularSeaSuppression());
+			assertEquals(before.unattachedRuns(), after.unattachedRuns());
+		}
+	}
+
+	@Test
+	void aWitnessAcrossTheRimAndTheNextCellShareOnlyRawLand() {
+		var preset = TestContexts.preset();
+		var context = GeneratorContext.makeUncached(preset, TestContexts.noise(preset), 42, 3, 0, 2, null);
+		try {
+			var pool = new DiscoveryLand.Pool();
+			var terrain = TerrainSurfaceSampler.heightmap(context.generator.getHeightmap());
+			var calls = new AtomicInteger();
+			var checked = new CanonicalLandmassResolver.CheckedTerrain(terrain, calls::incrementAndGet);
+			var expected = new TerrainSurfaceSampler.Sample();
+			var actual = new TerrainSurfaceSampler.Sample();
+			int left = 4800, top = 22672;
+			var first = pool.take(checked);
+			assertNotNull(first);
+			first.sample(left, top + 9, actual);
+			pool.release(first);
+			var next = pool.take(checked);
+			assertNotNull(next);
+			next.fill(left, top, () -> {});
+			for (int z = top; z < top + CELL; z++) for (int x = left; x < left + CELL; x++) {
+				terrain.sample(x, z, expected);
+				next.sample(x, z, actual);
+				assertEquals(expected.land(), actual.land());
+			}
+			assertEquals(CELL * CELL, calls.get());
+			// Same page index. A different cell must not see the first cell's answers.
+			next.sample(left + 128, top + 9, actual);
+			terrain.sample(left + 128, top + 9, expected);
+			assertEquals(expected.land(), actual.land());
+			assertEquals(CELL * CELL + 1, calls.get());
+			pool.release(next);
+		} finally {
+			context.close();
+		}
 	}
 
 	@Test

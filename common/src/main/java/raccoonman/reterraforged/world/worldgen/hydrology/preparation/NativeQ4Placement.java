@@ -86,7 +86,7 @@ final class NativeQ4Placement implements Q4PlacementGate, Round6Contracts.Quanti
 
 	@Override public int solidTopY(double ground) { return this.levels.scale(this.normalized(ground)); }
 
-	@Override public int waterTopY(double water) { return WaterSurfaceResolver.topBlock(this.normalized(water), this.levels); }
+	@Override public int waterTopY(double water) { return WaterSurfaceResolver.storedTop(water, this.levels, true); }
 
 	@Override public float dryHeadGround(double water) {
 		int target = Math.addExact(this.waterTopY(water), 1);
@@ -101,6 +101,8 @@ final class NativeQ4Placement implements Q4PlacementGate, Round6Contracts.Quanti
 	 * @param rows the workers that a scan may use between two reads of the coordinator */
 	static FilteredBase view(Heightmap terrain, NativeAdaptivePlacementBase base, FluvialReader reader,
 	                         RealisticFluvialOverlay overlay, boolean trial, RowParallel rows) {
+		var h = reader.header();
+		var craters = RegionalCraterReserve.nearby(terrain, h.originX, h.originZ, h.width, h.height, h.spacing, 0);
 		return new FilteredBase() {
 			private final Cell cell = new Cell();
 			private final Object scratch = overlay.newScratch();
@@ -122,6 +124,7 @@ final class NativeQ4Placement implements Q4PlacementGate, Round6Contracts.Quanti
 				double raw = height(x, z);
 				if (!Double.isFinite(raw)) return false;
 				reader.sample(x, z, raw, out);
+				if (craters != null && Double.isFinite(out.water) && craters.reserved(x, z, 0)) return false;
 				if (!out.owned || !Double.isFinite(out.height) || out.landform == BlockSample.SEA) return false;
 				this.cell.reset();
 				this.cell.height = (float) (raw / this.units);
@@ -131,8 +134,8 @@ final class NativeQ4Placement implements Q4PlacementGate, Round6Contracts.Quanti
 				if (!Float.isFinite(this.cell.height) || this.cell.fluvialLandform != RealisticFluvialOverlay.landform(out)
 					|| this.cell.fluvialBlock != out.exactColumn) return false;
 				out.height = (double) this.cell.height * this.units;
-				out.water = FluvialLandform.holdsWater(this.cell.fluvialLandform)
-					? (double) this.cell.fluvialWaterLevel * this.units : Double.NaN;
+				// Trial readers predate the producer stamp. Pass their block level straight to the new-land quantizer.
+				if (!FluvialLandform.holdsWater(this.cell.fluvialLandform)) out.water = Double.NaN;
 				return true;
 			}
 
@@ -267,7 +270,11 @@ final class NativeQ4Placement implements Q4PlacementGate, Round6Contracts.Quanti
 			if (!view.sample(x, z, sample)) throw new Uncertified("missing exact column at (" + x + ", " + z + ")");
 			cell.height = this.normalized(sample.height);
 			cell.fluvialLandform = RealisticFluvialOverlay.landform(sample);
-			cell.fluvialWaterLevel = FluvialLandform.holdsWater(cell.fluvialLandform) ? this.normalized(sample.water) : 0.0F;
+			if (FluvialLandform.holdsWater(cell.fluvialLandform)) {
+				WaterSurfaceResolver.publishWater(cell, sample.water, this.levels.worldHeight, true, this.levels.water * this.levels.worldHeight);
+			} else {
+				cell.fluvialWaterLevel = 0.0F;
+			}
 			cell.fluvialBlock = sample.exactColumn;
 			return cell;
 		};

@@ -26,6 +26,26 @@ final class RepeatedNoise {
         return search.repeated.isEmpty() ? NONE : search.repeated.toArray(Noise[]::new);
     }
 
+    // The plateau, the dales and the mountains use their shape again for weirdness.
+    // Only an input without positional state can skip its second evaluation. A Cache2d
+    // enclosing it still reads and writes its last position normally.
+    static Noise[] shapes(Noise weirdness) {
+        Noise lower = shape(weirdness instanceof Threshold w ? w.lower() : weirdness);
+        Noise upper = weirdness instanceof Threshold w ? shape(w.upper()) : null;
+        if (lower == null && upper == null) return NONE;
+        return new Noise[]{lower, upper};
+    }
+
+    private static Noise shape(Noise curve) {
+        Noise input;
+        if (curve instanceof Min m && m.input1() instanceof Multiply scale) input = scale.input1();
+        else if (curve instanceof Map m && m.alpha() instanceof Map range && range.alpha() instanceof Clamp c) input = c.input();
+        else return null;
+        if (input instanceof Cache2d c) input = c.noise();
+        if (input instanceof Constant) return null;
+        return new RepeatedNoise().isPlain(input) ? input : null;
+    }
+
     /** Whether a value depends on nothing but the position and the seed. Meets every node below this one. */
     private boolean isPlain(Noise node) {
         if (node instanceof Constant) return true;

@@ -13,7 +13,7 @@ public final class RiverGrowth {
     static int oasis(int seed, double along, boolean inside) {
         double at = along + (seed & 127);
         int reach = (int) Math.floor(at / 192);
-        double start = reach * 192.0 + 24 + 48 * ValueNoise.at(seed, reach, 17);
+        double start = reach * 192.0 + 24 + 48 * ValueNoise.corner(seed, reach, 17);
         double end = at < start ? start - at : at - start - gap(seed, reach);
         if (end < 0) return 0;
         double wave = ValueNoise.at(seed + 37, along / 4.5, 0) + 0.45 * ValueNoise.at(seed + 53, along / 1.7, 0);
@@ -25,12 +25,12 @@ public final class RiverGrowth {
     static boolean tuftGroup(int seed, double along) {
         double at = along + (seed & 31);
         int group = (int) Math.floor(at / 24);
-        double local = at - group * 24.0 - (int) (11 * ValueNoise.at(seed, group, 71));
+        double local = at - group * 24.0 - (int) (11 * ValueNoise.corner(seed, group, 71));
         return local >= 0 && local < 4;
     }
 
     static boolean tuft(int seed, double along, int x, int z) {
-        return ((x ^ z) & 1) == 0 && tuftGroup(seed, along) && ValueNoise.at(seed + 89, x, z) < 0.18;
+        return ((x ^ z) & 1) == 0 && tuftGroup(seed, along) && ValueNoise.corner(seed + 89, x, z) < 0.18;
     }
 
     static boolean dryBar(RiverTable table, int stream, double at, int shift) {
@@ -44,7 +44,7 @@ public final class RiverGrowth {
     }
 
     static int gap(int seed, int reach) {
-        return 20 + (int) (41 * ValueNoise.at(seed, reach, 31));
+        return 20 + (int) (41 * ValueNoise.corner(seed, reach, 31));
     }
 
     static int at(ChannelVectors v, int stream, int row, int type, double width, double along, int side, BlockSample sample) {
@@ -84,18 +84,18 @@ public final class RiverGrowth {
     static int width(int seed, double along, double width) {
         double at = along + (seed & 63);
         int stretch = (int) Math.floor(at / 64);
-        double t = at - 64.0 * stretch - 5 * ValueNoise.at(seed, stretch, 1);
-        double length = 24 + 12 * ValueNoise.at(seed, stretch, 2);
+        double t = at - 64.0 * stretch - 5 * ValueNoise.corner(seed, stretch, 1);
+        double length = 24 + 12 * ValueNoise.corner(seed, stretch, 2);
         if (t < 0 || t >= length) return 0;
-        double share = ValueNoise.at(seed, stretch, 3) * (0.7 + 0.3 * ShoreCurve.fade(-Math.min(t, length - t), 6));
+        double share = ValueNoise.corner(seed, stretch, 3) * (0.7 + 0.3 * ShoreCurve.fade(-Math.min(t, length - t), 6));
         return width < 8 ? 2 + (int) (4 * share) : width < 21 ? 4 + (int) (6 * share) : 6 + (int) (7 * share);
     }
 
     static boolean rockGroup(int seed, double along) {
         double at = along + (seed >>> 8 & 31);
         int stretch = (int) Math.floor(at / 38);
-        double t = at - 38.0 * stretch - 12 * ValueNoise.at(seed, stretch, 4);
-        return t >= 0 && t < 5 + 6 * ValueNoise.at(seed, stretch, 5);
+        double t = at - 38.0 * stretch - 12 * ValueNoise.corner(seed, stretch, 4);
+        return t >= 0 && t < 5 + 6 * ValueNoise.corner(seed, stretch, 5);
     }
 
     private static boolean head(RiverTable table, int stream, int row, int shift) {

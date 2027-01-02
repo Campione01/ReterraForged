@@ -99,8 +99,9 @@ public final class LakeEnds {
     // The river and its overlap on the lake side share the same rising bed. A cap
     // has zero remaining length, so even its centre takes the receiving floor.
     static double arrival(FluvialReader r, int q, double t, double radius2, double level,
-                          double bed, double floor, BlockSample channel) {
+                          double bed, double floor, int x, int z, BlockSample channel) {
         if (!r.rp.lakeEnds) return bed;
+        if (LakeOutline.on(r.rp)) return LakeInflow.river(r, q, t, radius2, level, bed, floor, x, z, channel);
         var v = r.v;
         int s = r.streamOf(q);
         if (v.end[s] != ChannelVectors.END_LAKE || v.receiving[s] >= 0
@@ -205,7 +206,27 @@ public final class LakeEnds {
         return lo < ends.length && r.v.water[ends[lo]] == level ? lo : -1;
     }
 
-    static double deltaBed(FluvialReader r, StoredForm.Tile tile, int x, int z, int lake, double level, double bed, int first) {
+    // The fan and the full sill toe have their own grades. Ease the open
+    // shelf in over the following bank instead of moving either contact.
+    static double shelfRoom(FluvialReader r, int x, int z, double level) {
+        int first = firstAtLevel(r, level);
+        if (first < 0) return 1;
+        int[] ends = r.derived().lakeEnds();
+        var v = r.v;
+        double gap = 10;
+        for (int k = first; k < ends.length && v.water[ends[k]] == level; k++) {
+            int q = ends[k];
+            double radius = q == v.start[r.streamOf(q)] ? v.width[q] / LakeOutletSill.THROAT + 24 : 5 * v.width[q];
+            double dx = x - (double) v.x[q], dz = z - (double) v.z[q];
+            double d2 = dx * dx + dz * dz;
+            if (d2 <= radius * radius) return 0;
+            if (d2 < (radius + gap) * (radius + gap)) gap = Math.sqrt(d2) - radius;
+        }
+        return Planform.smooth(gap / 10);
+    }
+
+    static double deltaBed(FluvialReader r, StoredForm.Tile tile, int x, int z, int lake, double level, double bed,
+                           int first, LakeBasin basin) {
         int[] ends = r.derived().lakeEnds();
         ChannelVectors v = r.v;
         if (!room(r.h, v, lake, MIN_WIDTH_BLOCKS)) return bed;
@@ -223,10 +244,11 @@ public final class LakeEnds {
             double along = (dx * ax + dz * az) * scale;
             double across = (dz * ax - dx * az) * scale;
             int seed = 739 * Math.round(v.x[last]) + 1973 * Math.round(v.z[last]);
-            double shaped = LakeFan.bed(along, across, width, level, bed, x, z, seed);
+            double shaped = LakeFan.bed(along, across, width, level, bed, x, z, seed, basin);
             if (shaped != bed && LakeColumns.lakeAt(r, Math.round(v.x[last]), Math.round(v.z[last]), tile) == lake) {
                 return shaped;
             }
+            if (basin != null) basin.fanCover = 0;
         }
         return bed;
     }

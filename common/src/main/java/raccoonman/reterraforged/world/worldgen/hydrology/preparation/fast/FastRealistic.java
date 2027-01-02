@@ -11,6 +11,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.Drivers;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ErosionState;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FloorShape;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FlowRouting;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.GlacierBasins;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.GorgeRouting;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.LakeOutletSill;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologicalConditioner;
@@ -18,6 +19,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyInput;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologySolver;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.LakeEvolution;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.LakeFillReturn;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.LakeRims;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Lattice;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.NodeFlags;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.QuickRiverColumns;
@@ -29,6 +31,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverLevees;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverLoad;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverWork;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RowParallel;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.SourceGround;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.StreamPowerIncision;
 
@@ -91,6 +94,7 @@ public final class FastRealistic {
 		var runoff = input.climateRunoff == null ? null
 			: input.climateRunoff.sample(input.originX, input.originZ, input.spacing, input.width, input.height, control);
 		var terrain = boundary.state(input, lattice, runoff);
+		GlacierBasins.attach(input, terrain);
 		var erosion = input.erosion.toBuilder()
 			.set("steps", "1")
 			.set("upliftSteps", "0")
@@ -183,12 +187,13 @@ public final class FastRealistic {
 					// The shores ask where rivers run. A lake upstream may leave too little water for one.
 					workspace.beforeSpill(terrain, basins);
 					LakeWaterBalance.budget(terrain, flow, basins, rows, control, null);
-					var before = basins;
 					var after = new LakeRouting.Basins[] {basins};
-					LakeFillReturn.applyQuick(terrain, flow, input.network.areaChannel, lakes, joined -> {
-						workspace.regained(terrain, before, joined);
-						after[0] = LakeRouting.rebuild(terrain, flow, erosion, rows, control);
-					});
+					LakeFillReturn.applyQuick(terrain, flow, input.network.areaChannel, lakes, workspace.shores(terrain, basins),
+						joined -> {
+							// A successful half need not keep its member arrays through the next rebuild.
+							after[0] = LakeRouting.Basins.EMPTY;
+							after[0] = LakeRouting.rebuild(terrain, flow, erosion, rows, control);
+						});
 					basins = after[0];
 				}
 				// Only the final routing feeds sediment. Without a surviving lake the final budget is a no-op.
@@ -213,11 +218,13 @@ public final class FastRealistic {
 				}
 			});
 			LakeWaterBalance.channels(input, terrain, flow, workspace);
+			LakeRims.settle(input, terrain, flow, rows);
+			SourceGround.lift(input, terrain, flow);
 		}
 
 		if (shared != null) shared.toNetwork(terrain);
 		control.progress("network", 0.0);
-		terrain.mouthKinds(input.nodeKind);
+		terrain.beginCourses(input.nodeKind, input.read);
 		var network = ChannelNetwork.extract(terrain, flow, channels, input.originX, input.originZ,
 			erosion.threads, input.threadFactory);
 		terrain.mouthKinds(null);
@@ -233,16 +240,12 @@ public final class FastRealistic {
 					if (!terrain.active(i)) surface[i] = input.baseElevation[i];
 				}
 			});
+			LakeRouting.addOutlets(terrain, flow, network, input, basins.spills());
 			if (channels.naturalCourses) {
-				LakeRouting.addOutlets(terrain, flow, network, input, basins.spills());
 				var land = shared == null && !RiverPieces.LEVEES.on() ? null
 					: new RiverKinds.Land(flow, rock, input.climateRunoff, input.paleRock, shared == null ? null : shared.changes());
 				network.drawCourses(terrain, surface, input.owned, input.originX, input.originZ, rows, control,
 					StackWorkspace.courses(input, terrain, network), flow, input.erosion, land);
-				LakeRouting.holdOutflows(terrain, network, input.read.lakeStrip);
-			} else {
-				LakeRouting.holdOutflows(terrain, network, input.read.lakeStrip);
-				LakeRouting.addOutlets(terrain, flow, network, input, basins.spills());
 			}
 			if (RiverPieces.LAKES.on()) LakeOutletSill.shape(network, true);
 			if (RiverPieces.BENDS.on() || RiverPieces.LEVEES.on()) RiverLevees.quick(input, terrain, flow, network, surface, rows);
@@ -338,6 +341,7 @@ public final class FastRealistic {
 					queue[tail++] = j;
 				}
 			}
+			if (input.craters != null) input.craters.freeze(input, kind, node -> cut[node] = true);
 			return new Boundary(kind, cut, divide);
 		}
 

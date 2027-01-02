@@ -62,6 +62,56 @@ class MouthBeachTest {
         }
     }
 
+    /** How far the front of a lobe stands out, with a bay between 40 and 64 whose shores see little of the sea. */
+    private static int lobe(int j) {
+        double front = 60 * Math.sqrt(1 - Math.pow(j / 130.0, 2));
+        return (int) Math.round(j >= 40 && j <= 64 ? front - 34 : front);
+    }
+
+    @Test
+    void wavesHeapAFewUnlikeRidgesWhereTheFrontIsOpen() {
+        var form = GateFixtures.flatForm(0, null, 0, 0, "riverSurface", "1", "softWaters", "1");
+        double sea = form.header.seaLevel;
+        var line = new GateFixtures.Drawn().at(MOUTH - 200, MOUTH, sea, 36).to(MOUTH, MOUTH, sea, 36, 10);
+        var delta = new DeltaColumns.Builder();
+        for (int j = -120; j <= 120; j++) {
+            for (int i = -10; i <= 90; i++) {
+                boolean land = i <= lobe(j);
+                delta.put(MOUTH + i, MOUTH + j, DeltaColumns.encode(land ? DeltaColumns.LAND : DeltaColumns.OPEN, land ? 0.5 : -2), 0);
+            }
+        }
+        var vectors = GateFixtures.drawnVectors(form, line).withDeltas(delta.from(MOUTH, MOUTH).build());
+        var lengths = new java.util.ArrayList<Integer>();
+        try (var reader = GateFixtures.readerWith(form, vectors); var again = GateFixtures.readerWith(form, vectors)) {
+            var square = new RiverCoast.Square();
+            int run = 0;
+            for (int j = -120; j <= 121; j++) {
+                int depth = 0;
+                for (int i = -10; j <= 120 && i <= lobe(j); i++) {
+                    int zone = RiverCoast.zone(reader, MOUTH + i, MOUTH + j);
+                    if (!RiverCoast.beach(RiverCoast.reach((short) 0, zone, false))) continue;
+                    assertTrue(j < 38 || j > 66, "sand in the bay at " + i + "/" + j);
+                    assertTrue(lobe(j) >= 40, "sand far behind the front at " + i + "/" + j);
+                    depth++;
+                }
+                assertTrue(depth <= 4);
+                if (depth > 0) run++;
+                else if (run > 0) {
+                    lengths.add(run);
+                    run = 0;
+                }
+            }
+            // The other way round and square by square, as a tile asks.
+            for (int j = 120; j >= -120; j--) for (int i = 90; i >= -10; i--) {
+                assertEquals(RiverCoast.zone(reader, MOUTH + i, MOUTH + j), RiverCoast.zone(again, MOUTH + i, MOUTH + j, true, square), i + "/" + j);
+            }
+        }
+        assertTrue(lengths.size() == 2 || lengths.size() == 3, "ridges " + lengths);
+        lengths.sort(null);
+        for (int k = 1; k < lengths.size(); k++) assertTrue(lengths.get(k) >= 1.3 * lengths.get(k - 1), "ridges " + lengths);
+        assertTrue(lengths.getLast() >= 16, "ridges " + lengths);
+    }
+
     private static boolean square(boolean[][] sand, int row, int i) {
         for (int j = row - 1; j <= row; j++) {
             for (int k = i - 1; k <= i; k++) {

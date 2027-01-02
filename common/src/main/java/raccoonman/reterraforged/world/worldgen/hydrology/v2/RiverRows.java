@@ -21,7 +21,11 @@ final class RiverRows {
     private final boolean shortRims = RiverPieces.SHORT_RIMS.on();
     private static final int WINDOW = 128 / RiverTable.ROW_BLOCKS;
     private final int firstRow;
-    private int head, tail, unchecked, gentleThrough = -1, rimStart = -11, rimLength;
+    /** Fewest rows from the start of one short rim to the next. Interpolation then covers at most nine rows in any 32. */
+    private static final int RIM_ROWS = 11;
+    private int head, tail, unchecked, gentleThrough = -1, rimStart = -RIM_ROWS, rimLength, nextRim, rims;
+    private final BankMarks marks;
+    private final Outer outerBank;
 
     static boolean secondIsland(List<ChannelNetwork.Stream> rivers) {
         for (var river : rivers) {
@@ -35,10 +39,37 @@ final class RiverRows {
         return false;
     }
 
+    /** The bank opposite the bar of the present row. */
+    private final class Outer implements BankMarks.Bank {
+        private final BankMarks.Land land;
+        private double at, width;
+        private boolean right;
+
+        Outer(BankMarks.Land land) {
+            this.land = land;
+        }
+
+        @Override public double rise() {
+            // As far behind the edge as the handover of a high bank looks at its hillside.
+            double t = portion(chord, at), back = 0.5 * width + 4, length = arc[chord + 1] - arc[chord];
+            if (length == 0) return Double.NaN;
+            double dx = ((double) lines.x[chord + 1] - lines.x[chord]) / length, dz = ((double) lines.z[chord + 1] - lines.z[chord]) / length;
+            if (!right) back = -back;
+            return land.rise(sample(lines.x, at) - dz * back, sample(lines.z, at) + dx * back,
+                lines.water[chord] + t * ((double) lines.water[chord + 1] - lines.water[chord]));
+        }
+
+        @Override public boolean wooded() { return land.wooded(sample(lines.x, at), sample(lines.z, at)); }
+
+        @Override public boolean grazed() { return land.grazed(sample(lines.x, at), sample(lines.z, at)); }
+    }
+
     static void write(RiverTable table, ChannelVectors v, List<ChannelNetwork.Stream> rivers, ChannelNetwork network,
-                      int threads, ThreadFactory factory, SolveControl control, RiverTypes previous) {
+                      int threads, ThreadFactory factory, SolveControl control, RiverTypes previous, BankMarks.Land land) {
+        int longest = 0;
+        for (int s = 0; s < rivers.size(); s++) longest = Math.max(longest, table.start[s + 1] - table.start[s]);
         long scratch = AdaptiveLeaves.arrayBytes(8L * v.x.length) + AdaptiveLeaves.arrayBytes(v.x.length)
-            + 512L * Math.min(threads, rivers.size());
+            + (1024L + RiverCrossings.bytes(longest * (double) RiverTable.ROW_BLOCKS)) * Math.min(threads, rivers.size());
         var lease = control.riverLease();
         lease.reserveRequired(RiverTable.PART, scratch);
         try (var workers = new RowParallel(threads, factory, control)) {
@@ -58,7 +89,7 @@ final class RiverRows {
                 var river = rivers.get(s);
                 boolean outlet = network != null && network.reaches.get(river.reaches[0]).fromLake >= 0;
                 int seed = network == null ? 0 : network.params.seed;
-                RiverRows rows = new RiverRows(table, v, s, arc, joins, seed, outlet);
+                RiverRows rows = new RiverRows(table, v, s, arc, joins, seed, outlet, land);
                 rows.write(s, river.snowPools);
                 rows.deposits.finish();
                 RiverBarEnds.taper(table, s, arc[rows.last]);
@@ -211,7 +242,8 @@ final class RiverRows {
         }
     }
 
-    private RiverRows(RiverTable table, ChannelVectors lines, int stream, double[] arc, byte[] joins, int seed, boolean outlet) {
+    private RiverRows(RiverTable table, ChannelVectors lines, int stream, double[] arc, byte[] joins, int seed, boolean outlet,
+                      BankMarks.Land land) {
         this.table = table;
         this.lines = lines;
         this.arc = arc;
@@ -222,12 +254,16 @@ final class RiverRows {
         last = lines.start[stream + 1] - 1;
         piece = table.types.pieceAt(table.start[stream]);
         this.seed = seed * 977 + Math.round(lines.x[first]) * 73856093 + Math.round(lines.z[first]) * 19349663;
-        rhythm = new RiverRhythm(this.seed);
+        marks = new BankMarks(this.seed);
+        outerBank = new Outer(land);
+        nextRim = firstRow + (int) (RIM_ROWS * ValueNoise.at(this.seed + 17, 0, 0));
         deposits = new RiverIslands(table, lines, this.seed, RiverPieces.MIDDLE_BARS.on(), arc, firstRow);
         for (int q = first; q < last; q++) {
             double dx = (double) lines.x[q + 1] - lines.x[q], dz = (double) lines.z[q + 1] - lines.z[q];
             arc[q + 1] = arc[q] + Math.sqrt(dx * dx + dz * dz);
         }
+        rhythm = new RiverRhythm(this.seed, RiverCrossings.of(i -> lines.x[first + i], i -> lines.z[first + i],
+            i -> lines.width[first + i], i -> arc[first + i], last - first));
     }
 
     private void write(int s, java.util.BitSet snowPools) {
@@ -252,12 +288,7 @@ final class RiverRows {
             double afterJoin = (at - lastJoin) / width;
             double strength = strength(row, start, end, width);
             double poolBend = bend(apex, width);
-            rhythm.advance(at, at - previous, width, kind, slope, poolBend, strength, outlet);
-            if (shortRims && rhythm.inGroup && row - rimStart >= 11) {
-                // Interpolation covers at most three intervals per start, nine in any 32 rows.
-                rimStart = row;
-                rimLength = rhythm.shape < 0.5 ? 1 : 2;
-            }
+            rhythm.advance(at, at - previous, width, kind, slope(at, 0.5 * RiverRhythm.reach(width)), poolBend, strength, outlet);
             double bend = width >= 8 && slope < 0.025 ? bend(at, width) : poolBend;
             previous = at;
             table.phase[row] = (byte) (256 * rhythm.phase);
@@ -266,7 +297,7 @@ final class RiverRows {
                     && SnowPools.section(table, row, row - start, snowPools, width, depth)) continue;
             boolean middle = width >= 18 && (afterJoin <= 5 || rhythm.roll >= 0.66
                 || width >= 1.3 * Math.max(2, sample(lines.width, at - 3 * width)));
-            boolean sideBar = banks(row, kind, width, bend, afterJoin, slope, row == start || row + 1 == end);
+            boolean sideBar = banks(row, kind, at, width, bend, afterJoin, slope, row == start || row + 1 == end);
             if (row != start && row + 1 != end && GorgeTrace.allowsIsland(table.types, piece, row)) {
                 islands(row, kind, at, width, slope, afterJoin, middle, sideBar, bend);
             }
@@ -322,13 +353,30 @@ final class RiverRows {
         double x = sample(lines.x, apex), z = sample(lines.z, apex);
         double ax = x - sample(lines.x, apex - w), az = z - sample(lines.z, apex - w);
         double bx = sample(lines.x, apex + w) - x, bz = sample(lines.z, apex + w) - z;
+        return bend(ax, az, bx, bz);
+    }
+
+    /** How sharply a line turns from one stretch into the next, from -1 to 1 and positive to the right. */
+    static double bend(double ax, double az, double bx, double bz) {
         double length = Math.sqrt((ax * ax + az * az) * (bx * bx + bz * bz));
         return length > 0 ? Math.clamp(2.5 * (ax * bz - az * bx) / length, -1, 1) : 0;
     }
 
+    /** Depth of the shallows in a river this wide, blocks. {@code roll} is drawn for each cycle, 0 to 1. */
+    static double riffle(double width, double roll) { return width < 8 ? 1 : width < 21 ? 1 + roll : 2 + roll; }
+
+    /** Depth between a shallow and the middle of a pool, blocks. */
+    static double depth(double riffle, double deep, double pool) { return riffle + (deep - riffle) * Planform.smooth((pool - 0.32) / 0.36); }
+
+    /** What the bed is made of where the sea holds the river back: mud settles in the pools. */
+    static int mouthGrain(double pool) { return pool > 0.5 ? ColumnClass.GRAIN_MUD : ColumnClass.GRAIN_FINE_SAND; }
+
+    /** Share of {@link RiverRhythm#offset} for which a narrow river has room. */
+    static double deepLineRoom(double width) { return Math.min(1, (width - 2) / 2); }
+
     private void bed(int row, int kind, double at, double w, double depth, double afterJoin, double slope, double bend) {
         double roll = rhythm.roll, pool = rhythm.pool;
-        double riffle = w < 8 ? 1 : w < 21 ? 1 + roll : 2 + roll;
+        double riffle = riffle(w, roll);
         double deep = w < 8 ? 2 + 2 * roll : w < 21 ? 4 + 3 * roll : 7 + 5 * roll;
         deep = switch (kind) {
             case RiverTypes.STEP_POOL -> w < 8 ? 2 + roll : 4 + 2 * roll;
@@ -341,7 +389,7 @@ final class RiverRows {
             case RiverTypes.MOUTH -> Math.max(1, depth);
             default -> deep;
         };
-        double target = riffle + (deep - riffle) * Planform.smooth((pool - 0.32) / 0.36);
+        double target = depth(riffle, deep, pool);
         double room = afterJoin <= 2.5 ? Math.clamp((nextDrop - lastJoin - RiverSill.approach(w)) / (2.5 * w), 0, 1) : 0;
         double along = room > 0 ? afterJoin / room : Double.POSITIVE_INFINITY;
         boolean hole = along >= 0.5 && along <= 2.5;
@@ -359,13 +407,12 @@ final class RiverRows {
             reach = ColumnClass.PLACE_RIFFLE;
             target = riffle;
         }
-        double side = rhythm.side;
-        if (w >= 8) side += Planform.smooth(Math.abs(bend) / 0.25) * (bend - side);
-        double outside = -side * (0.25 + 0.4 * pool);
+        double side = w >= 8 ? inner(bend) : rhythm.side;
+        double outside = RiverRhythm.offset(-side, pool);
         outside += scour * (-spitSide * 0.6 - outside);
         // The round caps have no preferred side.
         outside *= Math.min(1, Math.min(at, arc[last] - at) / (w * 0.5));
-        table.deepAt[row] = (byte) Math.round(127 * outside * Math.min(1, (w - 2) / 2));
+        table.deepAt[row] = (byte) Math.round(127 * outside * deepLineRoom(w));
         table.deepBy[row] = (byte) Math.clamp(Math.round((target - depth) / RiverTable.FINE_BLOCKS), -128, 127);
         table.reach[row] = (byte) reach;
         int grain = switch (kind) {
@@ -373,7 +420,7 @@ final class RiverRows {
             case RiverTypes.POOL_RIFFLE, RiverTypes.BRAIDED, RiverTypes.SNOW -> ColumnClass.GRAIN_COARSE_GRAVEL;
             case RiverTypes.KARST, RiverTypes.WADI -> ColumnClass.GRAIN_GRAVEL_SAND;
             case RiverTypes.ANASTOMOSING -> ColumnClass.GRAIN_MUD;
-            case RiverTypes.MOUTH -> pool > 0.5 ? ColumnClass.GRAIN_MUD : ColumnClass.GRAIN_FINE_SAND;
+            case RiverTypes.MOUTH -> mouthGrain(pool);
             default -> slope >= 0.005 ? ColumnClass.GRAIN_GRAVEL_SAND : ColumnClass.GRAIN_FINE_SAND;
         };
         table.grain[row] = (byte) (grain | (int) Math.round(7 * rhythm.strength) << RiverTable.GRAIN_STRENGTH_SHIFT);
@@ -401,17 +448,28 @@ final class RiverRows {
         return false;
     }
 
+    /**
+     * The inner side of the river, positive to the right, and how surely it is that: in a bend by the bend, on a straight reach by the pool.
+     * It passes through 0 where the river changes sides. The deep line runs opposite, the sand lies here.
+     */
+    private double inner(double bend) {
+        return rhythm.side + Planform.smooth(Math.abs(bend) / 0.25) * (bend - rhythm.side);
+    }
+
     /** Whether a bar of a straight reach comes out of the water here. */
-    private boolean banks(int row, int kind, double w, double bend, double afterJoin, double slope, boolean cap) {
-        double side = Math.abs(bend) >= 0.2 ? bend : rhythm.side;
+    private boolean banks(int row, int kind, double at, double w, double bend, double afterJoin, double slope, boolean cap) {
+        double side = inner(bend);
         boolean rock = kind == RiverTypes.STEP_POOL || kind == RiverTypes.BEDROCK;
         boolean marsh = kind == RiverTypes.ANASTOMOSING || kind == RiverTypes.MOUTH;
-        boolean slopeBank = rock || kind == RiverTypes.WADI || slope >= 0.025 || (table.types.type()[piece] & RiverTypes.GORGE) != 0;
-        boolean spit = afterJoin < 1.5 && (table.types.type()[piece] & RiverTypes.GORGE) == 0;
+        boolean gorge = (table.types.type()[piece] & RiverTypes.GORGE) != 0;
+        boolean slopeBank = rock || kind == RiverTypes.WADI || slope >= 0.025 || gorge;
+        boolean spit = afterJoin < 1.5 && !gorge;
         if (spit) side = spitSide;
-        double roll = rhythm.roll;
-        double beach = w < 8 ? 1 : w < 21 ? 2 + 4 * roll : 6 + 9 * roll;
-        double bar = w < 10 ? 0 : w < 21 ? 2 + 2 * roll : 4 + 5 * roll;
+        double roll = rhythm.passingRoll();
+        // From a small river to a large one, 14 to 28 blocks wide, the sand grows with it.
+        double large = Planform.smooth((w - 14) / 14);
+        double beach = w < 8 ? 1 : 2 + 4 * roll + large * (4 + 5 * roll);
+        double bar = w < 10 ? 0 : 2 + 2 * roll + large * (2 + 3 * roll);
         double sharp = Math.abs(bend);
         double shallow = w < 8 ? (sharp >= 0.7 ? 1 : 0)
             : Math.max(beach * sharp, bar * rhythm.pool * Math.abs(side));
@@ -428,14 +486,18 @@ final class RiverRows {
         int fine = Math.clamp(Math.round(shallow / RiverTable.FINE_BLOCKS), 0, 255);
         if (side > 0) table.barRight[row] = (byte) fine;
         else table.barLeft[row] = (byte) fine;
-        int cause = switch (kind) {
-            case RiverTypes.STEP_POOL, RiverTypes.BEDROCK, RiverTypes.SNOW, RiverTypes.KARST -> RiverTable.CAUSE_ROCK;
-            case RiverTypes.ANASTOMOSING -> RiverTable.CAUSE_ROOTS;
-            case RiverTypes.DESERT_GUEST -> RiverTable.CAUSE_WATERING_PLACE;
-            case RiverTypes.WADI, RiverTypes.BRAIDED -> RiverTable.CAUSE_SLUMP;
-            default -> rhythm.mark;
-        };
-        int outer = rhythm.inGroup ? cause : RiverTable.CAUSE_NONE;
+        outerBank.at = at;
+        outerBank.width = w;
+        outerBank.right = !(side > 0);
+        int outer = marks.at(row - firstRow, kind, w, sharp, gorge, slope >= 0.025, outerBank);
+        // A bank stands up for a short way where something holds or has broken it, and here and there without.
+        boolean standing = outer != RiverTable.CAUSE_NONE && outer != RiverTable.CAUSE_WATERING_PLACE;
+        if (shortRims && (row >= nextRim || standing && row - rimStart >= RIM_ROWS)) {
+            rimStart = row;
+            rimLength = rhythm.shape < 0.5 ? 1 : 2;
+            double space = ValueNoise.at(seed + 17, ++rims, 0);
+            nextRim = row + RIM_ROWS + (int) (14 * space * space);
+        }
         // Between bends the bars change sides with the pools. Some cycles stay a shoal. An island sinks the bar of its cycle.
         boolean exposed = sharp >= 0.25 || RiverIslands.single(kind) && rhythm.shape >= SHOAL_SHARE;
         boolean inside = !cap && exposed && fine * RiverTable.FINE_BLOCKS >= RiverIslands.BAR_BLOCKS;
@@ -458,7 +520,7 @@ final class RiverRows {
             || (table.types.type()[piece] & RiverTypes.GORGE) != 0 || outlet && at <= LakeOutletSill.RUN) return;
         boolean branches = kind == RiverTypes.BRAIDED || kind == RiverTypes.ANASTOMOSING;
         if (!branches && (w < 18 || !RiverIslands.single(kind))) return;
-        if (Math.abs(rhythm.phase - 0.5) > 0.32 + 0.09 * rhythm.shape) return;
+        if (Math.abs(rhythm.deposit() - 0.5) > 0.32 + 0.09 * rhythm.shape) return;
         deposits.include(row, chord, kind, w, slope, rhythm, branches || middle, sideBar, bend);
     }
 }

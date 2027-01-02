@@ -65,11 +65,23 @@ public final class RiverCover {
 		return paint(c, levels, seed, floor, local, rock, new RiverPatchField(false), wet, reach);
 	}
 
+	static boolean moss(Cell c, int seed, BlockPos floor, @Nullable Holder<Biome> local) {
+		return c.biome != BiomeType.DESERT && c.biome != BiomeType.ALPINE && c.biome != BiomeType.TUNDRA
+			&& (local == null || !local.value().coldEnoughToSnow(floor.above()))
+			&& RiverPatches.soil(seed, floor.getX(), floor.getZ()) < 58 + 86 * c.moisture;
+	}
+
+	static Block rapid(Cell c, int seed, BlockPos floor, RiverPatchField field) {
+		return field.paint(RiverMix.RIFFLE, c.fluvialClass, seed, floor.getX(), floor.getZ(), RiverPatchField.SOIL, -1);
+	}
+
 	/** The caller has already excluded high dry deposits and resolved the wet donor. */
 	@Nullable
 	static Block paint(Cell c, Levels levels, int seed, BlockPos floor, @Nullable Holder<Biome> local, @Nullable RockBeds rock,
 			RiverPatchField field, boolean wet, int reach) {
 		int x = floor.getX(), y = floor.getY(), z = floor.getZ();
+		if (!wet && RiverDeposit.spray(c.fluvialClass) && moss(c, seed, floor, local)) return Blocks.MOSSY_COBBLESTONE;
+		if (!wet && ColumnClass.rapidStone(c.fluvialClass)) return rapid(c, seed, floor, field);
 		boolean snowy = c.biome == BiomeType.TUNDRA || c.biome == BiomeType.ALPINE;
 		if (!wet && (snowy || local != null && local.value().coldEnoughToSnow(floor.above()))) return null;
 		if (!wet && levels.riverFaceCover && ColumnClass.place(c.fluvialClass) == ColumnClass.PLACE_BAR) {
@@ -94,8 +106,10 @@ public final class RiverCover {
 			mask = RiverPatches.margin(seed, x, z) << 8;
 		}
 		RiverMix mix = select(c, wet, foreign, snowy, pale, Math.max(0, mask));
+		// An exact dry lift can put an ordinary shoal in the flooded band too.
 		if (levels.riverFaceCover && ColumnClass.place(c.fluvialClass) == ColumnClass.PLACE_RIFFLE
-				&& (wet ? mix == RiverMix.BED : ColumnClass.band(c.fluvialClass) == ColumnClass.BAND_WET_EDGE)) {
+				&& (wet ? mix == RiverMix.BED : ColumnClass.band(c.fluvialClass) == ColumnClass.BAND_WET_EDGE
+					|| ColumnClass.band(c.fluvialClass) == ColumnClass.BAND_FLOODED && ColumnClass.raisedBoulder(c.fluvialClass))) {
 			mix = RiverMix.RIFFLE;
 		}
 		if (mix.fixed) return mix.first;
@@ -150,7 +164,7 @@ public final class RiverCover {
 		if (!wet) {
 			if (snowy) return RiverMix.KEEP;
 			Bank bank = bank(c);
-			if (foreign && bank == Bank.SOIL) return RiverMix.KEEP;
+			if (bank == Bank.SOIL && (foreign || WetBed.local(c))) return RiverMix.KEEP;
 			if (!foreign) {
 				if (bank == Bank.BEACH) return desert ? sand : RiverMix.SAND_BAR;
 				if (bank == Bank.SOIL) {

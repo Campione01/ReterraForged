@@ -166,6 +166,7 @@ final class ValleyFlood {
     }
 
     private int enlist(int k, float spill, int n) {
+        if (outlet[k] != -2 && Float.isNaN(level[k])) throw new ReliefBasin.Outside();
         if (outlet[k] == -1 && level[k] == spill) {
             outlet[k] = -3;
             heap[n++] = k;
@@ -222,6 +223,10 @@ final class ValleyFlood {
     }
 
     private boolean seed(int k, float[] ground) {
+        // enter() and source() use all four neighbouring labels of a dry non-seed.
+        if (Float.isNaN(level[k]) || k >= edge && k + edge < level.length && k % edge != 0 && k % edge != edge - 1
+                && (Float.isNaN(level[k - 1]) || Float.isNaN(level[k + 1])
+                    || Float.isNaN(level[k - edge]) || Float.isNaN(level[k + edge]))) throw new ReliefBasin.Outside();
         return k < edge || k + edge >= ground.length || k % edge == 0 || k % edge == edge - 1 || !Float.isFinite(ground[k]);
     }
 

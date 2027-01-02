@@ -81,6 +81,7 @@ public final class FastPreparation {
 		fast = null;
 		if (rivers != null) stored = withDeltas(input, stored, rivers, statistics);
 		// Place of RiverPieces.MOUTHS: after the deltas, which choose their mouths first.
+		stored.header.read.forProducer(StoredForm.CURRENT_PRODUCER);
 		var result = FrozenCorePacking.result(stored, statistics);
 		input.control.check();
 		input.control.progress("stored form", 1.0);
@@ -149,8 +150,7 @@ public final class FastPreparation {
 	}
 
 	private static StoredForm pack(HydrologyInput input, FastRealistic.Result fast) {
-		var read = new ReadParameters();
-		input.read.asMap().forEach((name, value) -> read.set(name, String.valueOf(value)));
+		var read = input.read.copy();
 		read.riserWidth = ReadParameters.DEFAULT_RISER_WIDTH;
 		read.heldBetweenRivers = fast.network().params.naturalCourses;
 		read.floorShore = fast.terrain().floorRule != null;

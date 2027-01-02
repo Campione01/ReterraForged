@@ -10,7 +10,7 @@ import raccoonman.reterraforged.world.worldgen.noise.function.Interpolation;
 record PerlinRidge(float frequency, int octaves, float lacunarity, float gain, Interpolation interpolation, float[] spectralWeights, float min, float max) implements Noise {
 	public static final MapCodec<PerlinRidge> CODEC = RecordCodecBuilder.mapCodec(instance -> instance.group(
 		Codec.FLOAT.fieldOf("frequency").forGetter(PerlinRidge::frequency),
-		Codec.INT.fieldOf("octaves").forGetter(PerlinRidge::octaves),
+		OctaveCount.FIELD.forGetter(PerlinRidge::octaves),
 		Codec.FLOAT.fieldOf("lacunarity").forGetter(PerlinRidge::lacunarity),
 		Codec.FLOAT.fieldOf("gain").forGetter(PerlinRidge::gain),
 		Interpolation.CODEC.fieldOf("interpolation").forGetter(PerlinRidge::interpolation)
@@ -19,11 +19,11 @@ record PerlinRidge(float frequency, int octaves, float lacunarity, float gain, I
 	public PerlinRidge(float frequency, int octaves, float lacunarity, float gain, Interpolation interpolation) {
 		this(frequency, octaves, lacunarity, gain, interpolation, calculateSpectralWeights(octaves, lacunarity));
 	}
-	
+
 	private PerlinRidge(float frequency, int octaves, float lacunarity, float gain, Interpolation interpolation, float[] spectralWeights) {
 		this(frequency, octaves, lacunarity, gain, interpolation, spectralWeights, 0.0F, calculateMaxBound(spectralWeights, gain));
 	}
-	
+
 	public PerlinRidge {
 		octaves = Math.min(octaves, 30);
 	}
@@ -74,7 +74,7 @@ record PerlinRidge(float frequency, int octaves, float lacunarity, float gain, I
 	public boolean equals(Object o) {
 		return o instanceof PerlinRidge other && other.frequency == this.frequency && other.octaves == this.octaves && other.lacunarity == this.lacunarity && other.gain == this.gain && other.interpolation.equals(this.interpolation);
 	}
-	
+
 	private static float[] calculateSpectralWeights(int octaves, float lacunarity) {
 		float frequency = 1.0F;
 		float[] spectralWeights = new float[octaves];
@@ -84,7 +84,7 @@ record PerlinRidge(float frequency, int octaves, float lacunarity, float gain, I
 		}
 		return spectralWeights;
 	}
-	
+
 	private static float calculateMaxBound(float[] spectralWeights, float gain) {
         float amp = 2.0F;
         float value = 0.0F;

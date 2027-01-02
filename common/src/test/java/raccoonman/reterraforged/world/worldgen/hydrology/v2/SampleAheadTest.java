@@ -3,6 +3,7 @@ package raccoonman.reterraforged.world.worldgen.hydrology.v2;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.LongAdder;
 
 import org.junit.jupiter.api.Test;
@@ -72,6 +73,89 @@ class SampleAheadTest {
                 assertEquals(expected, compile(survey, SolveControl.NONE));
                 assertEquals(1, survey.closed);
                 assertEquals(survey.peeksAtWithdrawal, survey.peeks.sum());
+            }
+        }
+    }
+
+    /** Every column belongs to one of the chords, and a few to none. */
+    private static final class Strip implements SampleAhead.Walk {
+        final ConcurrentHashMap<Long, Integer> sampled = new ConcurrentHashMap<>();
+
+        @Override public boolean sample(int x, int z, double raw, BlockSample out) {
+            sampled.merge(BlockWindow.key(x, z), 1, Integer::sum);
+            out.owned = true;
+            out.height = raw + 3 * x - z;
+            out.water = (x + z) % 5 == 0 ? Double.NaN : raw;
+            out.geometryParameter = x / 256.0;
+            out.geometrySegment = Math.floorMod(x, CHORDS);
+            out.stream = z;
+            out.lake = x - z;
+            out.landform = BlockSample.CHANNEL;
+            return Math.floorMod(x * 5 + z, 31) != 0;
+        }
+
+        @Override public boolean wet(int segment, BlockSample sample) { return sample.geometrySegment == segment; }
+    }
+
+    private static final int CHORDS = 12;
+
+    @Test
+    void aColumnOfManyChordsIsSampledOnceAndTheWalkGetsEveryHeldOne() {
+        for (int threads : new int[]{1, 16}) {
+            try (var rows = new RowParallel(threads)) {
+                var walk = new Strip();
+                var direct = new BlockSample();
+                var taken = new BlockSample();
+                int[] asked = {0}, held = {0};
+                var ahead = SampleAhead.open(new Survey(rows, -1), walk, SolveControl.NONE);
+                Runnable packet = () -> {
+                    ahead.fill();
+                    var own = new Strip();
+                    for (int i = 0; i < ahead.count(); i++) {
+                        for (int side = -1; side < 4; side++) {
+                            int x = ahead.x(i) + (side < 0 ? 0 : ExactProfileAssembly.DX[side]);
+                            int z = ahead.z(i) + (side < 0 ? 0 : ExactProfileAssembly.DZ[side]);
+                            double blocks = Survey.blocks(x, z);
+                            boolean valid = Double.isFinite(blocks) && own.sample(x, z, blocks, direct);
+                            if (side < 0 && !(valid && own.wet(ahead.segment(i), direct))) side = 4; // Only a wet one has contacts.
+                            if (!Double.isFinite(blocks)) continue;
+                            asked[0]++;
+                            if (!ahead.holds(x, z, blocks)) continue;
+                            held[0]++;
+                            assertEquals(valid, ahead.take(taken));
+                            if (!valid) continue;
+                            assertEquals(direct.height, taken.height);
+                            assertEquals(direct.water, taken.water);
+                            assertEquals(direct.geometryParameter, taken.geometryParameter);
+                            assertEquals(direct.geometrySegment, taken.geometrySegment);
+                            assertEquals(direct.stream, taken.stream);
+                            assertEquals(direct.lake, taken.lake);
+                            assertEquals(direct.landform, taken.landform);
+                        }
+                    }
+                    ahead.clear();
+                };
+                // The land west and north of zero, where a column's place in the window must not depend on the sign.
+                for (int q = 0; q < CHORDS; q++) for (int z = -70; z < 40; z++) for (int x = -90; x < 25; x++) {
+                    if (ahead.add(q, x, z)) packet.run();
+                }
+                packet.run();
+                assertTrue(walk.sampled.values().stream().allMatch(n -> n == 1));
+                assertTrue(held[0] > 0.96 * asked[0], held[0] + " of " + asked[0]);
+
+                // Two columns of one packet that lie a window apart have one place: the second one is left to the walk.
+                ahead.add(0, 1000, 5);
+                ahead.add(0, 1128, 5);
+                ahead.fill();
+                assertTrue(ahead.holds(1000, 5, Survey.blocks(1000, 5)));
+                assertFalse(ahead.holds(1128, 5, Survey.blocks(1128, 5)));
+                assertFalse(ahead.holds(1000, 5, Survey.blocks(1000, 5) + 1));
+                ahead.clear();
+                ahead.add(0, 1128, 5);
+                ahead.fill();
+                assertTrue(ahead.holds(1128, 5, Survey.blocks(1128, 5)));
+                assertFalse(ahead.holds(1000, 5, Survey.blocks(1000, 5)));
+                ahead.close();
             }
         }
     }

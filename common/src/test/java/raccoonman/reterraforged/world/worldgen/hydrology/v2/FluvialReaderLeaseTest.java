@@ -4,6 +4,7 @@ import com.sun.management.ThreadMXBean;
 import java.lang.management.ManagementFactory;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.PointMembershipIndex.Band;
@@ -56,6 +57,30 @@ class FluvialReaderLeaseTest {
         assertEquals(0, ledger.live);
     }
 
+    @Test void waterMarksAndBankSelectorsHaveDistinctReaderKeysAndContent() {
+        var form = cached();
+        var read = form.header.read;
+        var keys = new HashSet<Double>();
+        var hashes = new HashSet<String>();
+        for (int vertices : new int[]{0, Integer.MAX_VALUE - 1, Integer.MAX_VALUE}) {
+            read.set("bankVertices", Integer.toString(vertices));
+            for (int falls = 0; falls <= 2; falls++) {
+                read.waterfalls = falls > 0;
+                read.tallFalls = falls == 2;
+                for (boolean glaciers : new boolean[]{false, true}) {
+                    read.glaciers = glaciers;
+                    try (var reader = new FluvialReader(form); var again = new FluvialReader(form)) {
+                        assertTrue(reader.sharesDerivedWith(again));
+                        double key = reader.derived().parameters[28];
+                        assertEquals(read.bankKey(), ((long) key >>> 16) & ((1L << 34) - 1));
+                        assertTrue(keys.add(key));
+                        assertTrue(hashes.add(ContentHash.of(form)));
+                    }
+                }
+            }
+        }
+    }
+
     @Test void firstOwnedDetailReservesKeysBeforeAllocationAndShrinksToDistinctCells() {
         var box = new Rectangle(0, 0, 16, 16);
         var facts = LandformFacts.of(List.of(), List.of(), List.of(
@@ -102,7 +127,9 @@ class FluvialReaderLeaseTest {
         var ledger = new Ledger();
         long peak = 32 + 80 + 5 * 96 + FluvialReader.actualPointIndexBytes(9, 9, 9, true);
         assertEquals(peak, PointMembershipIndex.valleyPeak(form));
-        assertEquals(peak, FluvialReader.publicationPointBytes(form));
+        // The two live samples outweigh this small lookup. They are never open beside it.
+        long samples = PublicationPointLeaseTest.INITIAL_POINT_BYTES - (80 + 5 * 96) - (128 + 2 * 96);
+        assertEquals(Math.max(samples + PointMembershipIndex.pointPeak(entries), peak), FluvialReader.publicationPointBytes(form));
         ledger.limit = peak - 1;
         assertThrows(Denied.class, () -> PointMembershipIndex.valleys(form, ledger));
         assertEquals(0, ledger.live);

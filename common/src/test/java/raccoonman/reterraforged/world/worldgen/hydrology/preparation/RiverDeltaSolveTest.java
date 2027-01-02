@@ -19,6 +19,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.api.parallel.Resources;
@@ -586,6 +587,21 @@ class RiverDeltaSolveTest {
 		assertArrayEquals(without.vectors.x, with.vectors.x, "the rivers keep their courses");
 		assertArrayEquals(without.vectors.z, with.vectors.z);
 		assertArrayEquals(without.vectors.width, with.vectors.width);
+	}
+
+	/** The solves above switch every piece of the river line off. This one keeps the line that new landmasses get. */
+	@Test
+	void theNumberOfWorkersChangesNothingOnTodaysRiversEither() {
+		var input = new AtomicReference<HydrologyInput>();
+		var one = compute(ComputationProfile.FAST, 1, RiverDeltaSolveTest::bay, input);
+		var parallel = compute(ComputationProfile.FAST, 16, RiverDeltaSolveTest::bay, input);
+		var report = delta(one);
+		assertEquals("NONE", report.get("result"), () -> "the delta fails: " + report);
+		var stored = one.coreResult().stored;
+		assertTrue(stored.header.read.softWaters && stored.vectors.table != null && stored.vectors.deltas.cells().length > 0);
+		assertEquals(one.storedFormHash(), parallel.storedFormHash());
+		// The delta is all the sand that this river has.
+		assertEquals(0, stored.vectors.mouthFans().length);
 	}
 
 	@ParameterizedTest

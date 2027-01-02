@@ -46,6 +46,40 @@ class LakeOutletSillTest {
     }
 
     @Test
+    void earlyDropsKeepBothLakeHeadsAndLeaveARockSpringAlone() {
+        var flat = GateFixtures.flatForm(0, new int[] {32, 48, 40, 62}, 97, 100.2f);
+        var lines = GateFixtures.drawnVectors(flat,
+            new GateFixtures.Drawn().at(320, 200, 100.2, 40).at(321, 200, 95.2, 40).at(500, 200, 95.2, 40),
+            new GateFixtures.Drawn().at(320, 400, 100.2, 40).at(324, 400, 99.1973, 40).at(500, 400, 99.1973, 40),
+            new GateFixtures.Drawn().at(320, 480, 100.2, 40).at(323, 480, 100.2, 40).at(324, 480, 95.2, 40).at(500, 480, 95.2, 40));
+        var net = ChannelNetwork.loopGeometry(new ChannelNetwork.Parameters());
+        for (int s = 0; s < lines.streamCount; s++) {
+            var reach = new ChannelNetwork.Reach();
+            reach.fromLake = s == 0 ? -1 : 0;
+            net.reaches.add(reach);
+            var river = new ChannelNetwork.Stream();
+            river.reaches = new int[] {s};
+            river.x = new double[lines.start[s + 1] - lines.start[s]];
+            for (int i = 0; i < river.x.length; i++) river.x[i] = lines.x[lines.start[s] + i];
+            net.streams.add(river);
+        }
+        var table = RiverTable.neutral(lines, 1);
+        LakeOutletSill.rows(table, lines, net);
+        var form = new StoredForm(flat.header, flat.tiles, lines).withRiverTable(table);
+        var v = RiverSteps.finish(form).vectors;
+        RiverRows.grade(v);
+        int ledge = table.start[2];
+        assertAll(
+            () -> assertFalse(LakeOutletSill.outlet(v, 0)),
+            () -> assertTrue(RiverSill.crest(table, 0)),
+            () -> assertTrue(LakeOutletSill.outlet(v, 1), "first crossing rounds to the head"),
+            () -> assertFalse(LakeOutletSill.ledge(v, 1)),
+            () -> assertTrue(LakeOutletSill.ledge(v, 2), "the multi-block face covers the head"),
+            () -> assertTrue(RiverSill.crest(table, ledge) && RiverSill.crest(table, ledge + 1)),
+            () -> assertArrayEquals(new int[] {v.start[1], v.start[2]}, LakeEnds.index(v)));
+    }
+
+    @Test
     void theFullSillCrossesTheBankIndexAndTileBoundary() {
         var form = outlet(false, true);
         assertEquals(39, form.vectors.width[0]);
@@ -81,6 +115,24 @@ class LakeOutletSillTest {
             assertEquals(98.25, bed(reader, 324, 0), 1e-9);
             double inlet = bed(reader, 388, 1);
             assertTrue(inlet >= 95 && inlet <= 98);
+        }
+    }
+
+    @Test
+    void theSillLipStaysFixedButItsToeCarriesRelief() {
+        var form = outlet(false, true);
+        form.header.read.softWaters = true;
+        try (var reader = new FluvialReader(form)) {
+            var waves = new LakeShallows();
+            int moved = 0;
+            // Pin at 324 and original width 50. The lip ends at 274, the toe at 263.75.
+            for (int x = 264; x <= 284; x++) {
+                double bed = 98.25 - Math.max(0, 274 - x);
+                double height = waves.floor(reader, form.tiles[0], x, 128, 100, -1, bed, 1);
+                if (x >= 274) assertEquals(bed, height);
+                else if (bed != height) moved++;
+            }
+            assertTrue(moved > 0);
         }
     }
 

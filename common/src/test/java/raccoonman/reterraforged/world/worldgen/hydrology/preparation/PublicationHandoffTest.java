@@ -38,63 +38,6 @@ class PublicationHandoffTest {
 		return new PreparationMetrics.WorkSample(work, phase, 1, phase, "publication", 0, timing, false, null);
 	}
 
-	@Test void seedsPublishOnlyFundedCoresAndCannotMaskAnOrderedFailure() {
-		var terrain = CanonicalWorldFixture.context(TestContexts.preset(), 42, (x, z) -> true, new AtomicInteger());
-		var layout = new Layout(1, 1, 1);
-		int units = terrain.levels.worldHeight;
-		var revision = RawHeightPagesTest.revision(0, units);
-		var work = new WorkspacePlan.WorkKey("shore", 1, revision.identity(), "pages", 1, false);
-		var pages = new RawHeightPages(work, 1, new RawHeightPages.Capacity(4, 4, 0, 0, 0), null, false, null);
-		var overlay = marks();
-		var context = new SurfaceView.Context(SurfaceView.Stage.SHORE, "shore", "lake", FiniteProofKey.filterVersion(),
-			layout.toString(), layout.blocks().border(), "hybrid", 1, 0, 0);
-		var key = new SurfaceView.Key(revision, SurfaceView.Layer.FILTERED, SurfaceView.Unit.NORMALIZED_FLOAT, context, 1);
-		try (var epoch = new ChangeSet.Lease(revision); var rows = new RowParallel(2)) {
-			var access = pages.bind(epoch, key);
-			var plan = new HeightRetentionPlan(2);
-			assertTrue(plan.requireFiltered(key, -1, 0));
-			assertTrue(plan.requireFiltered(key, 0, 0));
-			var cache = new PublicationHeightCache(access, plan.freeze(), overlay, layout);
-			double expected;
-			try (var point = new NativeAdaptivePlacementBase(terrain, overlay, layout, SolveControl.NONE);
-				 var survey = new NativePublicationSurvey(terrain, overlay, layout, OWNED, box -> true,
-					rows, SolveControl.NONE, n -> true)) {
-				survey.bindShore(access, plan);
-				var shore = survey.shoreline();
-				shore.seed(-1, 0, 63);
-				shore.renderSeeds();
-				expected = point.height(-1, 0);
-				assertEquals(expected, units * (double) cache.lookup(-1, 0));
-				assertTrue(Float.isNaN(cache.lookup(-2, 0)), "unplanned");
-				assertTrue(Float.isNaN(cache.lookup(0, 0)), "apron");
-				assertEquals(expected, shore.height(-1, 0));
-				assertEquals(point.height(0, 0), shore.height(0, 0));
-				assertEquals(point.height(0, 0), units * (double) cache.lookup(0, 0));
-			}
-			var failure = new IllegalArgumentException("deferred");
-			try (var survey = new NativePublicationSurvey(terrain, overlay, layout, OWNED, box -> {
-				if (box.x0() == -layout.blocks().border()) throw failure;
-				return true;
-			}, rows, SolveControl.NONE, n -> true)) {
-				survey.bindShore(cache);
-				survey.observePages();
-				var shore = survey.shoreline();
-				shore.seed(0, 0, 63);
-				shore.renderSeeds();
-				assertEquals(expected, shore.height(-1, 0));
-				assertSame(failure, assertThrows(IllegalArgumentException.class, () -> shore.height(0, 0)));
-				var events = survey.drainPages(sample(epoch, "SHORE"));
-				assertEquals(1, events.costs().filteredAlreadyPresent());
-				assertEquals(0, events.costs().exactTileMiss());
-				epoch.close();
-				assertThrows(IllegalStateException.class, () -> shore.height(-1, 0));
-			}
-		} finally {
-			pages.release(new WorkspacePlan.WorkState(work, 0, 5, false, true));
-			terrain.close();
-		}
-	}
-
 	@Test void finalPoolReceivesOnlyOrderedFullNumericReadsInItsOwnGeneration() {
 		var terrain = CanonicalWorldFixture.context(TestContexts.preset(), 42, (x, z) -> true, new AtomicInteger());
 		var layout = new Layout(1, 1, 1);
@@ -133,7 +76,6 @@ class PublicationHandoffTest {
 				}
 			});
 			survey.bindFinite(filtered, "owned", 1);
-			assertThrows(IllegalStateException.class, survey::shoreline);
 			double expected = survey.probeHeight(1, 2);
 			assertTrue(Double.isFinite(expected));
 			assertEquals(expected, survey.candidateHeight(1, 2, new PublicationSurvey.Probe()));
@@ -166,7 +108,6 @@ class PublicationHandoffTest {
 				 rows, SolveControl.NONE, memory)) {
 			survey.bindFinite(epoch, key.surface(), key.ownership(), 2);
 			assertThrows(IllegalStateException.class, () -> survey.bindFinite(epoch, key.surface(), "new-owner", 2));
-			assertThrows(IllegalStateException.class, survey::shoreline);
 			survey.observePages();
 			survey.request(5, 5);
 			survey.prepare();

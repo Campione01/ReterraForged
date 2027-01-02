@@ -25,6 +25,24 @@ public final class PreviewProjection {
         return sample.landform == BlockSample.DELTA_ARM && Double.isFinite(sample.water) ? WetKind.RIVER : point.wet;
     }
 
+    /** Coarse flow has no terrain tile. Use the ownership node's side of the sea and its raw height where stored.
+     * Without a height the waterline only classifies the column, it is not a measured floor. */
+    public static double flowBase(FluvialReader reader, int x, int z) {
+        var h = reader.h;
+        double u = (x - h.originX) * reader.invSpacing, v = (z - h.originZ) * reader.invSpacing;
+        if (u < 0 || v < 0 || u >= h.width || v >= h.height) return h.seaLevel;
+        int tx = (int) u / StoredForm.TILE, tz = (int) v / StoredForm.TILE;
+        var tile = reader.tiles.tile(tx, tz);
+        if (tile == null) return h.seaLevel;
+        int i = (int) (u + 0.5) - tx * StoredForm.TILE + StoredForm.APRON_LO;
+        int j = (int) (v + 0.5) - tz * StoredForm.TILE + StoredForm.APRON_LO;
+        int node = j * StoredForm.EDGE + i;
+        double base = tile.zFinal == null ? h.seaLevel
+            : tile.zFinal[node] * StoredForm.Z_QUANTUM - tile.dz[node] * StoredForm.DZ_QUANTUM;
+        return (tile.flags[node] & StoredForm.OCEAN) != 0
+            ? Math.min(base, h.seaLevel - StoredForm.Z_QUANTUM) : Math.max(base, h.seaLevel);
+    }
+
     public enum Status { READY, STALE, CANCELLED, NO_RESULT }
 
     public record Identity(String contentHash, long generation, String snapshotKey) {
@@ -55,26 +73,12 @@ public final class PreviewProjection {
         @Override void close();
     }
 
-    @FunctionalInterface
-    interface Facts {
-        /** May populate optional detail from the same immutable form and in membership order. */
-        void sample(int x, int z, double raw, PointFacts point, PointMembershipIndex.Detail detail);
-    }
-
-    record Snapshot(Identity identity, RawBase base, Facts reader) {
-        Snapshot {
-            Objects.requireNonNull(identity, "identity");
-            Objects.requireNonNull(base, "base");
-            Objects.requireNonNull(reader, "reader");
-        }
-    }
-
     /** One caller-owned sample can feed both preview views. */
     public static final class Pixel {
         final PointFacts point = new PointFacts();
-        final PointMembershipIndex.Detail detail = new PointMembershipIndex.Detail();
         private FluvialReader.PointDetail production;
         private BlockSample surface;
+        private long glacier;
         /** The rule of the world that is shown, {@code Levels.barFront}. The caller sets it; {@link #clear} leaves it alone. */
         public boolean barFront;
         Identity identity;
@@ -90,8 +94,8 @@ public final class PreviewProjection {
         public void clear() {
             identity = null;
             surface = null;
+            glacier = 0;
             point.reset(Double.NaN);
-            detail.reset();
             solidY = waterY = NO_Y;
             erosionDepth = deposited = 0;
             relictEdge = Double.NaN;
@@ -104,6 +108,7 @@ public final class PreviewProjection {
         public PointFacts facts() { return point; }
         public Identity identity() { return identity; }
         public int solidY() { return solidY; }
+        public long glacier() { return glacier; }
         public int waterY() { return waterY; }
         public double erosionDepth() { return erosionDepth; }
         public double deposited() { return deposited; }
@@ -115,21 +120,6 @@ public final class PreviewProjection {
 
         /** Read-only until the next sample. Null unless this point belongs to a landmass with river cover. */
         public BlockSample surface() { return surface; }
-    }
-
-    static boolean sample(Snapshot snapshot, Request request, int x, int z, Pixel out) {
-        out.clear();
-        if (request.status != Status.READY || snapshot == null || !snapshot.identity.equals(request.identity)) return false;
-        double raw = snapshot.base.at(x, z);
-        snapshot.reader.sample(x, z, raw, out.point, out.detail);
-        if (Double.doubleToLongBits(raw) != Double.doubleToLongBits(out.point.rawGround)) {
-            throw new IllegalStateException("Point and preview have different post-filter inputs");
-        }
-        if (out.detail.count() != 0 && out.detail.count() != out.point.count()) {
-            throw new IllegalStateException("Preview membership details do not match their point");
-        }
-        finish(snapshot.identity, out, false);
-        return true;
     }
 
     /** Provisional facts use a reconstructed raw height, without placement cuts. */
@@ -145,20 +135,26 @@ public final class PreviewProjection {
 
     public static boolean sample(Identity identity, Request request, RawBase base, FluvialReader reader,
                                  RillPlan placement, boolean snowy, Quantizer quantizer, int x, int z, Pixel out) {
+        return sample(identity, request, base, reader, placement, snowy, quantizer, x, z, out, FilterMark.Divide.NONE);
+    }
+
+    public static boolean sample(Identity identity, Request request, RawBase base, FluvialReader reader,
+                                 RillPlan placement, boolean snowy, Quantizer quantizer, int x, int z, Pixel out,
+                                 FilterMark.Divides divides) {
         out.clear();
         if (request.status != Status.READY || !identity.equals(request.identity)) return false;
         double raw = base.at(x, z);
         if (!Double.isFinite(raw)) return false;
         if (out.production == null) out.production = new FluvialReader.PointDetail();
         out.production.materialSample().barFront = out.barFront;
-        reader.samplePoint(x, z, raw, out.point, out.production, quantizer, placement, snowy);
+        out.glacier = reader.samplePreviewPoint(x, z, raw, out.point, out.production, quantizer, placement, snowy, divides);
         if (!out.point.owned) return false;
         if (Double.doubleToLongBits(raw) != Double.doubleToLongBits(out.point.rawGround)) {
             throw new IllegalStateException("Point and preview have different post-filter inputs");
         }
         out.depositSource = out.production.depositSource;
         if (reader.header().read.riverSurface) out.surface = out.production.materialSample();
-        finish(identity, out, true);
+        finish(identity, out);
         return true;
     }
 
@@ -174,7 +170,7 @@ public final class PreviewProjection {
         detail.water = rill.isWet() ? rill.waterY() : Double.NaN;
     }
 
-    private static void finish(Identity identity, Pixel out, boolean production) {
+    private static void finish(Identity identity, Pixel out) {
         out.identity = identity;
         out.solidY = out.point.solidTopY;
         out.waterY = out.point.waterY;
@@ -184,15 +180,14 @@ public final class PreviewProjection {
         out.legend = out.point.material;
         for (int i = 0; i < out.point.count(); i++) {
             if (out.point.kind(i) != Membership.RELICT) continue;
-            double edge = production ? out.production.membershipSignedEdge(i)
-                : out.detail.count() == 0 ? Double.NaN : out.detail.edge(i);
+            double edge = out.production.membershipSignedEdge(i);
             if (out.relict == NO_KEY || Double.isFinite(edge) && (!Double.isFinite(out.relictEdge) || edge < out.relictEdge)) {
                 out.relict = out.point.id(i);
                 out.relictEdge = edge;
             }
         }
         // Only the full mode has a history with relics. The loops a river has cut off, in both modes, are streams of the vectors.
-        if (production && out.relict == NO_KEY && out.production.materialSample().relict >= 0) {
+        if (out.relict == NO_KEY && out.production.materialSample().relict >= 0) {
             out.relict = out.production.materialSample().relict;
             out.relictEdge = INSIDE_OLD_CHANNEL;
         }

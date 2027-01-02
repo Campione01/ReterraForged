@@ -56,6 +56,7 @@ final class ReferenceConditioner {
         int pitHead = 0;
         int pitTail = 0;
         NodeHeap heap = new NodeHeap(1 << 16);
+        var crossed = new java.util.BitSet();
         int breaches = 0;
         int breachedNodes = 0;
 
@@ -111,7 +112,7 @@ final class ReferenceConditioner {
                     // small filled depression on their rim, which would otherwise pass its fill on to the whole basin.
                     int cut = breach && (level <= surface[c] || shaping)
                         ? breach(c, sj, z, fill, surface, parent, flags, eps, maxDepth, maxLength, !shaping, p.lakeMinDepth,
-                            st.epochWriteMask) : -1;
+                            st.epochWriteMask, crossed) : -1;
                     if (cut >= 0) {
                         breaches++;
                         breachedNodes += cut;
@@ -131,10 +132,60 @@ final class ReferenceConditioner {
             }
         }
 
+        if (!crossed.isEmpty()) settle(st, p, surface, fill, parent, crossed);
         HydrologicalConditioner.Report report = classifyDepressions(st, p, surface, fill, parent);
         report.breaches = breaches;
         report.breachedNodes = breachedNodes;
         return report;
+    }
+
+    // Independent component walk. Put every real rim node in the heap and flood each cut basin by itself.
+    private static void settle(ErosionState st, ErosionParameters p, float[] surface, float[] fill, int[] parent, java.util.BitSet crossed) {
+        int[] offsets = st.lattice.offset;
+        boolean[] done = new boolean[fill.length], open = new boolean[fill.length];
+        int[] nodes = new int[fill.length];
+        for (int start = 0; start < fill.length; start++) {
+            if (done[start] || !depression(st, surface, fill, start)) continue;
+            boolean cut = false;
+            var heap = new NodeHeap(16);
+            int count = 1;
+            nodes[0] = start;
+            done[start] = true;
+            for (int k = 0; k < count; k++) {
+                int i = nodes[k];
+                for (int offset : offsets) {
+                    int j = i + offset;
+                    if (crossed.get(j) && fill[j] < fill[i]) cut = true;
+                    if (done[j] || st.wall(j)) continue;
+                    if (depression(st, surface, fill, j)) {
+                        nodes[count++] = j;
+                        done[j] = true;
+                    } else if (st.active(j) || !p.epochFlow || st.terminal(j) != Round6Contracts.Terminal.NONE) {
+                        heap.push(st.z[j], j);
+                    }
+                }
+            }
+            if (!cut) continue;
+            for (int k = 0; k < count; k++) open[nodes[k]] = true;
+            while (!heap.isEmpty()) {
+                float stage = heap.firstKey();
+                int n = 1;
+                nodes[0] = heap.pop();
+                for (int k = 0; k < n; k++) {
+                    int i = nodes[k];
+                    for (int offset : offsets) {
+                        int j = i + offset;
+                        if (j < 0 || j >= open.length || !open[j]) continue;
+                        open[j] = false;
+                        parent[j] = i;
+                        st.z[j] = Math.min(st.z[j], Math.max(surface[j], Math.nextUp(st.z[i])));
+                        fill[j] = Math.max(stage, surface[j]);
+                        if (surface[j] > stage) heap.push(surface[j], j);
+                        else nodes[n++] = j;
+                    }
+                }
+            }
+        }
     }
 
     private static void gradeToParent(ErosionState st, int node, float ground, float lower, float epsilon) {
@@ -146,7 +197,7 @@ final class ReferenceConditioner {
     }
 
     private static int breach(int c, float sj, float[] z, float[] fill, float[] surface, int[] parent, byte[] flags,
-                              float eps, double maxDepth, int maxLength, boolean linear, double shallowCut, EpochWriteMask mask) {
+                              float eps, double maxDepth, int maxLength, boolean linear, double shallowCut, EpochWriteMask mask, java.util.BitSet crossed) {
         float t = sj - eps;
         int u = c;
         int len = 0;
@@ -160,7 +211,7 @@ final class ReferenceConditioner {
             u = parent[u];
         }
         if (u < 0) return -1;
-        if (!linear || len > maxLength) return cutMinimal(c, sj, z, fill, surface, parent, flags, eps, maxDepth, len, mask);
+        if (!linear || len > maxLength) return cutMinimal(c, sj, z, fill, surface, parent, flags, eps, maxDepth, len, mask, crossed);
         double end = z[u];
         double step = (sj - end) / (len + 1);
         u = c;
@@ -172,6 +223,7 @@ final class ReferenceConditioner {
         for (int k = 0; k < len; k++) {
             float cut = (float) (sj - (k + 1) * step);
             if (cut < z[u]) {
+                crossed.set(u);
                 if (mask != null) mask.admitDrainage(u);
                 z[u] = cut;
             }
@@ -183,7 +235,7 @@ final class ReferenceConditioner {
     }
 
     private static int cutMinimal(int c, float sj, float[] z, float[] fill, float[] surface, int[] parent, byte[] flags,
-                                  float eps, double maxDepth, int len, EpochWriteMask mask) {
+                                  float eps, double maxDepth, int len, EpochWriteMask mask, java.util.BitSet crossed) {
         float t = sj - eps;
         int u = c;
         for (int k = 0; k < len; k++) {
@@ -195,6 +247,7 @@ final class ReferenceConditioner {
         u = c;
         for (int k = 0; k < len; k++) {
             if (t < z[u]) {
+                crossed.set(u);
                 if (mask != null) mask.admitDrainage(u);
                 z[u] = t;
             }
@@ -295,11 +348,11 @@ final class ReferenceConditioner {
             if (count[k] == 0 || pit[k] < 0) continue;
             float level = st.lakeLevel[k];
             LakeShape s = LakeShape.measure(lat, node -> bed[node], pit[k], level, st.lakeId::get, k, scratch);
-            if (s.arms <= p.lakeMaxArms) continue;
+            if (s.shapingArms <= p.lakeMaxArms) continue;
             float pitBed = bed[pit[k]];
             float shapedLevel = Float.NaN;
             for (float l = level - 1f; l > pitBed + 0.5f; l -= 1f) {
-                if (LakeShape.measure(lat, node -> bed[node], pit[k], l, st.lakeId::get, k, scratch).arms <= 2) {
+                if (LakeShape.measure(lat, node -> bed[node], pit[k], l, st.lakeId::get, k, scratch).shapingArms <= 2) {
                     shapedLevel = l;
                     break;
                 }

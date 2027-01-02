@@ -14,6 +14,7 @@ import java.util.stream.Collectors;
 import org.jetbrains.annotations.Nullable;
 
 import net.minecraft.core.Holder;
+import net.minecraft.core.Registry;
 import net.minecraft.core.RegistryAccess;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.ResourceKey;
@@ -29,6 +30,14 @@ import raccoonman.reterraforged.platform.ModLoaderUtil;
 
 /** What the game, its datapacks and the other mods say about the biomes of one dimension, before anything is decided. */
 final class BiomeOffers {
+	/** Before the server adds TerraBlender's positive regions to the source, their non-deferred rows are already known. */
+	void addRegionBiomes(Registry<Biome> biomes, Set<Holder<Biome>> possible) {
+		for (Layout layout : this.layouts) {
+			if (layout.region == null) continue;
+			for (var row : layout.rows) biomes.getHolder(row.biome()).ifPresent(possible::add);
+		}
+	}
+
 	/** The rows of the game's own table. */
 	private final List<BiomeTable.Row> base;
 	private final List<Layout> layouts = new ArrayList<>();
@@ -38,7 +47,7 @@ final class BiomeOffers {
 	private final List<String> leftAlone = new ArrayList<>();
 	private boolean needsAServer;
 
-	private BiomeOffers(List<BiomeTable.Row> base) {
+	BiomeOffers(List<BiomeTable.Row> base) {
 		this.base = base;
 	}
 
@@ -68,6 +77,12 @@ final class BiomeOffers {
 	 */
 	@Nullable
 	static BiomeOffers read(RegistryAccess registries, ResourceKey<LevelStem> dimension, Holder<DimensionType> type, @Nullable Climate.ParameterList<Holder<Biome>> base) {
+		return read(registries, dimension, type, base, null);
+	}
+
+	@Nullable
+	static BiomeOffers read(RegistryAccess registries, ResourceKey<LevelStem> dimension, Holder<DimensionType> type, @Nullable Climate.ParameterList<Holder<Biome>> base,
+			@Nullable BiomeAuditSources audit) {
 		List<Library> libraries = new ArrayList<>();
 		libraries.add(new Library(OptionalHooks.TERRABLENDER, "TerraBlender", OptionalHooks::terraBlenderRegions,
 			part -> TerraBlenderBiomes.read(registries.registryOrThrow(Registries.BIOME), type, part)));
@@ -82,7 +97,7 @@ final class BiomeOffers {
 		for (Library library : libraries) {
 			if (ModLoaderUtil.isLoaded(library.modId)) {
 				int before = offers.size();
-				String failure = library.isKnown.getAsBoolean() ? offers.addAll(library.reader) : "its code has changed";
+				String failure = library.isKnown.getAsBoolean() ? offers.addAll(library.reader, library.modId, audit) : "its code has changed";
 				if (failure != null) {
 					unreadable.add(library.name + " (" + failure + ")");
 				}
@@ -111,7 +126,7 @@ final class BiomeOffers {
 
 	/** Adds one of the many things that a library offers. If its code fails nothing of it is added, and the log says so in one line. */
 	void add(String source, Reader reader) {
-		String failure = this.addAll(reader);
+		String failure = this.addAll(reader, "", null);
 		if (failure != null) {
 			RTFCommon.LOGGER.warn("Biomes are managed without those of {}: {}", source, failure);
 			this.needsAServer = true;
@@ -120,14 +135,26 @@ final class BiomeOffers {
 
 	/** Adds everything that a reader finds, or nothing. @return why it is nothing; null when all is added */
 	@Nullable
-	private String addAll(Reader reader) {
-		BiomeOffers part = new BiomeOffers(this.base);
+	String addAll(Reader reader, String library, @Nullable BiomeAuditSources audit) {
+		// In an audit a point already present in the game is still evidence of an injection. Defer de-duplication until after recording it.
+		BiomeOffers part = new BiomeOffers(audit == null ? this.base : List.of());
 		try {
 			reader.read(part);
 		} catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
 			return (failure instanceof InvocationTargetException call ? call.getCause() : failure).toString();
 		}
-		this.layouts.addAll(part.layouts);
+		if (audit == null) {
+			this.layouts.addAll(part.layouts);
+		} else {
+			for (Layout layout : part.layouts) {
+				audit.layout(library, layout.modId, layout.region, part.share(layout), layout.rows);
+				if (layout.modId == null) this.points(layout.rows);
+				else this.layouts.add(layout);
+			}
+			part.replacers.forEach(replacer -> audit.replacement(library, replacer));
+			part.removed.forEach(biome -> audit.removed(library, biome));
+			part.kept.forEach(placement -> audit.kept(library, placement));
+		}
 		this.replacers.addAll(part.replacers);
 		this.removed.addAll(part.removed);
 		this.kept.addAll(part.kept);
@@ -185,6 +212,14 @@ final class BiomeOffers {
 	/** The rows of the game's own table, in its order. */
 	List<BiomeTable.Row> game() {
 		return this.base;
+	}
+
+	/** Evidence for a draw in an estimate, including placements that only take effect on the server. */
+	boolean places(ResourceKey<Biome> biome) {
+		return this.base.stream().anyMatch(row -> biome.equals(row.biome()))
+			|| this.layouts.stream().anyMatch(layout -> layout.rows.stream().anyMatch(row -> biome.equals(row.biome())))
+			|| this.replacers.stream().anyMatch(rule -> biome.equals(rule.biome()))
+			|| this.kept.stream().anyMatch(rule -> biome.equals(rule.biome()));
 	}
 
 	boolean isRemoved(ResourceKey<Biome> biome) {

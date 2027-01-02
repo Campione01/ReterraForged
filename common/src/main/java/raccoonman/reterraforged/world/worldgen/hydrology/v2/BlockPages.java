@@ -120,6 +120,25 @@ final class BlockPages extends BlockFacts.LogicalRows {
         return new BlockPages(count, length, bytes, extent, north, strips, firsts, geometryOnly);
     }
 
+    // Occupied positions on an aligned page row, including the bank halo.
+    // The caller masks off any unwanted bits beyond the eastern edge.
+    long bankRow(int left, int z, int halo) {
+        int line = (z >> SIDE_SHIFT) - north;
+        if (line < 0 || line >= strips.length || strips[line] == null) return 0;
+        Strip strip = strips[line];
+        int page = left >> SIDE_SHIFT;
+        return bits(strip, page - 1, z) >>> (SIDE - halo)
+            | bits(strip, page, z) << halo
+            | bits(strip, page + 1, z) << (SIDE + halo);
+    }
+
+    private static long bits(Strip strip, int page, int z) {
+        int at = strip.page(page);
+        if (at < 0) return 0;
+        long pair = strip.data[at + ((z & SIDE_MASK) >>> 1)];
+        return (pair >>> ((z & 1) * SIDE)) & 0xffffffffL;
+    }
+
     /** The mask stores two consecutive 32-bit lines per word. Any row can conservatively signal water. */
     boolean anyInBox(int x0, int z0, int x1, int z1) {
         int first = x0 >> SIDE_SHIFT, last = x1 >> SIDE_SHIFT;
@@ -144,6 +163,32 @@ final class BlockPages extends BlockFacts.LogicalRows {
     }
 
     @Override Column find(int x, int z) {
+        return find(x, z, null);
+    }
+
+    // The bank patch asks only for the survey mark. Keep these scalars in
+    // its scratch instead of constructing a Column and its Section per face.
+    static final class Contact {
+        WetKind wet;
+        Round6Contracts.Material material;
+        long geometry;
+        boolean section;
+        int top;
+
+        void read(BlockFacts facts, int x, int z) {
+            wet = null;
+            Column row = facts.columns instanceof BlockPages pages ? pages.find(x, z, this) : facts.column(x, z);
+            if (row != null && row.overridesPlacement()) {
+                wet = row.wet();
+                top = row.waterTopY();
+                material = row.material();
+                section = row.section() != null;
+                geometry = row.geometrySource();
+            }
+        }
+    }
+
+    private Column find(int x, int z, Contact contact) {
         int line = (z >> SIDE_SHIFT) - north;
         if (line < 0 || line >= strips.length) return null;
         Strip strip = strips[line];
@@ -153,7 +198,7 @@ final class BlockPages extends BlockFacts.LogicalRows {
         int place = place(x, z), word = place >>> 6;
         long[] data = strip.data;
         long mask = data[page + word], own = 1L << place;
-        return (mask & own) == 0 ? null : column(data, page, rank(data, page, word) + Long.bitCount(mask & own - 1), x, z);
+        return (mask & own) == 0 ? null : column(data, page, rank(data, page, word) + Long.bitCount(mask & own - 1), x, z, contact);
     }
 
     /** The bit of a column in the mask of its page. The rows of a page have the same order, which is the canonical one. */
@@ -171,7 +216,7 @@ final class BlockPages extends BlockFacts.LogicalRows {
         return (int) (value & (1L << bits) - 1);
     }
 
-    private static Column column(long[] data, int page, int row, int x, int z) {
+    private static Column column(long[] data, int page, int row, int x, int z, Contact contact) {
         long lows = data[page + LOWS], sizes = data[page + SIZES];
         int low = (int) (lows >>> 32), narrow = (int) (sizes >>> NARROW_COUNT) & COUNT_MASK;
         int shapeBits = (int) sizes & BITS_MASK, solidBits = (int) (sizes >>> SOLID_BITS) & BITS_MASK, waterBits = (int) (sizes >>> WATER_BITS) & BITS_MASK;
@@ -179,6 +224,18 @@ final class BlockPages extends BlockFacts.LogicalRows {
         long at = ((long) wide + ((int) (sizes >>> WIDE_COUNT) & COUNT_MASK)) * Long.SIZE + (long) row * (shapeBits + solidBits + waterBits);
         int shape = field(data, at, shapeBits), solid = low + field(data, at + shapeBits, solidBits);
         int water = (int) lows + field(data, at + shapeBits + solidBits, waterBits);
+        if (contact != null && shape < narrow) {
+            long bits = data[shapes + NARROW_LONGS * shape];
+            int flags = (int) (bits >>> FLAGS) & FLAGS_MASK;
+            if ((flags & (BlockFacts.SECTION_ONLY | BlockFacts.MATERIAL_ONLY)) == 0) {
+                contact.wet = BlockFacts.wet((int) bits & WET_MASK);
+                contact.top = contact.wet == WetKind.DRY ? NO_Y : water;
+                contact.material = BlockFacts.material((int) (bits >>> MATERIAL) & MATERIAL_MASK);
+                contact.section = (flags & BlockFacts.SECTION) != 0;
+                contact.geometry = data[page + SOURCES + ((int) (bits >>> GEOMETRY) & SOURCE_MASK)];
+            }
+            return null;
+        }
         return shape < narrow ? narrow(data, shapes + NARROW_LONGS * shape, page + SOURCES, low, x, z, solid, water)
             : RowShapes.column(data, page + (int) data[wide + shape - narrow], x, z, solid, water);
     }

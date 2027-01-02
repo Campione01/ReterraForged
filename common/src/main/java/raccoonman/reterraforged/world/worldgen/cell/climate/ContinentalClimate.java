@@ -20,6 +20,7 @@ import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.IslandGene
 import raccoonman.reterraforged.world.worldgen.noise.NoiseUtil;
 import raccoonman.reterraforged.world.worldgen.noise.module.LegacyTemperature;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
+import raccoonman.reterraforged.world.worldgen.noise.module.NoiseGraph;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noises;
 
 /**
@@ -80,7 +81,8 @@ final class ContinentalClimate {
 		this.continent = continent;
 		this.cellBlocks = preset.climate().biomeShape.biomeSize;
 		float scale = Math.max(MIN_CONTINENT_SCALE, preset.world().continent.continentScale) * (preset.biomes().sizePercent / 100.0F);
-		this.warmth = warmth(seed + WARMTH_SEED + preset.climate().temperature.seedOffset, this.cells(scale * COLDEST_TO_HOTTEST / (float) Math.PI));
+		Noise wave = warmth(seed + WARMTH_SEED + preset.climate().temperature.seedOffset, this.cells(scale * COLDEST_TO_HOTTEST / (float) Math.PI));
+		this.warmth = NoiseGraph.bind(wave, preset.rulesVersion(), 1.0F / this.cellBlocks);
 		this.rain = rain(seed + RAIN_SEED + preset.climate().moisture.seedOffset, this.cells(scale * RAIN_WAVE));
 		this.territories = areas(seed + TERRITORY_SEED, this.cells(scale * TERRITORY));
 		this.leadingBiomes = areas(seed + LEADING_BIOME_SEED, this.cells(scale * LEADING_BIOME));

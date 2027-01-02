@@ -15,6 +15,44 @@ class LakeShapeTest {
     private static final Lattice GRID = new Lattice(97, 83, 8);
     private static final int LAKE = 7;
 
+    @Test void aThirtyFirstKnotStaysWetWithoutCallingForAnotherCut() {
+        var grid = new Lattice(137, 137, 12);
+        var bed = new float[grid.size];
+        var land = new byte[grid.size];
+        var unit = new float[grid.size];
+        Arrays.fill(unit, 1f);
+        Arrays.fill(bed, 24f);
+        int pit = 68 * grid.width + 68;
+        int[] nodes = new int[257];
+        nodes[0] = pit;
+        int count = 1;
+        for (int step : new int[] {-1, 1, -grid.width, grid.width}) {
+            for (int k = 1; k <= 64; k++) nodes[count++] = pit + step * k;
+        }
+        for (int i : nodes) {
+            land[i] = 1;
+            bed[i] = 10f;
+        }
+        bed[pit] = 1f;
+        bed[pit - 64] = 19.5f;
+        var p = ErosionParameters.builder().set("lakeMaxArms", "3").set("breachMaxDepth", "3").build();
+        var scratch = new LakeShape.Scratch(grid.size);
+        for (int n : new int[] {256, 257}) {
+            var st = new ErosionState(grid, bed, land, unit, unit, 0);
+            st.addLake(20f, -1);
+            for (int q = 0; q < n; q++) st.lakeId.set(nodes[q], 0);
+            var shape = LakeShape.measure(grid, i -> bed[i], pit, 20f, st.lakeId::get, 0, scratch);
+            assertEquals(n, shape.area);
+            assertEquals(4, shape.arms);
+            assertEquals(n == 256 ? 3 : 4, shape.shapingArms);
+            var result = LakeShaping.allowances(st, p, bed, nodes, new int[] {0, n}, null, new RegularPoll(SolveControl.NONE));
+            // At 19 only the two long arms reach 32 distal nodes. The other two each retain 31.
+            assertEquals(n == 256 ? 0f : 7f, result.allowance[0]);
+            assertEquals(0, st.lakeId.get(nodes[255]));
+            bed[nodes[256]] = 19.5f;
+        }
+    }
+
     @Test void aSharedScratchCountsTheSameArmsAsWholeLatticeColumns() {
         var scratch = new LakeShape.Scratch(GRID.size);
         int armed = 0, lone = 0, longest = 0;

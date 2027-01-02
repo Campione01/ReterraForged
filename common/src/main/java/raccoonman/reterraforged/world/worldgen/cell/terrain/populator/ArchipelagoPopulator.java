@@ -6,15 +6,18 @@ import com.google.common.base.Suppliers;
 
 import raccoonman.reterraforged.data.worldgen.preset.settings.IslandGenerationMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.IslandSettings;
+import raccoonman.reterraforged.data.worldgen.preset.settings.WorldRules;
 import raccoonman.reterraforged.data.worldgen.preset.settings.WorldSettings.ControlPoints;
 import raccoonman.reterraforged.world.worldgen.biome.Erosion;
 import raccoonman.reterraforged.world.worldgen.biome.Weirdness;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.CellPopulator;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
+import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainDetail;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
 import raccoonman.reterraforged.world.worldgen.noise.NoiseUtil;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
+import raccoonman.reterraforged.world.worldgen.noise.module.NoiseGraph;
 import raccoonman.reterraforged.world.worldgen.noise.module.NoiseRange;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noises;
 import raccoonman.reterraforged.world.worldgen.noise.module.TerrainNoiseBounds;
@@ -66,6 +69,16 @@ public class ArchipelagoPopulator implements CellPopulator {
 
 	public ArchipelagoPopulator(IslandSettings settings, Levels levels, ControlPoints controlPoints, int worldSeed,
 			boolean outline, boolean extendedRelief) {
+		this(settings, levels, controlPoints, worldSeed, outline, extendedRelief, false, 1.0F);
+	}
+
+	public ArchipelagoPopulator(IslandSettings settings, Levels levels, ControlPoints controlPoints, int worldSeed,
+			boolean outline, boolean extendedRelief, boolean detail, float global) {
+		this(settings, levels, controlPoints, worldSeed, outline, extendedRelief, detail, global, WorldRules.ORIGINAL);
+	}
+
+	public ArchipelagoPopulator(IslandSettings settings, Levels levels, ControlPoints controlPoints, int worldSeed,
+			boolean outline, boolean extendedRelief, boolean detail, float global, int rules) {
 		this.settings = settings;
 		this.levels = levels;
 		this.controlPoints = controlPoints;
@@ -91,17 +104,20 @@ public class ArchipelagoPopulator implements CellPopulator {
 		densityN = Noises.clamp(densityN, 0.0F, 1.0F);
 		this.densityNoise = densityN;
 		
-		Noise ridge = Noises.perlinRidge(4829 + salt, Math.max(1, Math.round(size * 1.6F / hScale)), 4, 2.1F, 0.82F);
-		ridge = Noises.warpPerlin(ridge, 4830 + salt, Math.max(1, Math.round(size * 0.9F / hScale)), 2, size * 0.35F / hScale);
+		// Island siting, beach coverage and landform selection keep their own scales.
+		float sizeFactor = size / 200.0F;
+		TerrainDetail relief = TerrainDetail.of(detail, global, sizeFactor / hScale);
+		Noise ridge = relief.perlinRidge(4829 + salt, Math.max(1, Math.round(size * 1.6F / hScale)), 4, 2.1F, 0.82F);
+		ridge = relief.warpPerlin(ridge, 4830 + salt, Math.max(1, Math.round(size * 0.9F / hScale)), 2, size * 0.35F / hScale);
 		ridge = Noises.clamp(ridge, 0.0F, 1.0F);
 		this.ridgeHeight = ridge;
 		
-		Noise hills = Noises.billow(3811 + salt, Math.max(1, Math.round(size * 0.35F / hScale)), 3, 2.25F, 0.55F);
-		hills = Noises.warpPerlin(hills, 3812 + salt, Math.max(1, Math.round(size * 0.7F / hScale)), 1, size * 0.2F / hScale);
+		Noise hills = relief.billow(3811 + salt, Math.max(1, Math.round(size * 0.35F / hScale)), 3, 2.25F, 0.55F);
+		hills = relief.warpPerlin(hills, 3812 + salt, Math.max(1, Math.round(size * 0.7F / hScale)), 1, size * 0.2F / hScale);
 		hills = Noises.clamp(hills, 0.0F, 1.0F);
 		this.hillHeight = hills;
 		
-		Noise volcano = Noises.perlinRidge(6721 + salt, Math.max(1, Math.round(size * 0.45F / hScale)), 3, 2.4F, 0.9F);
+		Noise volcano = relief.perlinRidge(6721 + salt, Math.max(1, Math.round(size * 0.45F / hScale)), 3, 2.4F, 0.9F);
 		volcano = Noises.powCurve(volcano, 1.8F);
 		volcano = Noises.clamp(volcano, 0.0F, 1.0F);
 		this.volcanoHeight = volcano;
@@ -109,14 +125,15 @@ public class ArchipelagoPopulator implements CellPopulator {
 		this.mountainSelector = Noises.clamp(Noises.simplex(11867 + salt, Math.max(1, Math.round(size * 1.25F / hScale)), 2), 0.0F, 1.0F);
 		this.volcanoSelector = Noises.clamp(Noises.simplex(22193 + salt, Math.max(1, Math.round(size * 1.75F / hScale)), 2), 0.0F, 1.0F);
 		if (this.extendedRelief) {
-			this.oceanFloorRidge = Noises.perlinRidge(2718 + salt, Math.max(1, Math.round(size * 0.10F * hScale)), 3, 2.0F, 0.85F);
-			this.oceanFloorVariance = Noises.simplex(3141 + salt, Math.max(1, Math.round(size * 2.2F)), 2);
-			this.summitPerturb = Noises.simplex(5107 + salt, Math.max(1, Math.round(size * 0.4F * hScale)), 2);
+			var shelf = TerrainDetail.of(detail, global, sizeFactor * hScale);
+			this.oceanFloorRidge = shelf.perlinRidge(2718 + salt, Math.max(1, Math.round(size * 0.10F * hScale)), 3, 2.0F, 0.85F);
+			this.oceanFloorVariance = TerrainDetail.of(detail, global, sizeFactor).simplex(3141 + salt, Math.max(1, Math.round(size * 2.2F)), 2);
+			this.summitPerturb = shelf.simplex(5107 + salt, Math.max(1, Math.round(size * 0.4F * hScale)), 2);
 		}
 		if (this.enhanced) {
 			this.beachVariance = Noises.simplex(5541 + salt, Math.max(1, Math.round(size * 0.15F / hScale)), 2);
-			this.baseTerrainDetail = Noises.simplex(7712 + salt, Math.max(1, Math.round(size * 0.1F / hScale)), 3);
-			this.mountainGullies = Noises.perlinRidge(9912 + salt, Math.max(1, Math.round(size * 0.06F / hScale)), 3, 2.2F, 0.8F);
+			this.baseTerrainDetail = relief.simplex(7712 + salt, Math.max(1, Math.round(size * 0.1F / hScale)), 3);
+			this.mountainGullies = relief.perlinRidge(9912 + salt, Math.max(1, Math.round(size * 0.06F / hScale)), 3, 2.2F, 0.8F);
 			this.mushroomSelector = Noises.worley(31627 + salt, IslandGenerationPolicy.mushroomSelectorScale(settings.islandSize, settings.islandHorizontalScale));
 			this.geometryMushrooms = this.mushroomSelector;
 			if (outline) {
@@ -131,7 +148,31 @@ public class ArchipelagoPopulator implements CellPopulator {
 		this.islandWeirdness = Weirdness.MID_SLICE_NORMAL_DESCENDING.source();
 		this.beachErosion = Erosion.LEVEL_4.source();
 		this.beachWeirdness = Weirdness.MID_SLICE_NORMAL_DESCENDING.source();
+		// IslandBlender passes the terrain coordinates, including the reciprocal global scale.
+		if (rules >= NoiseGraph.WIDE_LATTICES) bind(rules, 1.0F / global);
 		this.finiteMasks = Suppliers.memoize(() -> this.finiteMasks(MASK_AXIS, MASK_AXIS));
+	}
+
+	private void bind(int rules, float scale) {
+		this.sizeNoise = NoiseGraph.bind(this.sizeNoise, rules, scale);
+		this.densityNoise = NoiseGraph.bind(this.densityNoise, rules, scale);
+		this.ridgeHeight = NoiseGraph.bind(this.ridgeHeight, rules, scale);
+		this.hillHeight = NoiseGraph.bind(this.hillHeight, rules, scale);
+		this.volcanoHeight = NoiseGraph.bind(this.volcanoHeight, rules, scale);
+		this.mountainSelector = NoiseGraph.bind(this.mountainSelector, rules, scale);
+		this.volcanoSelector = NoiseGraph.bind(this.volcanoSelector, rules, scale);
+		if (this.extendedRelief) {
+			this.oceanFloorRidge = NoiseGraph.bind(this.oceanFloorRidge, rules, scale);
+			this.oceanFloorVariance = NoiseGraph.bind(this.oceanFloorVariance, rules, scale);
+			this.summitPerturb = NoiseGraph.bind(this.summitPerturb, rules, scale);
+		}
+		if (this.enhanced) {
+			this.beachVariance = NoiseGraph.bind(this.beachVariance, rules, scale);
+			this.baseTerrainDetail = NoiseGraph.bind(this.baseTerrainDetail, rules, scale);
+			this.mountainGullies = NoiseGraph.bind(this.mountainGullies, rules, scale);
+			this.geometryMushrooms = NoiseGraph.bind(this.geometryMushrooms, rules, scale);
+			this.mushroomSelector = NoiseGraph.bind(this.mushroomSelector, rules, scale);
+		}
 	}
 
 	public boolean extendedRelief() {

@@ -39,6 +39,21 @@ public class TerrainType {
     public static final Terrain ISLAND_BEACH = register("island_beach", TerrainCategory.ISLAND);
     public static final Terrain ISLAND_MOUNTAINS = registerMountain("island_mountains", TerrainCategory.ISLAND);
 
+    // The erosion table of the hydrology knows the mixtures by number. Numbered on first use they would shift in a
+    // world where a landform has no weight.
+    static {
+        registerComposite(FLATS, STEPPE);
+        registerComposite(STEPPE, HILLS);
+        registerComposite(STEPPE, PLATEAU);
+        registerComposite(BADLANDS, STEPPE);
+        registerComposite(FLATS, HILLS);
+        registerComposite(FLATS, PLATEAU);
+        registerComposite(FLATS, BADLANDS);
+        registerComposite(PLATEAU, HILLS);
+        registerComposite(BADLANDS, HILLS);
+        registerComposite(BADLANDS, PLATEAU);
+    }
+
     public static void forEach(Consumer<Terrain> action) {
         TerrainType.REGISTRY.forEach(action);
     }

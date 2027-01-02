@@ -34,14 +34,15 @@ final class IslandGroup extends SettingsGroup {
 			value -> island.mushroomIslandChance = value);
 		this.sliders = List.of(
 			this.real(island.islandDensity, 0.0F, 1.0F, RTFTranslationKeys.GUI_SLIDER_ISLAND_DENSITY, Change.MAP, value -> island.islandDensity = value),
-			this.real(island.islandSize, 50.0F, 500.0F, RTFTranslationKeys.GUI_SLIDER_ISLAND_SIZE, Change.MAP, value -> island.islandSize = value),
-			this.real(island.islandHeight, 0.1F, 1.0F, RTFTranslationKeys.GUI_SLIDER_ISLAND_HEIGHT, Change.MAP, value -> island.islandHeight = value),
-			this.real(island.islandBaseScale, 0.1F, 2.0F, RTFTranslationKeys.GUI_SLIDER_ISLAND_BASE_SCALE, Change.MAP, value -> island.islandBaseScale = value),
-			this.real(island.islandVerticalScale, 0.1F, 3.0F, RTFTranslationKeys.GUI_SLIDER_ISLAND_VERTICAL_SCALE, Change.MAP, value -> island.islandVerticalScale = value),
+			this.real(island.islandSize, 50.0F, 500.0F, RTFTranslationKeys.GUI_SLIDER_ISLAND_SIZE, Change.MAP, value -> island.islandSize = value).covering(island.islandSize, 1),
+			this.real(island.islandHeight, 0.1F, 1.0F, RTFTranslationKeys.GUI_SLIDER_ISLAND_HEIGHT, Change.MAP, value -> island.islandHeight = value).covering(island.islandHeight, 0),
+			this.real(island.islandBaseScale, 0.1F, 2.0F, RTFTranslationKeys.GUI_SLIDER_ISLAND_BASE_SCALE, Change.MAP, value -> island.islandBaseScale = value).covering(island.islandBaseScale, 0),
+			this.real(island.islandVerticalScale, 0.1F, 3.0F, RTFTranslationKeys.GUI_SLIDER_ISLAND_VERTICAL_SCALE, Change.MAP, value -> island.islandVerticalScale = value)
+				.covering(island.islandVerticalScale, 0),
 			this.real(island.islandHorizontalScale, 0.1F, 3.0F, RTFTranslationKeys.GUI_SLIDER_ISLAND_HORIZONTAL_SCALE, Change.MAP, value -> island.islandHorizontalScale = value),
 			this.real(island.mountainChance, 0.0F, 1.0F, RTFTranslationKeys.GUI_SLIDER_ISLAND_MOUNTAIN_CHANCE, Change.MAP, value -> island.mountainChance = value),
 			this.real(island.volcanoChance, 0.0F, 1.0F, RTFTranslationKeys.GUI_SLIDER_ISLAND_VOLCANO_CHANCE, Change.MAP, value -> island.volcanoChance = value),
-			this.real(island.offshoreDepth, 0.1F, 1.0F, RTFTranslationKeys.GUI_SLIDER_ISLAND_OFFSHORE_DEPTH, Change.MAP, value -> island.offshoreDepth = value),
+			this.real(island.offshoreDepth, 0.1F, 1.0F, RTFTranslationKeys.GUI_SLIDER_ISLAND_OFFSHORE_DEPTH, Change.MAP, value -> island.offshoreDepth = value).covering(island.offshoreDepth, 0),
 			this.real(island.beachWidth, 0.05F, 0.45F, RTFTranslationKeys.GUI_SLIDER_ISLAND_BEACH_WIDTH, Change.MAP, value -> island.beachWidth = value),
 			this.real(island.beachCoverage, 0.0F, 1.0F, RTFTranslationKeys.GUI_SLIDER_ISLAND_BEACH_COVERAGE, Change.MAP, value -> island.beachCoverage = value));
 		this.useWhatActs();

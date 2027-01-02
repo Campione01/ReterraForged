@@ -22,6 +22,7 @@ import java.util.Map;
 public final class ChannelNetwork {
     public static final class Parameters {
         ChannelStarts.Environment sources;
+        GlacierBasins glaciers;
         CourseTerrain.Climate courseClimate;
         List<RiverFans.Fan> courseFans = List.of();
         public double areaChannel = 4.0e5;
@@ -295,7 +296,7 @@ public final class ChannelNetwork {
     private double[][] nodeWater;
     private int[] lakeExitFrom;
     private List<List<FineAxis>> fineAxes = List.of();
-    private AdaptiveLakeShore.OwnedBase exactApproachBase;
+    private OwnedBase exactApproachBase;
     private boolean verifyApproaches;
     private SolveControl approachControl;
     private WetBandIndex approachBands;
@@ -608,7 +609,7 @@ public final class ChannelNetwork {
                                   int threads, java.util.concurrent.ThreadFactory factory, boolean afterBelt,
                                   boolean classifyTerraces, boolean sameStoredPlaneJoin, ActiveChannelSelection.Selection selected,
                                   List<FineCorridor.Span> committedFine, Round6Contracts.Topology adaptive,
-                                  AdaptiveLakeShore.OwnedBase exactBase, SolveControl control) {
+                                  OwnedBase exactBase, SolveControl control) {
         return extract(st, routing, p, originX, originZ, threads, factory, afterBelt, classifyTerraces, sameStoredPlaneJoin,
             selected, committedFine, adaptive, exactBase, control, (RiverKinds.Land) null);
     }
@@ -618,7 +619,7 @@ public final class ChannelNetwork {
                                   int threads, java.util.concurrent.ThreadFactory factory, boolean afterBelt,
                                   boolean classifyTerraces, boolean sameStoredPlaneJoin, ActiveChannelSelection.Selection selected,
                                   List<FineCorridor.Span> committedFine, Round6Contracts.Topology adaptive,
-                                  AdaptiveLakeShore.OwnedBase exactBase, SolveControl control, RiverKinds.Land land) {
+                                  OwnedBase exactBase, SolveControl control, RiverKinds.Land land) {
         return extract(st, routing, p, originX, originZ, threads, factory, afterBelt, classifyTerraces, sameStoredPlaneJoin,
             selected, committedFine, adaptive, exactBase, control, workspace(control), land);
     }
@@ -647,7 +648,7 @@ public final class ChannelNetwork {
                                   int threads, java.util.concurrent.ThreadFactory factory, boolean afterBelt,
                                   boolean classifyTerraces, boolean sameStoredPlaneJoin, ActiveChannelSelection.Selection selected,
                                   List<FineCorridor.Span> committedFine, Round6Contracts.Topology adaptive,
-                                  AdaptiveLakeShore.OwnedBase exactBase, SolveControl control, java.util.function.LongConsumer grant) {
+                                  OwnedBase exactBase, SolveControl control, java.util.function.LongConsumer grant) {
         return extract(st, routing, p, originX, originZ, threads, factory, afterBelt, classifyTerraces, sameStoredPlaneJoin,
             selected, committedFine, adaptive, exactBase, control, grant, null);
     }
@@ -656,7 +657,7 @@ public final class ChannelNetwork {
                                   int threads, java.util.concurrent.ThreadFactory factory, boolean afterBelt,
                                   boolean classifyTerraces, boolean sameStoredPlaneJoin, ActiveChannelSelection.Selection selected,
                                   List<FineCorridor.Span> committedFine, Round6Contracts.Topology adaptive,
-                                  AdaptiveLakeShore.OwnedBase exactBase, SolveControl control, java.util.function.LongConsumer grant,
+                                  OwnedBase exactBase, SolveControl control, java.util.function.LongConsumer grant,
                                   RiverKinds.Land land) {
         try (var skeleton = new Skeleton(st.lattice.size, grant); var workers = new RowParallel(threads, factory, control)) {
             skeleton.initialize();
@@ -669,7 +670,7 @@ public final class ChannelNetwork {
                                   int threads, java.util.concurrent.ThreadFactory factory, boolean afterBelt,
                                   boolean classifyTerraces, boolean sameStoredPlaneJoin, ActiveChannelSelection.Selection selected,
                                   List<FineCorridor.Span> committedFine, Round6Contracts.Topology adaptive,
-                                  AdaptiveLakeShore.OwnedBase exactBase, SolveControl control, Skeleton channelDonors,
+                                  OwnedBase exactBase, SolveControl control, Skeleton channelDonors,
                                   RowParallel workers, RiverKinds.Land land) {
         Lattice lat = st.lattice;
         int n = lat.size;
@@ -1605,6 +1606,7 @@ public final class ChannelNetwork {
         double blocks = 0;
         java.util.function.LongConsumer scratch = bytes -> skeleton.grant.accept(skeleton.bytes() + bytes);
         if (land != null) giveKinds(land, workers, scratch);
+        PublicationProgress.report(approachControl, PublicationProgress.Step.CHANNELS, 1, 1);
         while (true) {
             var applied = applyCourses(workers, scratch, valley, null);
             if (applied.lost().isEmpty()) {
@@ -1685,6 +1687,11 @@ public final class ChannelNetwork {
 
             @Override public double seaLevel() { return state.seaLevel; }
 
+            @Override public double lake(double x, double z) {
+                int node = foreignLakeNode((int) Math.round(x), (int) Math.round(z), -1);
+                return node < 0 ? Double.NaN : state.lakeLevel[state.lakeId.get(node)];
+            }
+
             @Override public int waterTopY(double water) {
                 return state.q4Placement == null ? (int) Math.floor(water) : state.q4Placement.gate().quantizer().waterTopY(water);
             }
@@ -1713,8 +1720,9 @@ public final class ChannelNetwork {
                                               byte[] owned) {
         var rules = new CourseRules(params, state.lattice.spacing, state.epochRead == null ? new ReadParameters() : state.epochRead, valley);
         CourseJoins.Certificate check = (stream, rows, start) -> carriesApproach(stream, rows, start, owned);
-        var applied = RiverCourses.apply(this, rules, courseGround(owned), check, workers, scratch, approachControl);
-        if (applied.lost().isEmpty() && RiverPieces.TYPES.on()) RiverSteps.grade(this, state, rules, approachControl);
+        var ground = courseGround(owned);
+        var applied = RiverCourses.apply(this, rules, ground, check, workers, scratch, approachControl);
+        if (applied.lost().isEmpty() && RiverPieces.TYPES.on()) RiverSteps.grade(this, state, ground, rules, approachControl);
         if (applied.lost().isEmpty()) smoothingRejections = applied.refused();
         return applied;
     }
@@ -2321,6 +2329,7 @@ public final class ChannelNetwork {
         Lattice grid = state.lattice;
         double u = (x - gridX) / grid.spacing, v = (z - gridZ) / grid.spacing;
         int col = (int) Math.floor(u), row = (int) Math.floor(v);
+        if (col < 0 || row < 0 || col >= grid.width - 1 || row >= grid.height - 1) return -1;
         int origin = row * grid.width + col;
         u -= col;
         v -= row;

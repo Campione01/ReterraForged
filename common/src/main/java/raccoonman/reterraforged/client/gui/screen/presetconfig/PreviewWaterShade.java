@@ -9,7 +9,9 @@ import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.RealisticFluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockSample;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelVectors;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.FilterMark;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.PreviewProjection;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.TileSource;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.WaterFootprint;
@@ -39,16 +41,27 @@ final class PreviewWaterShade implements FluvialResult.PreviewWater {
 	private final List<TileSource> tiles;
 	private final Runnable checkCurrent;
 	private final LongConsumer spend;
+	private final FilterMark.Divides divides;
 	private final WaterFootprint footprint = new WaterFootprint();
 	private final BlockSample sample = new BlockSample();
 	// Per island: its dry segments, and the channels drawn wider than one pixel at the step of the last call.
 	private final List<IslandCache> caches = new ArrayList<>();
 
 	PreviewWaterShade(List<RealisticFluvialOverlay.Island> islands, Runnable checkCurrent, LongConsumer spend) {
-		this(islands, islands.stream().map(island -> (TileSource) island.tiles()).toList(), checkCurrent, spend);
+		this(islands, checkCurrent, spend, FilterMark.Divide.NONE);
+	}
+
+	PreviewWaterShade(List<RealisticFluvialOverlay.Island> islands, Runnable checkCurrent, LongConsumer spend, FilterMark.Divides divides) {
+		this(islands, islands.stream().map(island -> (TileSource) island.tiles()).toList(), checkCurrent, spend, divides);
 	}
 
 	PreviewWaterShade(List<RealisticFluvialOverlay.Island> islands, List<TileSource> tiles, Runnable checkCurrent, LongConsumer spend) {
+		this(islands, tiles, checkCurrent, spend, FilterMark.Divide.NONE);
+	}
+
+	private PreviewWaterShade(List<RealisticFluvialOverlay.Island> islands, List<TileSource> tiles, Runnable checkCurrent, LongConsumer spend,
+			FilterMark.Divides divides) {
+		this.divides = divides;
 		if (tiles.size() != islands.size()) throw new IllegalArgumentException("One tile source per island");
 		this.islands = islands;
 		this.owners = new RealisticFluvialOverlay.IslandOwners(islands);
@@ -183,14 +196,16 @@ final class PreviewWaterShade implements FluvialResult.PreviewWater {
 	}
 
 	private boolean exact(int islandIndex, FluvialReader reader, int minX, int minZ, int maxX, int maxZ) {
+		var plan = this.islands.get(islandIndex).rills();
 		for (long z = minZ; z <= maxZ; z++) {
 			for (long x = minX; x <= maxX; x++) {
 				this.checkCurrent.run();
 				int bx = (int) x, bz = (int) z;
 				this.spend.accept(1L + indexedSegments(reader.vectors(), bx, bz));
-				// Inland water is decided before the reader's base-dependent bank/sea classification.
-				reader.sampleForClassification(bx, bz, reader.header().seaLevel, this.sample);
-				if (FluvialLandform.holdsWater(RealisticFluvialOverlay.landform(this.sample)) && !this.otherOwner(islandIndex, bx, bz)) return true;
+				reader.sampleForPlacement(bx, bz, PreviewProjection.flowBase(reader, bx, bz), this.sample, false, plan, this.divides);
+				var rill = this.sample.placedRill(plan, bx, bz);
+				boolean wet = rill != null ? rill.isWet() : FluvialLandform.holdsWater(RealisticFluvialOverlay.landform(this.sample));
+				if (wet && !this.otherOwner(islandIndex, bx, bz)) return true;
 			}
 		}
 		return false;
@@ -218,8 +233,8 @@ final class PreviewWaterShade implements FluvialResult.PreviewWater {
 		if (cache == null) {
 			ChannelVectors vectors = island.reader().vectors();
 			this.spend.accept(1L + vectors.streamCount + vectors.x.length);
-			boolean[] dry = dry(vectors);
-			cache = new IslandCache(vectors, dry, shownWidths(vectors, dry));
+			boolean[] dry = dry(vectors, this.checkCurrent);
+			cache = new IslandCache(vectors, dry, shownWidths(vectors, dry, this.checkCurrent));
 			this.caches.set(islandIndex, cache);
 		}
 		return cache;
@@ -363,12 +378,20 @@ final class PreviewWaterShade implements FluvialResult.PreviewWater {
 	}
 
 	static boolean[] dry(ChannelVectors v) {
+		return dry(v, () -> {});
+	}
+
+	static boolean[] dry(ChannelVectors v, Runnable checkCurrent) {
 		if (v.kind == null) return null;
 		boolean[] dry = null;
 		for (int s = 0; s < v.streamCount; s++) {
+			if ((s & 255) == 0) checkCurrent.run();
 			if (v.isDry(s)) {
 				if (dry == null) dry = new boolean[v.x.length];
-				for (int q = v.start[s]; q < v.start[s + 1]; q++) dry[q] = true;
+				for (int q = v.start[s]; q < v.start[s + 1]; q++) {
+					if ((q & 255) == 0) checkCurrent.run();
+					dry[q] = true;
+				}
 			}
 		}
 		return dry;
@@ -380,11 +403,16 @@ final class PreviewWaterShade implements FluvialResult.PreviewWater {
 	 * downstream along a stream or across a join; a stream whose receiver could not be ordered first keeps its own running maximum.
 	 */
 	static float[] shownWidths(ChannelVectors v, boolean[] dry) {
+		return shownWidths(v, dry, () -> {});
+	}
+
+	static float[] shownWidths(ChannelVectors v, boolean[] dry, Runnable checkCurrent) {
 		float[] shown = v.width.clone();
 		int[] joinVertex = new int[v.streamCount];
 		int[] pending = new int[v.streamCount];
 		for (int s = 0; s < v.streamCount; s++) {
-			joinVertex[s] = feeds(v, dry, s) ? joinVertex(v, s) : -1;
+			if ((s & 255) == 0) checkCurrent.run();
+			joinVertex[s] = feeds(v, dry, s) ? joinVertex(v, s, checkCurrent) : -1;
 			if (joinVertex[s] >= 0) pending[v.receiving[s]]++;
 		}
 		// What the tributaries ending on a vertex bring to it, filled as they finish.
@@ -393,11 +421,13 @@ final class PreviewWaterShade implements FluvialResult.PreviewWater {
 		int[] queue = new int[v.streamCount];
 		int head = 0, tail = 0;
 		for (int s = 0; s < v.streamCount; s++) {
+			if ((s & 255) == 0) checkCurrent.run();
 			if (pending[s] == 0) queue[tail++] = s;
 		}
 		while (head < tail) {
+			if ((head & 255) == 0) checkCurrent.run();
 			int s = queue[head++];
-			runningMaximum(v, shown, inflow, s);
+			runningMaximum(v, shown, inflow, s, checkCurrent);
 			done[s] = true;
 			if (joinVertex[s] >= 0) {
 				int q = joinVertex[s];
@@ -406,14 +436,16 @@ final class PreviewWaterShade implements FluvialResult.PreviewWater {
 			}
 		}
 		for (int s = 0; s < v.streamCount; s++) {
-			if (!done[s]) runningMaximum(v, shown, inflow, s);
+			if ((s & 255) == 0) checkCurrent.run();
+			if (!done[s]) runningMaximum(v, shown, inflow, s, checkCurrent);
 		}
 		return shown;
 	}
 
-	private static void runningMaximum(ChannelVectors v, float[] shown, float[] inflow, int s) {
+	private static void runningMaximum(ChannelVectors v, float[] shown, float[] inflow, int s, Runnable checkCurrent) {
 		float widest = 0.0F;
 		for (int q = v.start[s]; q < v.start[s + 1]; q++) {
+			if ((q & 255) == 0) checkCurrent.run();
 			widest = Math.max(widest, Math.max(shown[q], inflow[q]));
 			shown[q] = widest;
 		}
@@ -428,12 +460,13 @@ final class PreviewWaterShade implements FluvialResult.PreviewWater {
 	}
 
 	// The receiver's vertex a tributary ends on: the stored form keeps it, so its last vertex is a copy of it; the nearest otherwise.
-	private static int joinVertex(ChannelVectors v, int s) {
+	private static int joinVertex(ChannelVectors v, int s, Runnable checkCurrent) {
 		int r = v.receiving[s];
 		int last = v.start[s + 1] - 1;
 		int nearest = -1;
 		double best = Double.POSITIVE_INFINITY;
 		for (int q = v.start[r]; q < v.start[r + 1]; q++) {
+			if ((q & 255) == 0) checkCurrent.run();
 			double dx = v.x[q] - v.x[last], dz = v.z[q] - v.z[last];
 			double d = dx * dx + dz * dz;
 			if (d < best) {

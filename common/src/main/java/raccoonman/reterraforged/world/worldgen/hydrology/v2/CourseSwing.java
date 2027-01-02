@@ -257,10 +257,19 @@ final class CourseSwing {
             if (fixed.get(i)) fit[i] = 0;
             else if (touched.get(i) && banks.check(valley[i], line, i) != null) limit(fit, i, 0, 3.5);
         }
-        for (int i = 1; i < last; i++) {
-            if (fit[i] == 1) continue;
-            line[X][i] = start[X][i] + (line[X][i] - start[X][i]) * fit[i];
-            line[Z][i] = start[Z][i] + (line[Z][i] - start[Z][i]) * fit[i];
+        double[] x = line[X].clone(), z = line[Z].clone();
+        for (boolean folded = true; folded;) {
+            for (int i = 1; i < last; i++) {
+                line[X][i] = fit[i] == 1 ? x[i] : start[X][i] + (x[i] - start[X][i]) * fit[i];
+                line[Z][i] = fit[i] == 1 ? z[i] : start[Z][i] + (z[i] - start[Z][i]) * fit[i];
+            }
+            folded = false;
+            // Each round gives one more station back for good.
+            for (int i = 1; i < last; i++) {
+                if (!(fit[i] > 0) || !CourseShoulders.folds(line[X], line[Z], start[X], start[Z], i, arc, width[i])) continue;
+                limit(fit, i, 0, 3.5);
+                folded = true;
+            }
         }
     }
 
@@ -291,9 +300,10 @@ final class CourseSwing {
         }
     }
 
-    /** Move the shoulders with an over-tight crown, alternating downstream and upstream. */
+    /** Move the shoulders with an over-tight crown, alternating downstream and upstream. A held station keeps its place and its
+     * direction, so it cuts a shoulder short: the crown moves as much less as the rest of the shoulder can carry. */
     private void round(double[] radius) {
-        double[] x = line[X], z = line[Z];
+        double[] x = line[X], z = line[Z], beforeX = x.clone(), beforeZ = z.clone();
         for (int pass = 0; pass < 4; pass++) {
             double[] s = ChannelNetwork.arc(line);
             for (int j = 1; j < last; j++) {
@@ -309,9 +319,23 @@ final class CourseSwing {
                 if (k * r <= 1) continue;
                 double dx = x[b] - x[a], dz = z[b] - z[a];
                 double h = (dx * (z[i] - z[a]) - dz * (x[i] - x[a])) / (dx * dx + dz * dz);
-                double shift = h * (1 - 1 / (k * r));
-                translate(i, dz * shift, -dx * shift, span * 1.8, s);
+                double reach = span * 1.8;
+                double room = Math.min(s[i] - s[fixed.previousSetBit(i)], s[fixed.nextSetBit(i)] - s[i]);
+                double shift = h * (1 - 1 / (k * r)) * Planform.smooth(room / reach);
+                translate(i, dz * shift, -dx * shift, reach, s);
             }
+        }
+        // The crowns of all passes add up. Beside a held station their sum may turn the line no faster than half of a bend of the
+        // radius that they make room for.
+        for (int i = 1; i < last; i++) {
+            if (fixed.get(i)) continue;
+            double dx = x[i] - beforeX[i], dz = z[i] - beforeZ[i], move = Math.sqrt(dx * dx + dz * dz);
+            if (move == 0) continue;
+            double room = Math.min(arc[i] - arc[fixed.previousSetBit(i)], arc[fixed.nextSetBit(i)] - arc[i]);
+            double most = room * room / (4 * Math.max(radius[i], 3.1 * Math.max(width[i], line[WIDTH][i])));
+            double share = most / Math.sqrt(move * move + most * most);
+            x[i] = beforeX[i] + share * dx;
+            z[i] = beforeZ[i] + share * dz;
         }
     }
 

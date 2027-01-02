@@ -324,7 +324,7 @@ class FluvialSurfaceRuleTest {
 		var biomes = biomes(List.of(Biomes.PLAINS, Biomes.DESERT, Biomes.WOODED_BADLANDS, Biomes.SNOWY_BEACH));
 		var chunk = new ProtoChunk(new ChunkPos(0, 0), UpgradeData.EMPTY, LevelHeightAccessor.create(-64, 384), biomes, null);
 		var stone = Blocks.STONE.defaultBlockState();
-		var facts = new FluvialWaterPlacement.BedFacts(chunk.getPos(), new RealisticFluvialOverlay(List.of(), UNITS));
+		var facts = new FluvialWaterPlacement.BedFacts(chunk.getPos(), new RealisticFluvialOverlay(List.of(), UNITS), LEVELS.waterY);
 		var plan = new WaterPlan(0, 0);
 		for (int x = 0; x < 2; x++) {
 			int column = WaterPlan.column(x, 0);
@@ -377,7 +377,7 @@ class FluvialSurfaceRuleTest {
 		};
 		var chunk = new ProtoChunk(new ChunkPos(X >> 4, z >> 4), UpgradeData.EMPTY, LevelHeightAccessor.create(-64, 384), biomes, null);
 		var stone = Blocks.STONE.defaultBlockState();
-		var facts = new FluvialWaterPlacement.BedFacts(chunk.getPos(), overlay);
+		var facts = new FluvialWaterPlacement.BedFacts(chunk.getPos(), overlay, LEVELS.waterY);
 		var plan = new WaterPlan(X, z & ~15);
 		for (int i = 0; i < rows.size(); i++) {
 			var row = rows.get(i);
@@ -441,7 +441,7 @@ class FluvialSurfaceRuleTest {
 				}
 				var biome = biomes.getHolderOrThrow(keys.get(i));
 				FluvialWaterPlacement.apply(chunk, new BiomeManager((x, y, atZ) -> biome, 0L), plan, stone,
-					new FluvialWaterPlacement.BedFacts(chunk.getPos(), overlay));
+					new FluvialWaterPlacement.BedFacts(chunk.getPos(), overlay, LEVELS.waterY));
 				String where = keys.get(i) + (stored ? "" : " in a landmass stored without the rule");
 				assertSame(stored ? beds.get(i) : Blocks.GRAVEL, chunk.getBlockState(new BlockPos(X, 80, z)).getBlock(), where);
 				assertSame(Blocks.GRAVEL, chunk.getBlockState(new BlockPos(X + 1, 80, z)).getBlock(), "the lake in " + where);

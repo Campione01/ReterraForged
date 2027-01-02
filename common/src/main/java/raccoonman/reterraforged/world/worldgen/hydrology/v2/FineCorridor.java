@@ -9,14 +9,6 @@ import static raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contrac
 public final class FineCorridor {
     private FineCorridor() {}
 
-    /** Native candidates use distinct owned supports and at most coarse / 2 sections. */
-    public static long aprioriCorridorBytes(int ownedLeaves, AdaptiveDrainage.Profile profile) {
-        long directory = AdaptiveFacts.listBytes(ownedLeaves);
-        int stations = Math.addExact(1, profile.coarse() / 2);
-        long span = Span.storageBytes(Math.multiplyExact(stations, Span.STRIDE), Math.subtractExact(stations, 1));
-        return Math.addExact(directory, Math.multiplyExact(ownedLeaves, span));
-    }
-
     /** The immutable list and published spans, after the network has selected the used corridors. */
     public static long actualCorridorBytes(List<Span> corridors) {
         long bytes = AdaptiveFacts.listBytes(corridors.size());

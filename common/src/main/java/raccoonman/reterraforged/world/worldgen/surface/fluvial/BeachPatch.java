@@ -5,6 +5,8 @@ import java.util.BitSet;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.ColumnClass;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverDeposit;
 
 /** Only level patches connected to the wetted edge can replace the bank's soil. */
 public final class BeachPatch {
@@ -34,6 +36,10 @@ public final class BeachPatch {
 			int stop = end;
 			while (next < stop) {
 				int p = queue[next++];
+				if (levels.beachTurf && RiverDeposit.guest(cells[p].fluvialReach)) {
+					behind(cells, p, side, 1, p % side);
+					behind(cells, p, 1, side, p / side);
+				}
 				this.proposed.clear(p, p + 2);
 				this.proposed.clear(p + side, p + side + 2);
 				if (step == 11) continue;
@@ -48,6 +54,37 @@ public final class BeachPatch {
 			}
 		}
 		for (int p = this.proposed.nextSetBit(0); p >= 0; p = this.proposed.nextSetBit(p + 1)) WetBed.keepSoil(cells[p]);
+	}
+
+	// Only accepted 2x2 squares can leave a grass line between their sand and the six-block flood limit.
+	private static void behind(Cell[] cells, int p, int along, int across, int coordinate) {
+		int side = Math.max(along, across);
+		if (coordinate >= 3) {
+			strip(cells, p, -across);
+			strip(cells, p + along, -across);
+		}
+		if (coordinate + 4 < side) {
+			strip(cells, p + across, across);
+			strip(cells, p + across + along, across);
+		}
+	}
+
+	private static void strip(Cell[] cells, int edge, int step) {
+		Cell first = cells[edge + step];
+		if (!soil(first, ColumnClass.BAND_FLOODED)) return;
+		int angle = Math.abs((first.fluvialReach & RiverDeposit.AXIS) - 4);
+		if (Math.abs(step) == 1 ? angle > 2 : angle < 2) return;
+		Cell second = cells[edge + step * 2];
+		if (soil(second, ColumnClass.BAND_FLOODED)) {
+			if (!soil(cells[edge + step * 3], ColumnClass.BAND_BANK)) return;
+			WetBed.localSoil(second);
+		} else if (!soil(second, ColumnClass.BAND_BANK)) return;
+		WetBed.localSoil(first);
+	}
+
+	private static boolean soil(Cell c, int band) {
+		return ColumnClass.band(c.fluvialClass) == band && RiverDeposit.guest(c.fluvialReach)
+			&& RiverCover.bank(c) == RiverCover.Bank.SOIL;
 	}
 
 	private static int level(Cell c, Levels levels) {

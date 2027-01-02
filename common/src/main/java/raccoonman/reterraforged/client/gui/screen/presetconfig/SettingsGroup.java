@@ -49,32 +49,48 @@ abstract class SettingsGroup {
 	void biomeModsShown(boolean shown) {
 	}
 
+	/**
+	 * A slider from {@code min} to {@code max}, or up to {@code now} where a file has more. For a setting that also takes less than
+	 * {@code min}, {@link Slider#covering} says from where on.
+	 */
 	protected final Slider whole(int now, int min, int max, String name, Change change, IntConsumer write) {
 		return PresetWidgets.createIntSlider(now, min, max, name, (slider, value) -> {
 			write.accept((int) slider.scaleValue(value));
 			this.editor.changed(change);
 			return value;
-		});
+		}).covering(now, min);
 	}
 
+	/** As {@link #whole}. */
 	protected final Slider real(float now, float min, float max, String name, Change change, FloatConsumer write) {
 		return PresetWidgets.createFloatSlider(now, min, max, name, (slider, value) -> {
 			write.accept((float) slider.scaleValue(value));
 			this.editor.changed(change);
 			return value;
-		});
+		}).covering(now, min);
 	}
 
-	/** A slider that stops at the multiples of a step. It writes and reports only another value than {@code setting} has. */
+	/** A slider that stops at the multiples of a step, one of them for an arrow key. It writes and reports only another value than {@code setting} has. */
 	protected final Slider stepped(DoubleSupplier setting, float min, float max, int stepsToOne, String name, Change change, FloatConsumer write) {
-		return PresetWidgets.createFloatSlider((float) setting.getAsDouble(), min, max, name, (slider, value) -> {
-			float stop = Math.round(slider.scaleValue(value) * stepsToOne) / (float) stepsToOne;
+		return PresetWidgets.createFloatSlider((float) setting.getAsDouble(), min, max, name, this.steps(setting, stepsToOne, change, write))
+			.covering((float) setting.getAsDouble(), min).stepsOf(1.0F / stepsToOne);
+	}
+
+	/** The same with two decimals, for steps of a hundredth or more. */
+	protected final Slider hundredths(DoubleSupplier setting, float min, float max, int stepsToOne, String name, Change change, FloatConsumer write) {
+		return PresetWidgets.createHundredthsSlider((float) setting.getAsDouble(), min, max, name, this.steps(setting, stepsToOne, change, write)).stepsOf(1.0F / stepsToOne);
+	}
+
+	private Slider.Callback steps(DoubleSupplier setting, int stepsToOne, Change change, FloatConsumer write) {
+		return (slider, value) -> {
+			// The end can be a value of a file between two steps.
+			float stop = value >= 1.0D ? (float) slider.getMax() : Math.min((float) slider.getMax(), Math.round(slider.scaleValue(value) * stepsToOne) / (float) stepsToOne);
 			if (stop != (float) setting.getAsDouble()) {
 				write.accept(stop);
 				this.editor.changed(change);
 			}
 			return slider.getSliderValue(stop);
-		});
+		};
 	}
 
 	protected final CycleButton<Boolean> toggle(boolean now, String name, Change change, Consumer<Boolean> write) {

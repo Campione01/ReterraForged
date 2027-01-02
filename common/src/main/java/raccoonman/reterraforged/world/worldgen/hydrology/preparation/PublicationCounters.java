@@ -20,7 +20,6 @@ final class PublicationCounters {
 	}
 
 	static final class Phase {
-		long consumedTiles;
 		long requests, hits, sparseHits, finiteHits, misses, generated, pageAllocations, distinctTiles, uncertified, candidates;
 		double wallSeconds, cpuSeconds, coordinatorCpuSeconds, generationCpuSeconds, generationWallSeconds;
 	}

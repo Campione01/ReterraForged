@@ -76,6 +76,52 @@ class VolcanoPopulatorTest {
 	}
 
 	@Test
+	void theRegionalWaterReserveFollowsTheLongAndShortSidesOfTheRim() {
+		var regions = regions();
+		var settings = TestContexts.preset().terrain().volcano;
+		settings.horizontalScale = 1;
+		var placement = new VolcanoPopulator.Placement(regions, BLOCKS_PER_UNIT, WORLD_TOP, true);
+		var cone = new VolcanoPopulator(new Seed(SEED), config(), LEVELS, settings, placement);
+		Cell site = new Cell();
+		regions.apply(site, 0, 0);
+		float x = site.terrainRegionCenterX, z = site.terrainRegionCenterZ;
+		float width = REGION_BLOCKS * Math.min(1F, 1.4F * regions.distanceToNextSite(x, z));
+		assertEquals(TerrainType.VOLCANO_PIPE, sample(cone, site, 0, 0).terrain);
+		float edge = .15F * width + 2;
+		boolean longer = false, shorter = false;
+		for (int i = 0; i < 32; i++) {
+			float dx = (float) Math.cos(i * Math.PI / 16), dz = (float) Math.sin(i * Math.PI / 16);
+			longer |= cone.reserves(x, z, dx * (edge + 1), dz * (edge + 1), width, 0);
+			shorter |= !cone.reserves(x, z, dx * (edge - 1), dz * (edge - 1), width, 0);
+			assertTrue(cone.reserves(x, z, dx * width * .09F, dz * width * .09F, width, 0));
+		}
+		assertTrue(longer && shorter);
+	}
+
+	@Test
+	void theCentredFlankDoesNotGainAnIndependentBandAtTheScaleThreshold() {
+		var settings = TestContexts.preset().terrain().volcano;
+		settings.horizontalScale = 2.0F;
+		var regions = regions();
+		// Neither scale adds a lowland octave. Every part of the cone must agree.
+		for (float global : new float[] {0.50F, 0.53F}) {
+			var placement = new VolcanoPopulator.Placement(regions, global, WORLD_TOP);
+			var on = VolcanoPopulator.make(new Seed(SEED), config(), LEVELS, settings, placement, true);
+			var off = VolcanoPopulator.make(new Seed(SEED), config(), LEVELS, settings, placement, false);
+			for (Cell site : sites(regions)) {
+				for (int distance = 0; distance <= REGION_BLOCKS / 2; distance += 8) {
+					float x = (site.terrainRegionCenterX + distance) / global;
+					float z = site.terrainRegionCenterZ / global;
+					off.apply(site, x, z);
+					float height = site.height;
+					on.apply(site, x, z);
+					assertEquals(height, site.height);
+				}
+			}
+		}
+	}
+
+	@Test
 	void theThreeScalesActOnTheVolcano() {
 		RegionModule regions = regions();
 		VolcanoPopulator designed = volcano(regions, (settings) -> {}, WORLD_TOP);

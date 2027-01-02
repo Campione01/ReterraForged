@@ -43,7 +43,10 @@ import raccoonman.reterraforged.world.worldgen.structure.rule.StructureRule;
 /**
  * {@code rulesVersion} says which rules the world of this preset follows; {@link WorldRules} has the numbers and how a rule asks.
  */
-public record Preset(WorldSettings world, SurfaceSettings surface, CaveSettings caves, ClimateSettings climate, TerrainSettings terrain, IslandSettings island, FakeWaterBiomeSettings fakeWaterBiomes, RiverSettings rivers, FilterSettings filters, StructureSettings structures, MiscellaneousSettings miscellaneous, FluvialErosionSettings fluvialErosion, Map<ResourceLocation, OverworldTerrainOverride> overworldTerrainOverrides, int rulesVersion, BiomeSettings biomes) {
+public record Preset(WorldSettings world, SurfaceSettings surface, CaveSettings caves, ClimateSettings climate, TerrainSettings terrain, IslandSettings island,
+		FakeWaterBiomeSettings fakeWaterBiomes, RiverSettings rivers, FilterSettings filters, StructureSettings structures, MiscellaneousSettings miscellaneous,
+		FluvialErosionSettings fluvialErosion, Map<ResourceLocation, OverworldTerrainOverride> overworldTerrainOverrides, int rulesVersion, BiomeSettings biomes,
+		GlacierSettings glaciers) {
 	// Preserve the original field group and its JSON field order.
 	private static final MapCodec<Preset> BASE_CODEC = RecordCodecBuilder.mapCodec(instance -> instance.group(
 		WorldSettings.CODEC.fieldOf("world").forGetter(Preset::world),
@@ -66,7 +69,8 @@ public record Preset(WorldSettings world, SurfaceSettings surface, CaveSettings 
 		Codec.unboundedMap(ResourceLocation.CODEC, OverworldTerrainOverride.CODEC)
 			.optionalFieldOf("overworldTerrainOverrides", Map.of()).forGetter(Preset::overworldTerrainOverrides),
 		PresetCodecs.omittedAtDefault(WorldRules.CODEC, WorldRules.KEY, WorldRules.ORIGINAL).forGetter(Preset::rulesVersion),
-		BiomeSettings.FIELD.forGetter(Preset::biomes)
+		BiomeSettings.FIELD.forGetter(Preset::biomes),
+		GlacierSettings.FIELD.forGetter(Preset::glaciers)
 	).apply(instance, Preset::withExtraSettings)).validate(preset ->
 		preset.rulesVersion != WorldRules.EXTRA_AIR && (preset.world.properties.airSections != 0 || preset.world.properties.heightReference != 0)
 			? DataResult.error(() -> "Height options require world rules " + WorldRules.EXTRA_AIR)
@@ -83,20 +87,60 @@ public record Preset(WorldSettings world, SurfaceSettings surface, CaveSettings 
 		this(world, surface, caves, climate, terrain, island, fakeWaterBiomes, rivers, filters, structures, miscellaneous, fluvialErosion, Map.of(), WorldRules.ORIGINAL, new BiomeSettings());
 	}
 
+	/** Constructor used by add-ons compiled before the glacier group. */
+	@Deprecated
+	public Preset(WorldSettings world, SurfaceSettings surface, CaveSettings caves, ClimateSettings climate, TerrainSettings terrain, IslandSettings island,
+			FakeWaterBiomeSettings fakeWaterBiomes, RiverSettings rivers, FilterSettings filters, StructureSettings structures, MiscellaneousSettings miscellaneous,
+			FluvialErosionSettings fluvialErosion, Map<ResourceLocation, OverworldTerrainOverride> overrides, int rulesVersion, BiomeSettings biomes) {
+		this(world, surface, caves, climate, terrain, island, fakeWaterBiomes, rivers, filters, structures, miscellaneous, fluvialErosion, overrides, rulesVersion, biomes, new GlacierSettings());
+	}
+
 	public Preset {
 		overworldTerrainOverrides = Collections.unmodifiableMap(new TreeMap<>(overworldTerrainOverrides));
 	}
 
 	public Preset withOverworldTerrainOverrides(Map<ResourceLocation, OverworldTerrainOverride> overrides) {
-		return this.withExtraSettings(this.fluvialErosion, overrides, this.rulesVersion, this.biomes);
+		return this.withExtraSettings(this.fluvialErosion, overrides, this.rulesVersion, this.biomes, this.glaciers);
 	}
 
 	public Preset withFluvialErosion(FluvialErosionSettings settings) {
-		return this.withExtraSettings(settings, this.overworldTerrainOverrides, this.rulesVersion, this.biomes);
+		return this.withExtraSettings(settings, this.overworldTerrainOverrides, this.rulesVersion, this.biomes, this.glaciers);
 	}
 
 	public Preset withBiomes(BiomeSettings settings) {
-		return this.withExtraSettings(this.fluvialErosion, this.overworldTerrainOverrides, this.rulesVersion, settings);
+		return this.withExtraSettings(this.fluvialErosion, this.overworldTerrainOverrides, this.rulesVersion, settings, this.glaciers);
+	}
+
+	public boolean waterfallsEnabled() {
+		return this.rulesVersion >= WorldRules.WATERFALLS && this.rivers.hydrologyMode == HydrologyMode.REALISTIC && this.rivers.waterfalls.enabled;
+	}
+
+	public boolean tallFallsEnabled() {
+		return this.waterfallsEnabled() && this.rivers.waterfalls.tallFalls;
+	}
+
+	public boolean glaciersEnabled() {
+		return this.rulesVersion >= WorldRules.GLACIERS && this.rivers.hydrologyMode == HydrologyMode.REALISTIC && this.glaciers.enabled;
+	}
+
+	public boolean flowPushesSwimmers() {
+		return this.rulesVersion >= WorldRules.FLOW_PUSHES_SWIMMERS && this.rivers.hydrologyMode == HydrologyMode.REALISTIC && this.rivers.flowPushesSwimmers;
+	}
+
+	public boolean quietFlowParticles() {
+		return this.rulesVersion >= WorldRules.QUIET_FLOW_PARTICLES && this.rivers.hydrologyMode == HydrologyMode.REALISTIC && this.rivers.quietFlowParticles;
+	}
+
+	public boolean stratovolcanoEnabled() {
+		return this.rulesVersion >= WorldRules.STRATOVOLCANOES && this.terrain.stratovolcano.enabled;
+	}
+
+	public boolean subOctaveDetailEnabled() {
+		return this.rulesVersion >= WorldRules.SUB_OCTAVE_DETAIL && this.terrain.subOctaveDetail;
+	}
+
+	public boolean fitVillageSlope() {
+		return this.rulesVersion >= WorldRules.FIT_VILLAGE_SLOPE && this.structures.fitVillageSlope;
 	}
 
 	/** Whether RTF shares the land of this world out among the biome mods, by {@link #biomes()} and in a climate sized to its continents. */
@@ -130,12 +174,28 @@ public record Preset(WorldSettings world, SurfaceSettings surface, CaveSettings 
 		world.properties.worldHeight = WorldHeight.get(world.properties);
 		world.properties.airSections = 0;
 		world.properties.heightReference = 0;
-		return new Preset(world, this.surface, this.caves, this.climate, this.terrain, this.island, this.fakeWaterBiomes, this.rivers,
-			this.filters, this.structures, this.miscellaneous, this.fluvialErosion, this.overworldTerrainOverrides, WorldRules.CURRENT, this.biomes);
+		var made = new Preset(world, this.surface, this.caves, this.climate, this.terrain.copy(), this.island, this.fakeWaterBiomes, this.rivers.copy(),
+			this.filters, this.structures.copy(), this.miscellaneous, this.fluvialErosion, this.overworldTerrainOverrides, WorldRules.CURRENT, this.biomes, this.glaciers.copy());
+		// Only the first promotion sets defaults. A saved current preset owns its choices, including omitted switches.
+		if (this.rulesVersion < WorldRules.STRATOVOLCANOES && made.terrain.stratovolcano.absent()) {
+			made.terrain.stratovolcano.enabled = true;
+		}
+		if (this.rulesVersion < WorldRules.WATERFALLS) {
+			made.rivers.waterfalls.enabled = true;
+			made.rivers.waterfalls.tallFalls = true;
+			made.rivers.flowPushesSwimmers = true;
+			made.rivers.quietFlowParticles = true;
+			made.glaciers.enabled = true;
+			made.glaciers.tunnels = true;
+			made.glaciers.meltwater = true;
+			made.terrain.subOctaveDetail = true;
+			made.structures.fitVillageSlope = true;
+		}
+		return made;
 	}
 
-	private Preset withExtraSettings(FluvialErosionSettings settings, Map<ResourceLocation, OverworldTerrainOverride> overrides, int rulesVersion, BiomeSettings biomes) {
-		return new Preset(this.world, this.surface, this.caves, this.climate, this.terrain, this.island, this.fakeWaterBiomes, this.rivers, this.filters, this.structures, this.miscellaneous, settings, overrides, rulesVersion, biomes);
+	private Preset withExtraSettings(FluvialErosionSettings settings, Map<ResourceLocation, OverworldTerrainOverride> overrides, int rulesVersion, BiomeSettings biomes, GlacierSettings glaciers) {
+		return new Preset(this.world, this.surface, this.caves, this.climate, this.terrain, this.island, this.fakeWaterBiomes, this.rivers, this.filters, this.structures, this.miscellaneous, settings, overrides, rulesVersion, biomes, glaciers);
 	}
 
 	private static MapCodec<FluvialErosionSettings> fluvialErosionField() {
@@ -152,7 +212,7 @@ public record Preset(WorldSettings world, SurfaceSettings surface, CaveSettings 
 	}
 	
 	public Preset copy() {
-		return new Preset(this.world.copy(), this.surface.copy(), this.caves.copy(), this.climate.copy(), this.terrain.copy(), this.island.copy(), this.fakeWaterBiomes.copy(), this.rivers.copy(), this.filters.copy(), this.structures.copy(), this.miscellaneous.copy(), this.fluvialErosion.copy(), this.overworldTerrainOverrides, this.rulesVersion, this.biomes.copy());
+		return new Preset(this.world.copy(), this.surface.copy(), this.caves.copy(), this.climate.copy(), this.terrain.copy(), this.island.copy(), this.fakeWaterBiomes.copy(), this.rivers.copy(), this.filters.copy(), this.structures.copy(), this.miscellaneous.copy(), this.fluvialErosion.copy(), this.overworldTerrainOverrides, this.rulesVersion, this.biomes.copy(), this.glaciers.copy());
 	}
 
 	@SuppressWarnings("unchecked")

@@ -288,6 +288,46 @@ class ErosionInputCacheTest {
     }
 
     @Test
+    void extendedMountainLeavesAndFourOctavesKeepTheMemoAndSegments() {
+        Warp source = (Warp) nativeSource();
+        Multiply height = (Multiply) source.input();
+        ShiftSeed shifted = (ShiftSeed) height.input1();
+        PerlinRidge ridge = (PerlinRidge) shifted.input();
+        Alpha alpha = (Alpha) height.input2();
+        Perlin layer = (Perlin) alpha.input();
+        Noise extended = new Warp(new Multiply(new ShiftSeed(new PerlinRidge(ridge.frequency(), 8, ridge.lacunarity(),
+            ridge.gain(), ridge.interpolation()), shifted.shift()), new Alpha(new Perlin(layer.seed(), layer.frequency(),
+            8, layer.lacunarity(), layer.gain(), layer.interpolation()), alpha.alpha())), source.domain());
+        var memo = assertInstanceOf(ErosionInputCache.class, Noises.cacheErosionInput(extended));
+        for (int count = 2; count <= 4; count++) {
+            var extendedGrid = new Erosion(memo, 17, count, 0.65F, 128.0F, 0.15F, 3.1F, 0.8F, Erosion.BlendMode.CONSTANT);
+            var oracle = original(extendedGrid, extended);
+            assertBits(oracle.compute(10, 10, 0), extendedGrid.compute(10, 10, 0));
+            assertBits(oracle.compute(10.125F, 10, 0), extendedGrid.compute(10.125F, 10, 0));
+            assertEquals(count, memo.threadStencils(count).length);
+        }
+    }
+
+    @Test
+    void rollingSitesMatchTheOriginalInEitherDirection() {
+        float[][] path = {{10, 10}, {40, 10}, {40, 43}, {0, 0}, {-128, -128}, {-126, -127}, {8, -260},
+            {128, 254}, {30_000_000, -29_999_998}, {10, 10}};
+        for (Erosion current : nativeErosions(42, false)) {
+            var oracle = original(current, ((ErosionInputCache) current.input()).source());
+            for (int i = 0; i < path.length * 2; i++) {
+                float[] point = path[i < path.length ? i : path.length * 2 - 1 - i];
+                assertBits(oracle.compute(point[0], point[1], i), current.compute(point[0], point[1], i));
+            }
+        }
+        var child = new Probe((x, z, seed) -> 0.25F);
+        var rolling = erosion(new ErosionInputCache(child));
+        rolling.compute(10, 10, 0);
+        assertEquals(51, child.calls.get());
+        rolling.compute(40, 10, 0);
+        assertEquals(51 + 1 + 5, child.calls.get(), "one query and one new strip of the second octave");
+    }
+
+    @Test
     void adjacentPointsReuseActualFiveByFiveSitesWithoutChangingOriginalErosion() {
         for (float childValue : new float[] {0.25F, -1.0F}) {
             Probe plain = new Probe((x, z, seed) -> childValue);

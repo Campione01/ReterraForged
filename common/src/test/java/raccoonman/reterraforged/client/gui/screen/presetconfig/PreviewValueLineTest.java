@@ -85,11 +85,17 @@ class PreviewValueLineTest {
 			assertEquals("平原 · 碎石坡 · (5, 7)", line(RenderMode.FLUVIAL_LANDFORM, 1, -Material.TALUS.code));
 			assertEquals("平原 · 湿地 · (5, 7)", line(RenderMode.FLUVIAL_LANDFORM, 1, -Material.WETLAND_MUD.code));
 			assertEquals("平原 · 古河道 · (5, 7)", line(RenderMode.FLUVIAL_LANDFORM, 1, -Material.DRY_PALEOCHANNEL.code));
-			assertEquals("平原 · 古河道 · (5, 7)", line(RenderMode.FLUVIAL_PALEOCHANNEL, 1, 0));
-			assertEquals("平原 · 河流 · (5, 7)", line(RenderMode.FLUVIAL_FLOW, RenderMode.flowChannel(4), 0));
-			assertEquals("平原 · 湖泊 · (5, 7)", line(RenderMode.FLUVIAL_FLOW, RenderMode.FLOW_LAKE, 0));
-			assertEquals("平原 · 湿地 · (5, 7)", line(RenderMode.FLUVIAL_FLOW, RenderMode.FLOW_WETLAND, 0));
-			assertEquals("平原 · 河口 · (5, 7)", line(RenderMode.FLUVIAL_FLOW, RenderMode.FLOW_OUTLET, 0));
+			assertEquals("平原 · 古河道 · (5, 7)", line(RenderMode.FLUVIAL_PALEOCHANNEL, 1, 1));
+			assertEquals(line(RenderMode.FLUVIAL_PALEOCHANNEL, 0, 0), line(RenderMode.FLUVIAL_PALEOCHANNEL, 1, 0), "a neighbouring sample paints this block");
+			int river = RenderMode.flowChannel(4);
+			assertEquals(line(RenderMode.FLUVIAL_FLOW, river, river), line(RenderMode.FLUVIAL_FLOW, RenderMode.FLOW_OUTLET, river));
+			assertEquals(line(RenderMode.FLUVIAL_FLOW, RenderMode.FLOW_OUTLET, RenderMode.FLOW_OUTLET), line(RenderMode.FLUVIAL_FLOW, river, RenderMode.FLOW_OUTLET));
+			assertEquals("平原 · 河流 · (5, 7)", line(RenderMode.FLUVIAL_FLOW, river, river));
+			assertEquals("平原 · 湖泊 · (5, 7)", line(RenderMode.FLUVIAL_FLOW, RenderMode.FLOW_LAKE, RenderMode.FLOW_LAKE));
+			assertEquals("平原 · 湿地 · (5, 7)", line(RenderMode.FLUVIAL_FLOW, RenderMode.FLOW_WETLAND, RenderMode.FLOW_WETLAND));
+			assertEquals("平原 · 河口 · (5, 7)", line(RenderMode.FLUVIAL_FLOW, RenderMode.FLOW_OUTLET, RenderMode.FLOW_OUTLET));
+			assertEquals("平原 · (5, 7)", line(RenderMode.FLUVIAL_FLOW, river, RenderMode.FLOW_LAND), "a line drawn over dry ground");
+			assertEquals("平原 · 河流 · (5, 7)", line(RenderMode.FLUVIAL_FLOW, RenderMode.FLOW_LAND, river), "a river too narrow for this scale");
 			for (RenderMode view : RenderMode.values()) {
 				if (!view.fluvialFacts()) continue;
 				assertEquals("平原 · (5, 7)", line(view, RenderMode.FLOW_LAND, 0), view + " where there is nothing");

@@ -88,6 +88,8 @@ public final class ErosionState {
     public FloorRecord floorRecord;
     Round6Contracts.DriverFields epochDrivers;
     EpochWriteMask epochWriteMask;
+    GlacierBasins glaciers;
+    double iceScale = 1;
     ChannelNetwork.Parameters placedChannelParameters;
     /** Gives the valley floors sides of their own. Null when they have the solver's own width on both sides. */
     public FloorShape.Rule floorRule;
@@ -109,6 +111,16 @@ public final class ErosionState {
     double adaptiveDatumScale = 1.0;
     private byte[] epochKinds;
     byte[] mouthKinds;
+    boolean tallFalls;
+    /** Blocks beside a lower river over which its reader takes the water out of a lake. */
+    double lakeStrip;
+
+    // Quick releases the mouth mask before drawing the courses and has no epoch reader.
+    public void beginCourses(byte[] kinds, ReadParameters read) {
+        mouthKinds = kinds;
+        tallFalls = FallRules.tall(read);
+        lakeStrip = read.lakeStrip;
+    }
 
     /** Borrow the same node classifications the delta writer uses, only while drawing the network. */
     public void mouthKinds(byte[] kinds) { mouthKinds = kinds; }

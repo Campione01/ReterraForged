@@ -40,6 +40,9 @@ final class EditorTabStandIn implements SettingsHost, HydrologyGroup.Computation
 			preset.fluvialErosion().fastMode = false;
 			preset.fluvialErosion().worldPolicy = FluvialWorldPolicy.PRECOMPUTED_SET_ONLY;
 			preset.fluvialErosion().maximumComputedIslands = 3;
+			preset.rivers().waterfalls.enabled = true;
+			preset.glaciers().enabled = true;
+			preset.terrain().stratovolcano.enabled = true;
 		},
 		preset -> {
 			preset.filters().erosion.phacelle = new FilterSettings.Phacelle();
@@ -48,7 +51,7 @@ final class EditorTabStandIn implements SettingsHost, HydrologyGroup.Computation
 			preset.fluvialErosion().exploreInFull = false;
 		});
 
-	final Preset preset = TestContexts.withRules(TestContexts.preset(), WorldRules.CURRENT).copy();
+	final Preset preset;
 	final List<Change> changes = new ArrayList<>();
 	/** What the editor keeps beside the preset. */
 	int timeBudgetSeconds;
@@ -60,8 +63,18 @@ final class EditorTabStandIn implements SettingsHost, HydrologyGroup.Computation
 	private final PreviewCacheClearing clearing = new PreviewCacheClearing(() -> new HydrologyPreviewCache.ClearResult(0L, 0, 0L, List.of()), Runnable::run, Runnable::run);
 
 	EditorTabStandIn(EditorTab tab, Consumer<Preset> state, EditorLayout layout) {
+		this(tab, in(state), layout);
+	}
+
+	private static Preset in(Consumer<Preset> state) {
+		Preset preset = TestContexts.withRules(TestContexts.preset(), WorldRules.CURRENT).copy();
+		state.accept(preset);
+		return preset;
+	}
+
+	EditorTabStandIn(EditorTab tab, Preset preset, EditorLayout layout) {
+		this.preset = preset;
 		this.layout = layout;
-		state.accept(this.preset);
 		this.groups.addAll(SettingsPanel.settings(tab, this, this, new HydrologyModeGroup(this, () -> { }),
 			biomes -> biomes.readMods(SixBiomeMods.all(), TestFonts.fixedWidth())));
 		this.groups.forEach(SettingsGroup::update);

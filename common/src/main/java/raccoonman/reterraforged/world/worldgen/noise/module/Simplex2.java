@@ -10,7 +10,7 @@ import raccoonman.reterraforged.world.worldgen.noise.function.Interpolation;
 public record Simplex2(float frequency, int octaves, float lacunarity, float gain, Interpolation interpolation, float min, float max) implements Noise {
 	public static final MapCodec<Simplex2> CODEC = RecordCodecBuilder.mapCodec(instance -> instance.group(
 		Codec.FLOAT.fieldOf("frequency").forGetter(Simplex2::frequency),
-		Codec.INT.fieldOf("octaves").forGetter(Simplex2::octaves),
+		OctaveCount.FIELD.forGetter(Simplex2::octaves),
 		Codec.FLOAT.fieldOf("lacunarity").forGetter(Simplex2::lacunarity),
 		Codec.FLOAT.fieldOf("gain").forGetter(Simplex2::gain),
 		Interpolation.CODEC.fieldOf("interpolation").forGetter(Simplex2::interpolation)

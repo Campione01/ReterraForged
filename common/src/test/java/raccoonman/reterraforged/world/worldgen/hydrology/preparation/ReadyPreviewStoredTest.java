@@ -12,6 +12,8 @@ import java.util.concurrent.Executors;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
@@ -31,8 +33,10 @@ import raccoonman.reterraforged.world.worldgen.hydrology.preparation.ReadyPrevie
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.ReadyPreviewBase.CoarsePoint;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.ReadyPreviewBase.Viewport;
 import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockSample;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelVectors;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ColumnClass;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.FilterMark;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverBandTest;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ReadParameters;
@@ -40,6 +44,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts.WetKind;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
 import raccoonman.reterraforged.world.worldgen.surface.fluvial.FluvialWaterPlanner;
+import raccoonman.reterraforged.world.worldgen.surface.fluvial.LakeDivideTest;
 import raccoonman.reterraforged.world.worldgen.surface.fluvial.WaterPlan;
 import raccoonman.reterraforged.world.worldgen.surface.fluvial.WaterSurfaceResolver;
 
@@ -47,6 +52,42 @@ final class ReadyPreviewStoredTest {
 	@BeforeAll
 	static void bootstrap() {
 		TestContexts.bootstrapMinecraft();
+	}
+
+	@Test
+	void flowWithoutGeometryUsesTheStoredOceanAndOnlyAsksForTerrainAtJoinedTips() {
+		var form = RiverBandTest.table(LakeDivideTest.shore(63));
+		var tile = form.tiles[0];
+		int sea = (16 + StoredForm.APRON_LO) * (StoredForm.EDGE + 1);
+		tile.flags[sea] |= StoredForm.OCEAN;
+		tile.zFinal[sea] = (short) (55 / StoredForm.Z_QUANTUM);
+		try (var reader = new FluvialReader(form)) {
+			var stored = new ReadyPreviewStored(new RealisticFluvialOverlay.Island(reader, -32, -32, 31, 31));
+			var point = new ReadyPreviewStored.Sample();
+			FilterMark.Divides incoming = (x, z, level) -> {
+				assertEquals(0, x);
+				assertTrue(z == 5 || z == 14);
+				assertEquals(100, level);
+				return FilterMark.Divide.on(z == 5 ? 99.75 : 100.25, level);
+			};
+			assertTrue(stored.sample(-16, -16, point, Double.NaN, incoming));
+			assertEquals(WetKind.SEA, point.wet);
+			assertEquals(63, point.water);
+			assertTrue(stored.sample(-16, -16, point, 55, incoming));
+			assertEquals(WetKind.SEA, point.wet);
+			assertEquals(55, point.height);
+			assertTrue(stored.sample(-15, -16, point, Double.NaN, incoming));
+			assertEquals(WetKind.DRY, point.wet);
+			for (int z : new int[]{5, 14}) {
+				var wet = z == 5 ? WetKind.LAKE : WetKind.DRY;
+				assertTrue(stored.sample(0, z, point, Double.NaN, incoming));
+				assertEquals(wet, point.wet);
+				assertTrue(stored.sample(0, z, point, z == 5 ? 99.75 : 100.25, (x, row, level) -> {
+					throw new AssertionError("geometry already sampled this tip");
+				}));
+				assertEquals(wet, point.wet);
+			}
+		}
 	}
 
 	@Test
@@ -95,13 +136,17 @@ final class ReadyPreviewStoredTest {
 		}
 	}
 
-	@Test
-	void aStoredRiverIslandIsDryInThePreview(@TempDir Path directory) throws Exception {
+	@ParameterizedTest
+	@ValueSource(booleans = {false, true})
+	void aStoredRiverIslandIsDryInThePreview(boolean moving, @TempDir Path directory) throws Exception {
 		var plain = RiverBandTest.straight(16);
 		java.util.Arrays.fill(plain.vectors.width, 20);
 		var h = plain.header;
 		var header = new StoredForm.Header(StoredForm.VERSION, h.originX, h.originZ, h.spacing, h.width, h.height, h.seaLevel, h.read);
 		var stored = RiverBandTest.table(new StoredForm(header, plain.tiles, plain.vectors));
+		// The original rectangular bar predates both the graded cover and the moving shores.
+		stored.header.read.variedBars = moving;
+		stored.header.read.softWaters = moving;
 		java.util.Arrays.fill(stored.vectors.table.islandHalf, (byte) 8);
 		java.util.Arrays.fill(stored.vectors.table.islandTop, (byte) 16);
 		var preset = TestContexts.preset();
@@ -115,13 +160,28 @@ final class ReadyPreviewStoredTest {
 			var preview = preview(terrain, store, raster, files, stored.header, units)) {
 			var point = new CoarsePoint();
 			assertTrue(preview.sampleCoarse(140, 200, point));
-			assertEquals(92.0, point.height());
+			if (!moving) assertEquals(92.0, point.height());
 			assertEquals(WetKind.DRY, point.wet());
 			assertTrue(Double.isNaN(point.water()));
 			assertEquals(ColumnClass.PLACE_BAR, ColumnClass.place(point.columnClass()));
 			assertTrue(preview.sampleFlow(140, 205, island -> null, point));
 			assertEquals(WetKind.RIVER, point.wet());
 			assertEquals(90.0, point.water());
+			try (var reader = new FluvialReader(stored)) {
+				var placed = new BlockSample();
+				for (int z = 195; z <= 205; z++) {
+					reader.sampleForPlacement(140, z, 92, placed);
+					assertTrue(preview.sampleCoarse(140, z, point));
+					assertEquals(placed.water, point.water());
+					if (Double.isFinite(placed.water)) {
+						assertEquals(WetKind.RIVER, point.wet());
+					} else {
+						assertEquals(WetKind.DRY, point.wet());
+						assertEquals(placed.height, point.height());
+						assertEquals(ColumnClass.PLACE_BAR, ColumnClass.place(point.columnClass()));
+					}
+				}
+			}
 		} finally {
 			terrain.close();
 		}

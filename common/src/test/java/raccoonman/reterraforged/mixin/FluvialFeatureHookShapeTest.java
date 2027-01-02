@@ -26,7 +26,7 @@ import net.minecraft.world.level.levelgen.feature.ConfiguredFeature;
 
 /**
  * The shape of the feature hook in MixinConfiguredFeature, read from its class file: one cancellable HEAD inject into
- * ConfiguredFeature.place with its parameters and a CallbackInfoReturnable; every feature is first tested against the five covered
+ * ConfiguredFeature.place with its parameters and a CallbackInfoReturnable; every feature is first tested against the seven covered
  * classes, then the level against the game's own, before anything else is read; FluvialFeatureGuard is reached only past a null check of the context's fluvial overlay; the
  * shadows name the record's real fields.
  */
@@ -86,12 +86,14 @@ class FluvialFeatureHookShapeTest {
 			}
 		}
 		assertTrue(firstTypeTest >= 0 && firstTypeTest < firstCall, "the feature's type is tested before any call");
-		// The five covered feature classes, each tested before any call (the guard never runs in the game for a class left out), then the game's own levels.
+		// The seven covered feature classes, each tested before any call (the guard never runs in the game for a class left out), then the game's own levels.
 		assertEquals(List.of(Type.getInternalName(net.minecraft.world.level.levelgen.feature.TreeFeature.class),
 			Type.getInternalName(net.minecraft.world.level.levelgen.feature.AbstractHugeMushroomFeature.class),
 			Type.getInternalName(net.minecraft.world.level.levelgen.feature.BlockBlobFeature.class),
 			Type.getInternalName(net.minecraft.world.level.levelgen.feature.UnderwaterMagmaFeature.class),
 			Type.getInternalName(net.minecraft.world.level.levelgen.feature.IcebergFeature.class),
+			Type.getInternalName(net.minecraft.world.level.levelgen.feature.LakeFeature.class),
+			Type.getInternalName(net.minecraft.world.level.levelgen.feature.SpringFeature.class),
 			Type.getInternalName(net.minecraft.server.level.WorldGenRegion.class), Type.getInternalName(net.minecraft.server.level.ServerLevel.class)), typesBeforeAnyCall);
 		assertTrue(overlay >= 0 && guard > overlay && refuse > guard, "FluvialFeatureGuard is reached only past the overlay null check");
 		// The features that are known by identity, before any call as well.
@@ -139,6 +141,105 @@ class FluvialFeatureHookShapeTest {
 			.findFirst().orElseThrow();
 		hook.setAccessible(true);
 		assertEquals(water, hook.invoke(new MixinWaterPlantFeature(), farView, net.minecraft.core.BlockPos.ZERO, original));
+	}
+
+	@Test
+	void simpleBlocksAreCheckedAtTheSurvivalCallAfterTheProviderDraw() throws Exception {
+		ClassNode mixin = FluvialCarverHookShapeTest.read("/raccoonman/reterraforged/mixin/MixinSimpleBlockFeature.class");
+		ClassNode game = FluvialCarverHookShapeTest.read("/net/minecraft/world/level/levelgen/feature/SimpleBlockFeature.class");
+		var targets = FluvialCarverHookShapeTest.find(mixin.visibleAnnotations, mixin.invisibleAnnotations, "Lorg/spongepowered/asm/mixin/Mixin;");
+		assertEquals(List.of(Type.getObjectType(game.name)), FluvialCarverHookShapeTest.value(targets, "value"));
+		var hook = mixin.methods.stream().filter(m -> m.name.equals("reterraforged$keepIceLakesClear")).findFirst().orElseThrow();
+		var wrap = FluvialCarverHookShapeTest.find(hook.visibleAnnotations, hook.invisibleAnnotations,
+			"Lcom/llamalad7/mixinextras/injector/wrapoperation/WrapOperation;");
+		assertEquals(0, FluvialCarverHookShapeTest.value(wrap, "require"));
+		assertEquals(0, FluvialCarverHookShapeTest.value(wrap, "expect"));
+		assertEquals(List.of("place"), FluvialCarverHookShapeTest.value(wrap, "method"));
+		var at = (AnnotationNode) ((List<?>) FluvialCarverHookShapeTest.value(wrap, "at")).get(0);
+		assertEquals("INVOKE", FluvialCarverHookShapeTest.value(at, "value"));
+		String target = (String) FluvialCarverHookShapeTest.value(at, "target");
+		assertEquals("Lnet/minecraft/world/level/block/state/BlockState;canSurvive(Lnet/minecraft/world/level/LevelReader;Lnet/minecraft/core/BlockPos;)Z", target);
+		assertEquals("(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/LevelReader;Lnet/minecraft/core/BlockPos;"
+			+ "Lcom/llamalad7/mixinextras/injector/wrapoperation/Operation;)Z", hook.desc);
+		var place = game.methods.stream().filter(m -> m.name.equals("place")).findFirst().orElseThrow();
+		int draws = 0, checks = 0;
+		for (var instruction : place.instructions) {
+			if (instruction instanceof MethodInsnNode call) {
+				if (call.name.equals("getState")) draws++;
+				if (target.equals("L" + call.owner + ";" + call.name + call.desc)) {
+					assertEquals(1, draws);
+					checks++;
+				}
+			}
+		}
+		assertEquals(1, checks);
+		var calls = Arrays.stream(hook.instructions.toArray()).filter(MethodInsnNode.class::isInstance).map(MethodInsnNode.class::cast)
+			.filter(m -> m.owner.equals(GUARD) || m.name.equals("call") || m.name.equals("getState") || m.name.equals("randomState"))
+			.map(m -> m.name).toList();
+		assertEquals(List.of("call", "aquaticPlant", "randomState", "iceLake", "refusesPlant"), calls);
+		try (var config = getClass().getResourceAsStream("/reterraforged-common.mixins.json")) {
+			assertTrue(new String(config.readAllBytes(), StandardCharsets.UTF_8).contains("\"MixinSimpleBlockFeature\""));
+		}
+	}
+
+	@Test
+	void aReplacedSimpleBlockPlacementLoadsAndReportsTheMissingCallOnce() throws Exception {
+		var game = FluvialCarverHookShapeTest.read("/net/minecraft/world/level/levelgen/feature/SimpleBlockFeature.class");
+		var place = game.methods.stream().filter(m -> m.name.equals("place")).findFirst().orElseThrow();
+		place.instructions.clear();
+		place.tryCatchBlocks.clear();
+		place.localVariables = null;
+		place.instructions.add(new org.objectweb.asm.tree.InsnNode(Opcodes.ICONST_0));
+		place.instructions.add(new org.objectweb.asm.tree.InsnNode(Opcodes.IRETURN));
+		var writer = new org.objectweb.asm.ClassWriter(org.objectweb.asm.ClassWriter.COMPUTE_MAXS);
+		game.accept(writer);
+		class Replacement extends ClassLoader {
+			Replacement() { super(FluvialFeatureHookShapeTest.class.getClassLoader()); }
+			Class<?> load(byte[] bytes) {
+				var type = defineClass(null, bytes, 0, bytes.length);
+				resolveClass(type);
+				return type;
+			}
+		}
+		assertEquals(game.name.replace('/', '.'), new Replacement().load(writer.toByteArray()).getName());
+
+		// Exercise the real return handler independently of the game launcher.
+		var mixin = FluvialCarverHookShapeTest.read("/raccoonman/reterraforged/mixin/MixinSimpleBlockFeature.class");
+		var handler = mixin.methods.stream().filter(m -> m.name.equals("reterraforged$reportMissingSurvival")).findFirst().orElseThrow();
+		var report = FluvialCarverHookShapeTest.find(handler.visibleAnnotations, handler.invisibleAnnotations,
+			"Lcom/llamalad7/mixinextras/injector/ModifyReturnValue;");
+		assertEquals(List.of("place"), FluvialCarverHookShapeTest.value(report, "method"));
+		assertEquals(0, FluvialCarverHookShapeTest.value(report, "require"));
+		var copy = new org.objectweb.asm.ClassWriter(0);
+		mixin.accept(copy);
+		var type = new Replacement().load(copy.toByteArray());
+		var constructor = type.getDeclaredConstructor();
+		constructor.setAccessible(true);
+		var instance = constructor.newInstance();
+		var returned = type.getDeclaredMethod(handler.name, boolean.class);
+		returned.setAccessible(true);
+		var warnings = new ArrayList<String>();
+		var logger = (org.apache.logging.log4j.core.Logger) org.apache.logging.log4j.LogManager.getLogger(type);
+		var previous = logger.getLevel();
+		var capture = new org.apache.logging.log4j.core.appender.AbstractAppender("IceLakeHook", null, null, true,
+				org.apache.logging.log4j.core.config.Property.EMPTY_ARRAY) {
+			@Override public void append(org.apache.logging.log4j.core.LogEvent event) {
+				warnings.add(event.getMessage().getFormattedMessage());
+			}
+		};
+		capture.start();
+		logger.addAppender(capture);
+		try {
+			logger.setLevel(org.apache.logging.log4j.Level.WARN);
+			assertEquals(false, returned.invoke(instance, false));
+			assertEquals(true, returned.invoke(instance, true));
+			assertEquals(1, warnings.size());
+			assertTrue(warnings.getFirst().contains("hook unavailable: ice lake plants -> SimpleBlockFeature.place"));
+		} finally {
+			logger.setLevel(previous);
+			logger.removeAppender(capture);
+			capture.stop();
+		}
 	}
 
 	// The water plants' hook: one wrap (MixinExtras WrapOperation, which chains with other mods' wraps where a redirect would conflict)

@@ -24,19 +24,29 @@ public class Levels {
 	public final boolean riverIceEdge;
 	public final boolean bankSoilDepth;
 	public final boolean barFront;
+	public final boolean beachTurf;
+	public final boolean coastalColumns;
+	public final boolean bankProfiles;
+	public final boolean craterFloor;
+	public final boolean waterfalls;
 
 	public Levels(Preset preset) {
 		this(preset.world().properties.terrainScaler(), preset.world().properties.seaLevel,
 			preset.rulesVersion() >= WorldRules.COAST_BY_WATER_LINE, preset.filters().erosion.isPhacelle(), BiomeTrials.of(preset),
-			preset.rulesVersion());
+			preset.rulesVersion(), preset.rulesVersion() >= WorldRules.BEACH_TURF && !preset.managesBiomes(), preset.waterfallsEnabled());
 	}
 
 	public Levels(int height, int seaLevel) {
-		this(height, seaLevel, false, false, BiomeTrials.NONE, WorldRules.ORIGINAL);
+		this(height, seaLevel, false, false, BiomeTrials.NONE, WorldRules.ORIGINAL, false, false);
 	}
 
 	private Levels(int height, int seaLevel, boolean coastByWaterLine, boolean protectValleySides, BiomeTrials biomeRules,
-			int rules) {
+			int rules, boolean beachTurf, boolean waterfalls) {
+		this.waterfalls = waterfalls;
+		this.beachTurf = beachTurf;
+		this.coastalColumns = rules >= WorldRules.COASTAL_COLUMNS;
+		this.bankProfiles = rules >= WorldRules.BANK_PROFILES;
+		this.craterFloor = rules >= WorldRules.CRATER_FLOOR;
 		this.riverFaceCover = rules >= WorldRules.RIVER_FACE_COVER;
 		this.riverIceEdge = rules >= WorldRules.RIVER_ICE_EDGE;
 		this.bankSoilDepth = rules >= WorldRules.BANK_SOIL_DEPTH;

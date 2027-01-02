@@ -253,14 +253,23 @@ public class AdaptiveFlowStorageTest {
         var bounds = new Bounds(WEST, NORTH, WEST + 4 * (LAST + 1), NORTH + 4);
         var domain = new AdaptiveDrainage.Domain(bounds, new AdaptiveDrainage.Profile(128, 32, 4), new Ridge(), 256);
         var surface = ridgeSurface();
-        var atShore = new java.util.ArrayList<Long>();
+        var atPack = new java.util.ArrayList<Long>();
         var atFinish = new java.util.ArrayList<Long>();
-        var adaptive = new AdaptiveEpochInput("ridge", domain, (state, topology) -> surface, null, 16,
-            (reader, state, control) -> {
-                assertTrue(state.openingNativeCover[center] > 0f);
-                atShore.add(ErosionSolver.publicationMaterial(state));
-                return null;
-            }, (form, state, control) -> {
+        var solving = new ErosionState[1];
+        var control = new SolveControl() {
+            @Override public boolean cancelled() { return false; }
+            @Override public void progress(String stage, double fraction) {
+                if (!stage.equals("stored form") || fraction != 1.0) return;
+                assertTrue(solving[0].openingNativeCover[center] > 0f);
+                atPack.add(ErosionSolver.publicationMaterial(solving[0]));
+            }
+        };
+        AdaptiveEpochInput.EpochSurface watched = (state, topology) -> {
+            solving[0] = state;
+            return surface;
+        };
+        var adaptive = new AdaptiveEpochInput("ridge", domain, watched, null, 16,
+            (form, state, solve) -> {
                 int offset = (width / 2 + StoredForm.APRON_LO) * (StoredForm.EDGE + 1);
                 assertEquals(255, Byte.toUnsignedInt(form.tiles[0].rock[offset]));
                 atFinish.add(ErosionSolver.publicationMaterial(state));
@@ -274,7 +283,7 @@ public class AdaptiveFlowStorageTest {
                 return BlockFacts.EMPTY;
             });
         var input = new HydrologyInput(0, 0, 8, width, width, 0, base, kinds, owned, driver, driver, p,
-            new ChannelNetwork.Parameters(), new ReadParameters(), SolveControl.NONE, null, HydrologyInput.BoundaryMode.OWNED_DIVIDE)
+            new ChannelNetwork.Parameters(), new ReadParameters(), control, null, HydrologyInput.BoundaryMode.OWNED_DIVIDE)
             .withDriverControls(new HydrologyInput.DriverControlSource(controls, "a".repeat(64))).withAdaptiveEpoch(adaptive);
         var detailed = HydrologySolver.solveDetailed(input, false);
         var published = HydrologySolver.solveForPublication(input);
@@ -285,9 +294,9 @@ public class AdaptiveFlowStorageTest {
         var cohesion = new SparseColumn(n, 0f);
         cohesion.set(center, 1f);
         long starts = RiverPieces.STARTS.on() ? detailed.state.starts.heldBytes(detailed.state.regions) : 0L;
-        assertEquals(4L * n + 2 * empty + starts, atShore.get(0) - atShore.get(1));
-        assertEquals(atShore.get(0), atFinish.get(0));
-        assertEquals(4L * n + 3 * empty + cohesion.retainedBytes(), atShore.get(1) - atFinish.get(1));
+        assertEquals(4L * n + 2 * empty + starts, atPack.get(0) - atPack.get(1));
+        assertEquals(atPack.get(0), atFinish.get(0));
+        assertEquals(4L * n + 3 * empty + cohesion.retainedBytes(), atPack.get(1) - atFinish.get(1));
         // Rock and rain are copies here and the alluvium stays, with single bits a node beside them.
         assertTrue(atFinish.get(1) >= 12L * n && atFinish.get(1) < 14L * n, atFinish::toString);
         assertTrue(detailed.solve.routing.retainedStackScratchBytes() > 0);

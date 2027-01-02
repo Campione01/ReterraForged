@@ -18,6 +18,11 @@ public record Smoothing(float smoothingRadius, float smoothingRate, Modifier mod
 		int radius = NoiseUtil.round(this.smoothingRadius + 0.5F);
 		float radiusSq = this.smoothingRadius * this.smoothingRadius;
 		
+		// For a three by three footprint the same three weights repeat in every cell.
+		// Keep the original margin, row order and additions, including zero-weight corners.
+		boolean square = radius >= 1 && radiusSq >= 2 && radiusSq < 4;
+		int reach = square ? 1 : radius;
+		float edge = 1.0F - 1.0F / radiusSq, corner = 1.0F - 2.0F / radiusSq;
 		int maxZ = cellMap.getBlockSize().total() - radius;
 		int maxX = cellMap.getBlockSize().total() - radius;
 		for (int z = radius; z < maxZ; ++z) {
@@ -26,8 +31,8 @@ public record Smoothing(float smoothingRadius, float smoothingRate, Modifier mod
 				if (!cell.erosionMask) {
 					float total = 0.0F;
 					float weights = 0.0F;
-					for (int dz = -radius; dz <= radius; ++dz) {
-						for (int dx = -radius; dx <= radius; ++dx) {
+					for (int dz = -reach; dz <= reach; ++dz) {
+						for (int dx = -reach; dx <= reach; ++dx) {
 							float dist2 = (float) (dx * dx + dz * dz);
 							if (dist2 <= radiusSq) {
 								int px = x + dx;
@@ -35,7 +40,7 @@ public record Smoothing(float smoothingRadius, float smoothingRate, Modifier mod
 								Cell neighbour = cellMap.getCellRaw(px, pz);
 								if (!neighbour.isAbsent()) {
 									float value = neighbour.height;
-									float weight = 1.0F - dist2 / radiusSq;
+									float weight = square ? (dist2 == 0 ? 1.0F : dist2 == 1 ? edge : corner) : 1.0F - dist2 / radiusSq;
 									total += value * weight;
 									weights += weight;
 								}

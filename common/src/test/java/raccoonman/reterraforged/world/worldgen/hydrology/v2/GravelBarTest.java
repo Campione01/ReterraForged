@@ -16,6 +16,64 @@ class GravelBarTest {
     }
 
     @Test
+    void aVotedFaceJustOutsideTheBankKeepsTheBarAttached() {
+        var table = form(false).vectors.table;
+        java.util.Arrays.fill(table.causes, (byte) (RiverTable.CAUSE_BAR | RiverTable.CAUSE_BAR << RiverTable.CAUSE_RIGHT_SHIFT));
+        java.util.Arrays.fill(table.barLeft, (byte) 59);
+        java.util.Arrays.fill(table.barRight, (byte) 59);
+        for (int side : new int[]{-1, 1}) {
+            for (int i = 0; i <= 7; i++) {
+                assertTrue(RiverSection.bar(table, 0, 5.963, 29.399, side * (29.488 - i), true));
+            }
+            assertFalse(RiverSection.bar(table, 0, 5.963, 29.399, side * 29.488, false));
+            assertFalse(RiverSection.bar(table, 0, 5.963, 29.399, side * 30.476, true));
+        }
+    }
+
+    @Test
+    void aTongueBetweenAttachedBarsCannotLeaveAOneBlockPool() {
+        var flat = GateFixtures.flatForm(0, null, 0, 0);
+        var line = new GateFixtures.Drawn().at(64, 512, 100, 100).at(928, 512, 100, 100);
+        var v = GateFixtures.drawnVectors(flat, line);
+        var table = RiverEdgesTest.meander(v.start, v.x, v.z);
+        java.util.Arrays.fill(table.causes, (byte) (RiverTable.CAUSE_BAR | RiverTable.CAUSE_BAR << RiverTable.CAUSE_RIGHT_SHIFT));
+        // A narrower row between two wide ones leaves a notch of water in the gravel.
+        for (int i = 0; i < table.rows(); i++) table.barLeft[i] = table.barRight[i] = (byte) (i % 5 == 0 ? 44 + i % 3 : 56);
+        try (var r = RiverEdgesTest.reader(RiverEdgesTest.river(flat, v, table), true, true)) {
+            var out = new BlockSample();
+            var probe = new BlockSample();
+            int filled = 0, flowing = 0;
+            for (int x = 120; x < 872; x++) for (int side : new int[]{-1, 1}) {
+                double bank = RiverEdges.atArc(r, 0, x - 64, probe).bank(side);
+                for (int d = (int) Math.ceil(bank) - 9; d <= Math.ceil(bank); d++) {
+                    int z = 512 + side * d;
+                    var raw = RiverChoice.face(r, 0, x, z, probe);
+                    if (raw != DepositEdge.Face.WATER && raw != DepositEdge.Face.SHOAL) continue;
+                    int wet = 0, bars = 0;
+                    for (int i = 0; i < 4; i++) {
+                        var face = RiverChoice.face(r, 0, x + FluvialReader.OFFSET_X[i], z + FluvialReader.OFFSET_Z[i], probe);
+                        if (face == DepositEdge.Face.BAR) bars++;
+                        else if (face != DepositEdge.Face.LAND) wet++;
+                    }
+                    r.sampleForPlacement(x, z, 100, out);
+                    double water = ChannelBanks.channelWater(r, x, z, probe, true);
+                    if (wet < 2 && bars > 0 && d <= bank + 1 && d >= bank - 8) {
+                        assertFalse(Double.isFinite(out.water));
+                        assertEquals(Double.NEGATIVE_INFINITY, water);
+                        assertEquals(ColumnClass.PLACE_BAR, ColumnClass.place(out.columnClass));
+                        filled++;
+                    } else {
+                        assertEquals(100, out.water);
+                        assertEquals(100, water);
+                        flowing++;
+                    }
+                }
+            }
+            assertTrue(filled > 0 && flowing > 0);
+        }
+    }
+
+    @Test
     void placementUsesTheMarkOnlyForTheSameLandmassAndStillSealsTheBar() {
         try (var open = new FluvialReader(form(false)); var blocked = new FluvialReader(form(true))) {
             var grid = new BarLinks(304, 288, 2);

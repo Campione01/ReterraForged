@@ -43,7 +43,7 @@ final class LakeMargin {
         double level = reader.v.lakeLevel[lake];
         double rise = Math.floor(sample.height) - Math.floor(level);
         if (rise < 0 || rise > 8) return 0;
-        boolean touches = sample.lake == lake && sample.floor == level;
+        boolean touches = sample.lake == lake && sample.floor == level && (!sample.openShore || sample.outline.beside());
         double distance = touches ? 1 : (hint >>> 16 & 255) * 0.125;
         double span = Math.sqrt(reader.v.lakeNodes[lake]) * reader.h.spacing;
         int seed = Float.floatToIntBits((float) level) ^ lake * 0x632be5ab;

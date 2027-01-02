@@ -13,6 +13,9 @@ import java.util.concurrent.CompletionException;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.LongConsumer;
+import java.util.function.Supplier;
+
+import com.google.common.base.Suppliers;
 
 import org.jetbrains.annotations.Nullable;
 
@@ -32,6 +35,7 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialPre
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialWorldPolicy;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialMarks;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.hydrology.FluvialInputFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.PresetFingerprints;
@@ -53,6 +57,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPrep
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationService;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockSample;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelVectors;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.FilterMark;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.WaterFootprint;
@@ -105,9 +110,10 @@ final class RealisticPreparation implements AutoCloseable {
 		}
 		var spawn = preset.world().properties;
 		boolean selected = spawn.spawnType == SpawnType.USER_SELECTED;
-		return new FluvialDraft(seed, FluvialInputFingerprint.from(preset).value(), FluvialInputFingerprint.settings(preset.fluvialErosion()).value(),
+		var inputs = FluvialInputFingerprint.forEditor(preset);
+		return new FluvialDraft(seed, inputs.input(), FluvialInputFingerprint.settings(preset.fluvialErosion()).value(),
 			selected ? spawn.spawnX : 0, selected ? spawn.spawnZ : 0, spawn.spawnType, islands(preset), preset.fluvialErosion().worldPolicy,
-			preset.fluvialErosion().fastMode, preset.rivers().rillsEnabled, options.timeBudgetSeconds(), PresetFingerprints.filters(preset.filters()));
+			preset.fluvialErosion().fastMode, preset.rivers().rillsEnabled, options.timeBudgetSeconds(), inputs.filter(), inputs.estimate());
 	}
 
 	/** The number of islands the service computes for this preset. */
@@ -146,14 +152,16 @@ final class RealisticPreparation implements AutoCloseable {
 				throw new CancellationException("The full-mode estimate was cancelled before it started");
 			}
 			try {
+				// Measure other programs over discovery, before predicting which islands can start.
+				OtherPrograms.share();
 				var request = FluvialPreparationRequest.forEditor(frozen, noises, seed, options);
-				var estimate = this.service().estimateEditorAdmission(request, cancelled, primary);
+				var estimate = this.service().estimateEditorAdmission(request, cancelled, primary, OtherPrograms::share);
 				if (estimate.isPresent() && estimate.get().time() == null) {
 					if (estimate.get().advice() != null) throw estimate.get().advice();
 					return Optional.<FluvialEstimateSession.Forecast>empty();
 				}
-				return estimate.map(each -> new FluvialEstimateSession.Forecast(each.time().totalWallSeconds(),
-					each.time().islands().size(), each.advice()));
+				return estimate.map(each -> new FluvialEstimateSession.Forecast(
+					each.time().totalWallSeconds(), each.time().islands().size(), each.advice()));
 			} catch (IOException failure) {
 				throw new CompletionException(failure);
 			}
@@ -238,6 +246,7 @@ final class RealisticPreparation implements AutoCloseable {
 		private final boolean verified;
 		private final @Nullable Preset frozenPreset;
 		private final @Nullable HolderGetter<Noise> frozenNoises;
+		private final Supplier<FilterMark.Divides> divides = Suppliers.memoize(this::incoming);
 		private final Set<SpawnType> automaticSpawns = EnumSet.noneOf(SpawnType.class);
 		private @Nullable FluvialDraft lastSpawnCheck;
 		private boolean lastSpawnAccepted;
@@ -353,7 +362,18 @@ final class RealisticPreparation implements AutoCloseable {
 		@Override
 		public PreviewWater previewWater(Runnable checkCurrent, LongConsumer spend) {
 			// Cache release leaves the readers usable. Each frame keeps its own scratch instead of waiting for another frame's lock.
-			return new PreviewWaterShade(this.opened.overlay().islands(), checkCurrent, spend);
+			return new PreviewWaterShade(this.opened.overlay().islands(), checkCurrent, spend, (x, z, level) -> this.divides.get().at(x, z, level));
+		}
+
+		// The first conditional lake tip needs the heightmap. Keep only its terrain sampler across strips and frames.
+		private FilterMark.Divides incoming() {
+			if (this.frozenPreset == null || this.frozenNoises == null) return FilterMark.Divide.NONE;
+			var terrain = GeneratorContext.makeUncached(this.frozenPreset, this.frozenNoises, this.identity.seed(), 3, 0, 2, null);
+			try {
+				return FluvialMarks.lakeDivides(terrain.generator.getHeightmap());
+			} finally {
+				terrain.close();
+			}
 		}
 
 		@Override

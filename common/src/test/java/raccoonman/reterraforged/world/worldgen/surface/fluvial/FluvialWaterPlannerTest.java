@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Test;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.ColumnClass;
 
 /** The water planner on hand-made halos: still water, an edge, a waterfall, bank sealing, the ring and the water rule. */
 class FluvialWaterPlannerTest {
@@ -60,6 +61,41 @@ class FluvialWaterPlannerTest {
 		}
 		assertEquals(read.size(), calls[0], "each column is sampled once");
 		return plan;
+	}
+
+	@Test
+	void lakeSourcesOnTheChunkEdgeKeepTheirGravelWetInFrost() {
+		Cell cell = new Cell();
+		for (boolean shared : new boolean[]{false, true}) {
+			FluvialWaterPlanner.ColumnSampler outlet = (x, z) -> {
+				cell.reset();
+				if (z < 2 || z >= 14) return cell;
+				boolean lake = x < 15 || x == 15 && (!shared || z < 8);
+				cell.fluvialLandform = lake ? FluvialLandform.LAKE : FluvialLandform.CHANNEL;
+				cell.fluvialFlags = Cell.RIVER_SURFACE;
+				cell.fluvialWaterLevel = height(x < 21 ? 100 : 99);
+				cell.height = height(x < 21 ? 99 : 98);
+				if (!lake && x < 21) {
+					cell.fluvialClass = (short) (ColumnClass.OPEN_WATER | (x > 15 ? ColumnClass.RUN : 0));
+				}
+				return cell;
+			};
+			FluvialWaterPlanner.Freezer frost = (x, y, z) -> true;
+			var rim = FluvialWaterPlanner.plan(LEVELS, outlet, 0, 0, frost);
+			var cold = FluvialWaterPlanner.plan(LEVELS, outlet, 16, 0, frost);
+			var warm = FluvialWaterPlanner.plan(LEVELS, outlet, 16, 0);
+			for (int z = 2; z < 14; z++) {
+				int source = 15 + 16 * z;
+				assertTrue(rim.keepsLiquid(source), "feeder at z=" + z);
+				assertEquals(WaterPlan.SOURCE, rim.profile(source)[0]);
+				assertEquals(WaterPlan.ICE, rim.profile(source - 1)[0]);
+				for (int dx = 0; dx < 5; dx++) {
+					int i = dx + 16 * z;
+					assertEquals(100, cold.waterTop(i));
+					assertEquals(warm.profile(i)[0], cold.profile(i)[0]);
+				}
+			}
+		}
 	}
 
 	@Test
@@ -226,6 +262,44 @@ class FluvialWaterPlannerTest {
 		// A column above the step keeps only its bed plug: its higher neighbour falls into it, which is the drop.
 		assertEquals(74, plan.sealBottom(col(11, 3)));
 		assertEquals(74, plan.sealTop(col(11, 3)));
+	}
+
+	@Test
+	void aShallowDiagonalBrookFeedsTheWholeFallAtAChunkCornerInFrost() {
+		Cell cell = new Cell();
+		FluvialWaterPlanner.ColumnSampler brook = (x, z) -> {
+			cell.reset();
+			if (x != z && x != z + 1) return cell;
+			int top = x < 16 ? 112 : 80;
+			cell.height = height(top - 1);
+			cell.fluvialWaterLevel = height(top);
+			cell.fluvialLandform = FluvialLandform.CHANNEL;
+			cell.fluvialFlags = Cell.RIVER_SURFACE;
+			cell.fluvialClass = (short) (ColumnClass.CHANNEL_FLOOR | ColumnClass.OPEN_WATER
+				| ColumnClass.of(ColumnClass.GRAIN_ROCK, ColumnClass.PLACE_POOL, 0, 0));
+			return cell;
+		};
+		FluvialWaterPlanner.Freezer frost = (x, y, z) -> true;
+		WaterPlan exit = FluvialWaterPlanner.plan(LEVELS, brook, 16, 16, frost);
+		WaterPlan jet = FluvialWaterPlanner.plan(LEVELS, brook, 16, 0, frost);
+		WaterPlan lip = FluvialWaterPlanner.plan(LEVELS, brook, 0, 0, frost);
+		assertEquals(FluvialWaterPlanner.plan(LEVELS, brook, 0, 0), lip);
+		assertEquals(FluvialWaterPlanner.plan(LEVELS, brook, 16, 0), jet);
+		assertEquals(FluvialWaterPlanner.plan(LEVELS, brook, 16, 16), exit);
+
+		assertEquals(WaterPlan.SOURCE, lip.profile(col(15, 14))[0]);
+		assertEquals(WaterColumnType.WATERFALL, lip.type(col(15, 15)));
+		assertEquals(112, lip.waterTop(col(15, 15)));
+		assertEquals(1, WaterPlan.level(lip.profile(col(15, 15))[0]));
+		int toe = col(0, 15);
+		assertEquals(80, jet.surface(toe));
+		assertEquals(112, jet.waterTop(toe));
+		byte[] sheet = jet.profile(toe);
+		assertEquals(2, WaterPlan.level(sheet[sheet.length - 1]));
+		for (int i = 1; i < sheet.length - 1; i++) assertEquals(WaterPlan.FALLING, sheet[i]);
+		assertEquals(WaterPlan.SOURCE, sheet[0]);
+		assertEquals(80, exit.waterTop(col(0, 0)));
+		assertEquals(WaterPlan.SOURCE, exit.profile(col(0, 0))[0]);
 	}
 
 	@Test

@@ -1,12 +1,11 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.v2;
 
 import java.util.Arrays;
-import java.util.function.Consumer;
 
 import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan;
 
 /** A small stream cuts into the hillside from its water, with no independent crown on either bank. */
-final class CreekSides implements Consumer<RillPlan.Column> {
+final class CreekSides implements RillPlan.IndexedVisitor {
     static final int REACH = 8;
     private static final int ROW = 32;
 
@@ -19,8 +18,9 @@ final class CreekSides implements Consumer<RillPlan.Column> {
 
     // Rills can lie outside the channel index. One range query supplies both the exact columns
     // and the dry sides of a row, including the water beyond either end and across chunk borders.
-    private final RillPlan.Column[] columns = new RillPlan.Column[ROW];
-    private RillPlan.Column[] wet = new RillPlan.Column[32];
+    // Exact row slots hold index + 1 (zero for absent). The apron needs only the indices of wet columns.
+    private final int[] columns = new int[ROW];
+    private int[] wet = new int[32];
     private int count;
     private RillPlan plan;
     private int first, row;
@@ -32,8 +32,20 @@ final class CreekSides implements Consumer<RillPlan.Column> {
         return plan == source && row == z && first == (x & -ROW);
     }
 
+    private int index(int x) {
+        return empty ? -1 : columns[x - first] - 1;
+    }
+
     RillPlan.Column at(int x) {
-        return empty ? null : columns[x - first];
+        int index = index(x);
+        return index < 0 ? null : plan.columns().get(index);
+    }
+
+    static boolean wetAt(BlockSample out, RillPlan plan, int x, int z) {
+        var banks = out.rillBanks;
+        if (banks == null || !banks.contains(plan, x, z)) return plan.mayWet(x, z, x, z);
+        int index = banks.index(x);
+        return index >= 0 && plan.wetAt(index);
     }
 
     private void read(RillPlan source, int x, int z) {
@@ -41,9 +53,8 @@ final class CreekSides implements Consumer<RillPlan.Column> {
         row = z;
         plan = source;
         empty = true;
-        Arrays.fill(wet, 0, count, null);
         count = 0;
-        source.visit(bound((long) first - REACH), bound((long) z - REACH),
+        source.visitIndexed(bound((long) first - REACH), bound((long) z - REACH),
             bound((long) first + ROW - 1 + REACH), bound((long) z + REACH), this);
     }
 
@@ -51,16 +62,16 @@ final class CreekSides implements Consumer<RillPlan.Column> {
         return Math.clamp(value, Integer.MIN_VALUE, Integer.MAX_VALUE);
     }
 
-    @Override public void accept(RillPlan.Column point) {
+    @Override public void accept(RillPlan source, int index) {
         if (empty) {
-            Arrays.fill(columns, null);
+            Arrays.fill(columns, 0);
             empty = false;
         }
-        int center = point.x() - first, dz = point.z() - row;
-        if (dz == 0 && center >= 0 && center < ROW) columns[center] = point;
-        if (!point.isWet()) return;
+        int center = source.xAt(index) - first;
+        if (source.zAt(index) == row && center >= 0 && center < ROW) columns[center] = index + 1;
+        if (!source.wetAt(index)) return;
         if (count == wet.length) wet = Arrays.copyOf(wet, count * 2);
-        wet[count++] = point;
+        wet[count++] = index;
     }
 
     // A new creek may drop several blocks while the valley still follows its source.
@@ -90,19 +101,20 @@ final class CreekSides implements Consumer<RillPlan.Column> {
         if (out.rillBanks == null) out.rillBanks = new CreekSides();
         CreekSides banks = out.rillBanks;
         if (!banks.contains(plan, x, z)) banks.read(plan, x, z);
-        if (banks.count == 0 || banks.columns[x - banks.first] != null) return surface;
+        if (banks.count == 0 || banks.index(x) >= 0) return surface;
         // Each water point has its own shoulder. Limit its cut before taking the lower
         // envelope, or a more distant point can abruptly remove the nearer one's slope.
         double top = surface;
         for (int i = 0; i < banks.count; i++) {
-            var point = banks.wet[i];
-            int dx = x - point.x(), dz = z - point.z(), squared = dx * dx + dz * dz;
+            int index = banks.wet[i], px = plan.xAt(index), pz = plan.zAt(index);
+            int dx = x - px, dz = z - pz, squared = dx * dx + dz * dz;
             if (squared >= REACH * REACH) continue;
+            int water = plan.waterAt(index);
             if (squared == 1) {
-                int rim = point.waterY() + (plan.usesSteps() && point.role() != RillPlan.Role.PLUNGE ? 0 : 1);
+                int rim = water + (plan.usesSteps() && plan.roleAt(index) != RillPlan.Role.PLUNGE ? 0 : 1);
                 out.bankFloor = Math.max(out.bankFloor, rim);
             }
-            top = Math.min(top, bank(surface + out.sideCut, point.waterY(), Math.sqrt(squared), point.x(), point.z()));
+            top = Math.min(top, bank(surface + out.sideCut, water, Math.sqrt(squared), px, pz));
         }
         top = Math.max(top, out.bankFloor);
         if (surface <= top || support <= 0 || out.entrenched >= 0) return surface;

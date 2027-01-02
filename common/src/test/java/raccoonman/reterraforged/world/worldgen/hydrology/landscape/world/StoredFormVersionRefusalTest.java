@@ -20,6 +20,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import raccoonman.reterraforged.world.worldgen.hydrology.ComputationProfile;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactLimits;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.CompressionCodec;
@@ -27,6 +28,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtif
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactFingerprints;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactStore;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.RasterContainer;
+import raccoonman.reterraforged.world.worldgen.hydrology.artifact.RequiredArtifactException;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.StoredFormFiles;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.UnsupportedArtifactVersionException;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.VectorsArtifactSerializer;
@@ -60,7 +62,7 @@ class StoredFormVersionRefusalTest {
 	@Test
 	void publishedAndCurrentProducersRemainReadableAcrossTheGap() throws IOException, StoredLandmassException {
 		int form = StoredFormFiles.STORED_FORM_VERSION;
-		int delivery = StoredFormFiles.OPEN_MOUTHS_PROD_ALGORITHM_VERSION;
+		int delivery = StoredFormFiles.ICE_SHORE_PROD_ALGORITHM_VERSION;
 		assertEquals(delivery, StoredFormFiles.PROD_ALGORITHM_VERSION);
 		var source = new StoredForm.Header(form, -32, 64, 16, 17, 17, SEA, new ReadParameters());
 		var current = StoredFormFiles.rasterHeader(DOMAIN, UNITS, INPUT, source, STORED);
@@ -71,7 +73,8 @@ class StoredFormVersionRefusalTest {
 				StoredFormFiles.NATURAL_RIVERS_PROD_ALGORITHM_VERSION, StoredFormFiles.RIVER_DELTAS_PROD_ALGORITHM_VERSION,
 				StoredFormFiles.COMPACT_FILES_PROD_ALGORITHM_VERSION, StoredFormFiles.RIVER_KINDS_PROD_ALGORITHM_VERSION,
 				StoredFormFiles.POOL_LIPS_PROD_ALGORITHM_VERSION, StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION,
-				StoredFormFiles.FINER_RIVERS_PROD_ALGORITHM_VERSION}) {
+				StoredFormFiles.FINER_RIVERS_PROD_ALGORITHM_VERSION, StoredFormFiles.OPEN_MOUTHS_PROD_ALGORITHM_VERSION,
+				StoredFormFiles.SOFT_WATERS_PROD_ALGORITHM_VERSION, StoredFormFiles.WATERFALLS_PROD_ALGORITHM_VERSION}) {
 			assertTrue(StoredFormReaders.reads(form, producer));
 			assertTrue(StoredFormReaders.require(DOMAIN, form, producer).reads(producer));
 			var encoded = producer == delivery ? current : new RasterContainer.Header(form, producer, DOMAIN, -32, 64, 16, 17, 17, SEA,
@@ -85,9 +88,11 @@ class StoredFormVersionRefusalTest {
 		assertThrowsExactly(raccoonman.reterraforged.world.worldgen.hydrology.artifact.RequiredArtifactException.class,
 			() -> StoredFormFiles.readHeader(older));
 
-		source.read.variedBars = true;
-		assertThrowsExactly(IllegalArgumentException.class, () -> StoredFormFiles.rasterHeader(DOMAIN, UNITS, INPUT, source, STORED));
-		source.read.variedBars = false;
+		for (String mark : new String[] { "variedBars", "softWaters" }) {
+			source.read.set(mark, "1");
+			assertThrowsExactly(IllegalArgumentException.class, () -> StoredFormFiles.rasterHeader(DOMAIN, UNITS, INPUT, source, STORED));
+			source.read.set(mark, "0");
+		}
 		source.read.riverTable = true;
 		source.read.poolLips = true;
 		var pools = StoredFormFiles.rasterHeader(DOMAIN, UNITS, INPUT, source, STORED);
@@ -109,15 +114,49 @@ class StoredFormVersionRefusalTest {
 			source.read.set(mark, "0");
 		}
 		source.read.valleySides = true;
-		for (String mark : new String[] { "headHollows", "riffleFronts", "looseBanks", "variedBars" }) {
+		for (String mark : new String[] { "headHollows", "riffleFronts", "looseBanks", "variedBars", "softWaters" }) {
 			source.read.set(mark, "1");
 			var finer = StoredFormFiles.rasterHeader(DOMAIN, UNITS, INPUT, source, STORED);
 			assertEquals(1.0, StoredFormFiles.readHeader(finer).read.asMap().get(mark));
-			var old = new RasterContainer.Header(form, StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION, DOMAIN,
+			int before = mark.equals("softWaters") ? StoredFormFiles.OPEN_MOUTHS_PROD_ALGORITHM_VERSION : StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION;
+			var old = new RasterContainer.Header(form, before, DOMAIN,
 				-32, 64, 16, 17, 17, SEA, finer.readParameters(), UNITS, StoredForm.TILE, StoredForm.APRON_LO, StoredForm.APRON_HI, 1, 1, STORED, INPUT);
 			assertThrowsExactly(raccoonman.reterraforged.world.worldgen.hydrology.artifact.RequiredArtifactException.class,
 				() -> StoredFormFiles.readHeader(old));
 			source.read.set(mark, "0");
+		}
+	}
+
+	@Test
+	void waterMarksAreOptionalOnlyFromTheirOwnProducer() throws IOException {
+		int form = StoredFormFiles.STORED_FORM_VERSION;
+		var read = ReadParameters.stored();
+		var source = new StoredForm.Header(form, -32, 64, 16, 17, 17, SEA, read);
+		read.tallFalls = true;
+		assertThrowsExactly(IllegalArgumentException.class, () -> StoredFormFiles.rasterHeader(DOMAIN, UNITS, INPUT, source, STORED));
+		read.tallFalls = false;
+		for (String name : List.of("waterfalls", "tallFalls", "glaciers")) {
+			assertFalse(read.asMap().containsKey(name));
+			assertThrowsExactly(IllegalArgumentException.class, () -> read.set(name, "0.5"));
+		}
+		for (var profile : List.of(ComputationProfile.STANDARD, ComputationProfile.FAST)) {
+			for (int falls = 0; falls <= 2; falls++) {
+				read.waterfalls = falls > 0;
+				read.tallFalls = falls == 2;
+				for (boolean glaciers : new boolean[] { false, true }) {
+					read.glaciers = glaciers;
+					var current = StoredFormFiles.rasterHeader(DOMAIN, UNITS, INPUT, source, STORED, profile);
+					assertEquals(read.asMap(), StoredFormFiles.readHeader(current).read.asMap());
+					var previous = new RasterContainer.Header(form, StoredFormFiles.SOFT_WATERS_PROD_ALGORITHM_VERSION, DOMAIN,
+						-32, 64, 16, 17, 17, SEA, current.readParameters(), UNITS, StoredForm.TILE, StoredForm.APRON_LO, StoredForm.APRON_HI,
+						1, 1, STORED, INPUT, profile);
+					if (read.waterfalls || read.glaciers) {
+						assertThrowsExactly(RequiredArtifactException.class, () -> StoredFormFiles.readHeader(previous));
+					} else {
+						assertEquals(read.asMap(), StoredFormFiles.readHeader(previous).read.asMap());
+					}
+				}
+			}
 		}
 	}
 

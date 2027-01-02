@@ -278,9 +278,9 @@ class ExportAfterLeavingTest {
 		}
 
 		@Override
-		public boolean done(PresetEntry preset) {
-			// The datapack Done writes is not part of this test; Done closes as the legacy Done does.
-			return true;
+		void done(PresetEntry preset) {
+			// The datapack Done writes is not part of this test; Done closes as a finished publication does.
+			this.commitAndClose(preset, preset.getPreset().copy());
 		}
 	}
 

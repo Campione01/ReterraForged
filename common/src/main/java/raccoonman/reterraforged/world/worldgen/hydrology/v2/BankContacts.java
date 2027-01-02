@@ -8,9 +8,12 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts.WetK
 
 /** The solid crest of a surveyed river bank can move down to its highest adjacent water seal. */
 final class BankContacts {
-    private static final int SIZE = 32, RUN = 10, SPAN = SIZE + 2 * RUN;
-    private static final int DRY = Integer.MIN_VALUE, HELD = DRY + 1, SHORE = DRY + 2, UNKNOWN = DRY + 3;
+    private static final int SIZE = BlockPages.SIDE, RUN = 10, SPAN = SIZE + 2 * RUN;
+    private static final long CRESTS = (1L << (SPAN - 1)) - 2; // Leave the two outside columns for neighbours.
+    private static final int DRY = Integer.MIN_VALUE, HELD = DRY + 1, SHORE = DRY + 2, UNKNOWN = DRY + 3, CHANNEL = DRY + 4;
     private final BlockSample water = new BlockSample();
+    private final BlockPages.Contact survey = new BlockPages.Contact();
+    private final int[] streams = new int[3 * SPAN];
     private final Patch[] patches;
     private final int[] wet = new int[SPAN * SPAN];
 
@@ -30,13 +33,13 @@ final class BankContacts {
         if (r.adaptiveFacts.blockFacts().columns.isEmpty()) return false;
         boolean exact = row != null && row.overridesPlacement();
         if (exact && (row.wet() != WetKind.DRY || row.solidTopY() <= out.height || out.lake >= 0)) return false;
+        double roof = exact ? row.solidTopY() : Math.min(out.sideRoof, out.height + out.sideCut);
+        if (roof <= out.height) return false;
         if (out.contacts == null) out.contacts = new BankContacts(out);
         Patch patch = out.contacts.patch(r, x, z, plan, out.rockTile);
         int at = (z & (SIZE - 1)) * SIZE + (x & (SIZE - 1));
         int distance = patch.distance[at];
         if (distance == 0 || !exact && distance == RUN * RUN) return false;
-        double roof = exact ? row.solidTopY() : Math.min(out.sideRoof, out.height + out.sideCut);
-        if (roof <= out.height) return false;
         double top = out.height;
         if (distance < RUN * RUN) {
             top = roof - Planform.smooth(Math.sqrt(distance) / RUN) * (roof - top);
@@ -83,23 +86,31 @@ final class BankContacts {
         return p;
     }
 
-    // Only dry survey positions can anchor this ramp. The extra halo column
-    // supplies all eight water levels even on the outermost contributing row.
+    // The halo only anchors the ramp. Only the core stores a seal, so a
+    // neighbour first seen from outside can wait for a core request before
+    // projecting onto a river. Both sides need the exact lake and rill test.
     private void build(Patch p, FluvialReader r, int left, int north, RillPlan plan, StoredForm.Tile hint) {
         Arrays.fill(p.distance, (byte) (RUN * RUN));
         Arrays.fill(p.seal, DRY);
         Arrays.fill(wet, UNKNOWN);
+        Arrays.fill(streams, 0, 2 * SPAN, UNKNOWN);
         var facts = r.adaptiveFacts.blockFacts();
+        BlockPages pages = facts.columns instanceof BlockPages packed ? packed : null;
         for (int dz = 1 - RUN; dz < SIZE + RUN - 1; dz++) {
-            for (int dx = 1 - RUN; dx < SIZE + RUN - 1; dx++) {
-                int x = left + dx, z = north + dz;
-                Column row = facts.column(x, z);
-                if (row == null || !row.overridesPlacement() || row.wet() != WetKind.DRY) continue;
-                if (fixed(r, row) || plan != null && !plan.isEmpty() && plan.at(x, z) != null) {
+            int next = (dz + RUN + 1) % 3 * SPAN;
+            Arrays.fill(streams, next, next + SPAN, UNKNOWN);
+            int z = north + dz;
+            long row = pages == null ? CRESTS : pages.bankRow(left, z, RUN) & CRESTS;
+            for (; row != 0; row &= row - 1) {
+                int dx = Long.numberOfTrailingZeros(row) - RUN, x = left + dx;
+                survey.read(facts, x, z);
+                if (survey.wet != WetKind.DRY) continue;
+                if (fixed(r, x, z, dx + RUN, dz + RUN) || plan != null && !plan.isEmpty() && plan.at(x, z) != null) {
                     hold(p, dx, dz);
                     continue;
                 }
                 int index = (dz + RUN) * SPAN + dx + RUN;
+                wet[index] = DRY; // A surveyed dry crest with no rill gives the same answer to its neighbours.
                 int crest = DRY;
                 boolean core = dx >= 0 && dx < SIZE && dz >= 0 && dz < SIZE;
                 for (int k = 0; k < 8; k++) {
@@ -111,7 +122,13 @@ final class BankContacts {
                         crest = HELD;
                         break;
                     }
-                    if (core && y > crest) crest = y;
+                    if (core) {
+                        if (y == CHANNEL) {
+                            double level = LakeSpill.channel(r, x + a, z + b, water);
+                            wet[i] = y = Double.isFinite(level) ? 1 + (int) Math.floor((float) level) : DRY;
+                        }
+                        if (y > crest) crest = y;
+                    }
                 }
                 if (crest == HELD) hold(p, dx, dz);
                 else if (core) p.seal[dz * SIZE + dx] = crest;
@@ -129,35 +146,40 @@ final class BankContacts {
         }
     }
 
-    private boolean fixed(FluvialReader r, Column row) {
-        switch (row.material()) {
+    private boolean fixed(FluvialReader r, int x, int z, int col, int row) {
+        switch (survey.material) {
             case TERRACE_GRAVEL, DRY_PALEOCHANNEL, OXBOW_WETLAND, WETLAND_MUD, BEDROCK_GORGE_WALL -> { return true; }
             default -> { }
         }
-        if (row.section() == null) return false;
-        long q = row.geometrySource();
+        if (!survey.section) return false;
+        long q = survey.geometry;
         if (q < 0 || q >= r.streamAt.length) return true;
+        // The eight faces of adjacent crests overlap. Keep the stream of
+        // each projection only until the last crest in its three rows.
         for (int k = 0; k < 8; k++) {
-            int x = row.x() + FluvialReader.OFFSET_X[k], z = row.z() + FluvialReader.OFFSET_Z[k];
-            if (Double.isFinite(LakeSpill.channel(r, x, z, water))
-                    && r.streamAt[water.waterSegment] == r.streamAt[(int) q]) return false;
+            int a = FluvialReader.OFFSET_X[k], b = FluvialReader.OFFSET_Z[k];
+            int i = (row + b) % 3 * SPAN + col + a;
+            int stream = streams[i];
+            if (stream == UNKNOWN) {
+                streams[i] = stream = Double.isFinite(LakeSpill.channel(r, x + a, z + b, water))
+                    ? r.streamAt[water.waterSegment] : DRY;
+            }
+            if (stream == r.streamAt[(int) q]) return false;
         }
         return true;
     }
 
     private int water(FluvialReader r, int x, int z, RillPlan plan, StoredForm.Tile hint) {
-        var row = r.adaptiveFacts.blockFacts().column(x, z);
-        if (row != null && row.overridesPlacement() && row.wet() != WetKind.DRY) {
-            return row.wet() == WetKind.LAKE ? SHORE : row.waterTopY() + 1;
+        survey.read(r.adaptiveFacts.blockFacts(), x, z);
+        if (survey.wet != null && survey.wet != WetKind.DRY) {
+            return survey.wet == WetKind.LAKE ? SHORE : survey.top + 1;
         }
         if (plan != null && !plan.isEmpty()) {
             var point = plan.at(x, z);
             if (point != null && point.isWet()) return SHORE;
         }
-        if (row != null && row.overridesPlacement()) return DRY;
-        if (lake(r, x, z, plan, hint)) return SHORE;
-        double level = LakeSpill.channel(r, x, z, water);
-        return Double.isFinite(level) ? 1 + (int) Math.floor((float) level) : DRY;
+        if (survey.wet != null) return DRY;
+        return lake(r, x, z, plan, hint) ? SHORE : CHANNEL;
     }
 
     private boolean lake(FluvialReader r, int x, int z, RillPlan plan, StoredForm.Tile hint) {
@@ -169,9 +191,16 @@ final class BankContacts {
         int tx = u / StoredForm.TILE, tz = v / StoredForm.TILE;
         var t = hint != null && hint.tx == tx && hint.tz == tz ? hint : r.tiles.tile(tx, tz);
         if (t == null) return false;
+        boolean led = false;
+        if (LakeOutline.on(r.rp)) {
+            LakeOutline line = LakeOutline.at(r, t, x, z, plan, water);
+            if (line == null) return false;
+            if (!line.guarded) return line.out < 0 || line.beyond();
+            led = line.led(r.rp);
+        }
         int at = (v % StoredForm.TILE + StoredForm.APRON_LO - 1) * StoredForm.EDGE
                + u % StoredForm.TILE + StoredForm.APRON_LO - 1;
-        if (!LakeBasin.near(r, t, at, RasterStencil.footprintFlags(t.flags, at)) && r.shoreAt(x, z) == null) return false;
+        if (!led && !LakeBasin.near(r, t, at, RasterStencil.footprintFlags(t.flags, at, water)) && r.shoreAt(x, z) == null) return false;
         LakeBasin.locate(r, t, x, z, plan, water);
         return water.basin.lake[water.basinCell] != 0;
     }

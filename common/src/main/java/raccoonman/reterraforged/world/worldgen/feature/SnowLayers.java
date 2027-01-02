@@ -18,12 +18,17 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.WorldRules;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.RTFRandomState;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.Tile;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.GlacierIce;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noises;
+import raccoonman.reterraforged.world.worldgen.surface.fluvial.GlacierBlocks;
 
 /**
- * The snow of a finished chunk. First {@link SnowErosion} takes it off steep ground. What is left gets one depth: with the preset's snow
+ * The snow of a finished chunk. First it leaves the debris and the cracks of glaciers, with every setting, and {@link SnowErosion} takes it off
+ * steep ground. What is left gets one depth: with the preset's snow
  * layers the part of a block that the terrain height loses in blocks, with gentle waves on top, thinner on slopes and towards ground
  * without snow, so it never ends in a wall; with only the smooth layer decorator that part of a block alone, everywhere. Only snow layers
  * on natural ground change, and no snow is added. They stay snow layers, which no motion-blocking heightmap counts, so later features find
@@ -133,8 +138,8 @@ public final class SnowLayers {
 	}
 
 	/**
-	 * Runs on the generating thread after the last feature of {@code chunk} and changes only its blocks. Does nothing while no snow setting
-	 * is on and in a dimension without RTF terrain. Acts only in the game's own region. Far-view mods decorate levels of their own, which may refuse
+	 * Runs on the generating thread after the last feature of {@code chunk} and changes only its blocks. While no snow setting is on it touches
+	 * nothing but glaciers, and in a dimension without RTF terrain nothing at all. Acts only in the game's own region. Far-view mods decorate levels of their own, which may refuse
 	 * to name a server level, so no other level is asked anything.
 	 */
 	public static void raise(WorldGenLevel level, ChunkAccess chunk) {
@@ -149,7 +154,14 @@ public final class SnowLayers {
 	 * @param context the dimension's RTF terrain, null in a dimension without it, where nothing happens
 	 */
 	static void raise(@Nullable GeneratorContext context, WorldGenLevel level, ChunkAccess chunk) {
-		SnowErosion erosion = SnowErosion.of(context);
+		if (context == null) {
+			return;
+		}
+		FluvialOverlay ice = SnowErosion.ice(context);
+		if (ice != null) {
+			clearIce(ice, chunk);
+		}
+		SnowErosion erosion = SnowErosion.isOn(context.preset) ? SnowErosion.of(context) : null;
 		Depth depth = depth(context);
 		if (erosion == null && depth == null) {
 			return;
@@ -173,7 +185,8 @@ public final class SnowLayers {
 				boolean slid = false;
 				if (snowy[column] && erosion != null) {
 					terrain.read(x, z, cell);
-					if (erosion.bares(minX + x, minZ + z, cell)) {
+					// On a glacier clearIce has decided by the block, so what was built on it keeps its snow.
+					if (cell.fluvialLandform != FluvialLandform.GLACIER && erosion.bares(minX + x, minZ + z, cell)) {
 						DecorateSnowFeature.erodeSnow(chunk, pos);
 						slid = true;
 						snowy[column] = false;
@@ -189,7 +202,7 @@ public final class SnowLayers {
 		}
 		boolean thins = depth.reach() > 0;
 		if (thins) {
-			markBareAround(context, erosion, level, minX, minZ, bare, cell);
+			markBareAround(context, erosion, ice, level, minX, minZ, bare, cell);
 		}
 		for (int z = 0; z < CHUNK; z++) {
 			for (int x = 0; x < CHUNK; x++) {
@@ -213,8 +226,26 @@ public final class SnowLayers {
 		}
 	}
 
+	/** Takes the snow off debris and cracks. Only where a layer lies on such a block is the ice asked for, and no terrain is read. */
+	private static void clearIce(FluvialOverlay ice, ChunkAccess chunk) {
+		int minX = chunk.getPos().getMinBlockX(), minZ = chunk.getPos().getMinBlockZ();
+		var pos = new BlockPos.MutableBlockPos();
+		for (int z = 0; z < CHUNK; z++) {
+			for (int x = 0; x < CHUNK; x++) {
+				int ground = chunk.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z);
+				if (!chunk.getBlockState(pos.set(minX + x, ground + 1, minZ + z)).is(Blocks.SNOW)
+					|| !GlacierBlocks.showsThroughSnow(chunk.getBlockState(pos.setY(ground)))) continue;
+				long column = ice.glacier(minX + x, minZ + z);
+				if (GlacierBlocks.showsThroughSnow(column) && GlacierIce.roof(column) == ground) {
+					DecorateSnowFeature.erodeSnow(chunk, pos.setY(ground + 1));
+				}
+			}
+		}
+	}
+
 	/** The columns beyond the chunk that will have no snow. Those chunks may still get features and freeze, but their terrain, water and biomes are final. */
-	private static void markBareAround(GeneratorContext context, @Nullable SnowErosion erosion, WorldGenLevel level, int minX, int minZ, boolean[] bare, Cell cell) {
+	private static void markBareAround(GeneratorContext context, @Nullable SnowErosion erosion, @Nullable FluvialOverlay ice, WorldGenLevel level, int minX,
+			int minZ, boolean[] bare, Cell cell) {
 		var pos = new BlockPos.MutableBlockPos();
 		Tile tile = null;
 		for (int z = -REACH; z < CHUNK + REACH; z++) {
@@ -224,6 +255,7 @@ public final class SnowLayers {
 					pos.set(blockX, level.getHeight(Heightmap.Types.WORLD_SURFACE_WG, blockX, blockZ) - 1, blockZ);
 					BlockState surface = level.getBlockState(pos);
 					boolean none = !surface.getFluidState().isEmpty() || surface.is(BlockTags.SNOW_LAYER_CANNOT_SURVIVE_ON) || surface.is(Blocks.POWDER_SNOW)
+						|| ice != null && GlacierBlocks.showsThroughSnow(surface) && GlacierBlocks.showsThroughSnow(ice.glacier(blockX, blockZ))
 						|| !level.getBiome(pos.move(Direction.UP)).value().coldEnoughToSnow(pos);
 					if (!none && erosion != null) {
 						int tileX = context.cache.chunkToTile(blockX >> 4), tileZ = context.cache.chunkToTile(blockZ >> 4);

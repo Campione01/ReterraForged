@@ -15,6 +15,205 @@ import static org.junit.jupiter.api.Assertions.*;
 class RiverIslandsTest {
     private static final int START = 96, AXIS = 240, WATER = 90;
 
+    /** How far both edges of every row of a bar reach out, in blocks: the one at the wider arm and the one at the lee. */
+    private static double[][] edges(RiverTable table, int first, int last, double middle) {
+        int side = middle > 0 ? 1 : -1;
+        double[][] edges = new double[2][last - first + 1];
+        for (int row = first; row <= last; row++) {
+            double at = table.islandAt[row] * RiverTable.ISLAND_AT_BLOCKS, half = (table.islandHalf[row] & 255) * RiverTable.ISLAND_HALF_BLOCKS;
+            edges[0][row - first] = half - side * at;
+            edges[1][row - first] = side * at + half;
+        }
+        return edges;
+    }
+
+    /** Places where an edge turns back by more than a block and a half before it goes on. */
+    private static List<Integer> bays(double[] edge) {
+        var bays = new java.util.ArrayList<Integer>();
+        double high = edge[0], low = edge[0];
+        int at = 0;
+        for (int i = 1; i < edge.length; i++) {
+            if (edge[i] < low) {
+                low = edge[i];
+                at = i;
+            }
+            if (edge[i] - low > 1.5) {
+                if (high - low > 1.5) bays.add(at);
+                high = low = edge[i];
+            } else high = Math.max(high, edge[i]);
+        }
+        return bays;
+    }
+
+    /** How far an edge stays behind its outline without bays, never above 0. The outline of a bar is bent outwards everywhere. */
+    private static double[] dents(double[] edge) {
+        double[] dents = new double[edge.length];
+        for (int i = 0; i < edge.length; i++) {
+            double outline = edge[i];
+            for (int a = 0; a < i; a++) {
+                for (int b = i + 1; b < edge.length; b++) outline = Math.max(outline, edge[a] + (edge[b] - edge[a]) * (i - a) / (b - a));
+            }
+            dents[i] = edge[i] - outline;
+        }
+        return dents;
+    }
+
+    /** Deep line of a row of {@link #reach}, share of the half width: it swings from bank to bank and back in 240 blocks. */
+    private static double deepLine(int row, int seed) {
+        return Math.sin(2 * Math.PI * (row / 60.0 + seed * 0.37));
+    }
+
+    /** One draw of bars in a straight reach 64 wide, whose deep line swings by {@code swing} of the half width. */
+    private static RiverTable reach(int seed, double swing) {
+        var flat = GateFixtures.flatForm(0, null, 0, 0);
+        var v = GateFixtures.drawnVectors(flat, straight(64));
+        var table = RiverTable.neutral(v, 1);
+        for (int row = 1; row < table.rows(); row++) table.deepAt[row] = (byte) Math.round(127 * swing * deepLine(row, seed));
+        double[] arc = new double[v.x.length];
+        Arrays.setAll(arc, i -> v.x[i] - START);
+        var maker = new MiddleBars(seed, table, v, arc, 0);
+        for (int row = 1; row <= 80; row++) maker.measure(row, 1, 64, 0, (row - 1) / 2);
+        maker.lay(80, seed % 3 == 0);
+        return table;
+    }
+
+    private static double correlation(double[] a, double[] b) {
+        double x = Arrays.stream(a).average().orElseThrow(), y = Arrays.stream(b).average().orElseThrow();
+        double xx = 0, yy = 0, xy = 0;
+        for (int i = 0; i < a.length; i++) {
+            xx += (a[i] - x) * (a[i] - x);
+            yy += (b[i] - y) * (b[i] - y);
+            xy += (a[i] - x) * (b[i] - y);
+        }
+        return xx == 0 || yy == 0 ? 0 : xy / Math.sqrt(xx * yy);
+    }
+
+    @Test void whereTheDeepWaterComesNearTheBarGivesWayAndWhereItLeavesTheBarHoldsOut() {
+        int bars = 0, follow = 0;
+        for (int seed = 1; seed <= 40; seed++) {
+            var still = reach(seed, 0);
+            var table = reach(seed, 0.5);
+            for (int row = 1; row < table.rows(); row++) {
+                if (table.islandHalf[row] == 0) continue;
+                int first = row;
+                while (table.islandHalf[row + 1] != 0) row++;
+                if (row - first < 16) continue;
+                double middle = middle(table.islandAt, 0.5 * (first + row));
+                double[][] edges = edges(table, first, row, middle), before = edges(still, first, row, middle);
+                for (int i = 0; i <= row - first; i++) {
+                    assertTrue(edges[0][i] <= 27.5 && edges[1][i] <= 27.5, "An arm keeps four blocks and a half");
+                }
+                // Behind the head only the current shapes this edge: how far it reaches out against how far away the deep water is.
+                int from = 2 * (row - first) / 5, to = row - first - 1;
+                double[] out = Arrays.copyOfRange(edges[0], from, to), away = new double[to - from];
+                for (int i = 0; i < away.length; i++) away[i] = -Math.signum(middle) * table.deepAt[first + from + i];
+                bars++;
+                if (correlation(out, away) > 0.7) follow++;
+                // The arm is a channel of its own from the head on: a shallow there, then a pool at one side by the width of the arm.
+                double swing = 0;
+                for (int i = first; i <= row; i++) swing = Math.max(swing, Math.abs(table.deepAt[i]) * RiverTable.DEEP_AT_SHARE);
+                assertTrue(row - first < 25 || swing > 0.45, "seed " + seed + ": the deep line leaves the middle of the arm by " + swing);
+                // The slack water behind the widest place knows nothing of it.
+                int widest = (row - first) / 2 - 1;
+                assertEquals(before[1][widest], edges[1][widest], 1.01);
+            }
+        }
+        assertTrue(bars > 25, bars + " bars");
+        assertTrue(follow >= 0.9 * bars, follow + " of " + bars + " bars follow the deep line of their arm");
+    }
+
+    @Test void theDeepLineOfAnArmStaysWholeWhereTheEdgeOfABarCrossesTheMiddle() {
+        var flat = GateFixtures.flatForm(0, null, 0, 0);
+        var v = GateFixtures.drawnVectors(flat, straight(64));
+        var table = RiverTable.neutral(v, 1);
+        Arrays.fill(table.deepBy, 1, 60, (byte) (4 / RiverTable.FINE_BLOCKS));
+        // Ten blocks to either side of an axis that moves from 6 to 14 blocks beside the middle.
+        for (int row = 10; row <= 42; row++) {
+            table.islandAt[row] = (byte) Math.round((6 + (row - 10) / 4.0) / RiverTable.ISLAND_AT_BLOCKS);
+            table.islandHalf[row] = (byte) (10 / RiverTable.ISLAND_HALF_BLOCKS);
+            table.islandTop[row] = MiddleBars.SAND;
+        }
+        var out = new BlockSample();
+        for (double share : new double[]{-0.4, 0, 0.4}) {
+            Arrays.fill(table.deepAt, 1, 60, (byte) Math.round(127 * share));
+            try (var r = RiverEdgesTest.reader(RiverEdgesTest.river(flat, v, table), true, true)) {
+                // The arm lies between the bank and the bar, whose edge moves from 4 blocks on this side of the middle to 4 beyond it.
+                double[] before = new double[22];
+                for (int x = 48; x <= 160; x++) {
+                    double moved = 0;
+                    for (int i = 0; i < before.length; i++) {
+                        r.sample(START + x, AXIS + i - 27, WATER + 2, out);
+                        assertEquals(WATER, out.water);
+                        moved += Math.abs(out.bed - before[i]) / before.length;
+                        before[i] = out.bed;
+                    }
+                    if (x > 48) assertTrue(moved < 0.5, "share " + share + ": the bed differs by " + moved + " on the mean from block "
+                        + (x - 1) + " to " + x);
+                }
+            }
+        }
+    }
+
+    @Test void theCurrentKeepsOneSideOfABarEvenAndTheLeeHasBaysOfUnlikeLength() {
+        int bars = 0, ragged = 0;
+        var runs = new java.util.ArrayList<Integer>();
+        for (int seed = 1; seed <= 40; seed++) {
+            var table = reach(seed, 0);
+            for (int row = 1; row < table.rows(); row++) {
+                if (table.islandHalf[row] == 0) continue;
+                int first = row;
+                while (table.islandHalf[row + 1] != 0) row++;
+                if (row - first < 16) continue;
+                bars++;
+                double[][] edges = edges(table, first, row, middle(table.islandAt, 0.5 * (first + row)));
+                // One pool of the arm at the most lies against the bar and scours one long hollow.
+                assertTrue(bays(edges[0]).size() <= 1, "At the current " + bays(edges[0]));
+                // The tail narrows all the way, so a bay there does not have to turn back.
+                var lee = bays(dents(edges[1]));
+                ragged += lee.size();
+                for (int i = 1; i < lee.size(); i++) runs.add(lee.get(i) - lee.get(i - 1));
+            }
+        }
+        assertTrue(bars > 25, bars + " bars");
+        assertTrue(ragged > bars, ragged + " bays at the lee of " + bars + " bars");
+        double mean = runs.stream().mapToInt(i -> i).average().orElseThrow();
+        double spread = Math.sqrt(runs.stream().mapToDouble(i -> (i - mean) * (i - mean)).average().orElseThrow());
+        assertTrue(spread > 0.25 * mean, "One beat: " + spread + " of " + mean + " rows");
+    }
+
+    @Test void aBarLaidAsAPlainRowReadsAsItsRowsSay() {
+        var form = cycle(RiverTypes.MEANDERING, 64, 0, true);
+        var table = form.vectors.table;
+        try (var r = RiverEdgesTest.reader(form, true, true)) {
+            int land = 0;
+            for (int x = 8; x <= 160; x++) {
+                for (int z = -24; z <= 24; z++) {
+                    boolean dry = Double.isFinite(RiverSection.island(table, 0, x / 4.0, z));
+                    assertEquals(dry, RiverSection.islandAt(r, x / 8, (x % 8) / 8.0, START + x, AXIS + z));
+                    if (dry) land++;
+                }
+            }
+            assertTrue(land > 200);
+        }
+    }
+
+    @Test void theBaysOfABraidStayPutWhenAnotherRiverIsPackedBeforeIt() {
+        var braid = new GateFixtures.Drawn().at(START, AXIS, 99, 44).to(936, AXIS, WATER, 44, 8);
+        var other = new GateFixtures.Drawn().at(START, 800, 99, 16).at(200, 800, WATER, 16);
+        var alone = river(RiverTypes.BRAIDED, braid).vectors.table;
+        var packed = river(RiverTypes.BRAIDED, other, braid).vectors.table;
+        int bars = 0;
+        for (int i = 0; i < alone.rows(); i++) {
+            int j = packed.start[1] + i;
+            if (alone.islandHalf[i] != 0 || alone.island2Half[i] != 0) bars++;
+            assertEquals(alone.islandAt[i], packed.islandAt[j], "left centre at row " + i);
+            assertEquals(alone.islandHalf[i], packed.islandHalf[j], "left width at row " + i);
+            assertEquals(alone.island2At[i], packed.island2At[j], "right centre at row " + i);
+            assertEquals(alone.island2Half[i], packed.island2Half[j], "right width at row " + i);
+        }
+        assertTrue(bars > 0);
+    }
+
     @Test void braidedBarsStaggerTheirTailsAndLeaveFourBlocksInEveryArm() {
         var line = new GateFixtures.Drawn().at(START, AXIS, 99, 44).to(936, AXIS, WATER, 44, 8);
         var table = river(RiverTypes.BRAIDED, line).vectors.table;
@@ -43,7 +242,9 @@ class RiverIslandsTest {
                 assertTrue(length >= 3 * width && length <= 5 * width);
                 assertTrue(peak - row < last - peak);
                 for (int i = row; i < peak; i++) assertTrue(widths[i] <= widths[i + 1]);
-                for (int i = peak; i < last; i++) assertTrue(widths[i] >= widths[i + 1]);
+                // Bays lie behind the widest place. The spindle around them still runs out to its tip.
+                for (int i = peak; i <= last; i++) assertTrue(widths[i] <= widths[peak]);
+                assertTrue(widths[last] <= widths[(peak + last) / 2]);
                 if (row <= end) {
                     assertNotEquals(previousRight, newRight);
                     assertTrue(3 * (row - previous) >= 2 * (end - previous));
@@ -244,7 +445,7 @@ class RiverIslandsTest {
             double[] arc = new double[v.x.length];
             Arrays.setAll(arc, i -> v.x[i] - START);
             var deposits = new RiverIslands(table, v, 42, RiverPieces.MIDDLE_BARS.on(), arc, 0);
-            var rhythm = new RiverRhythm(42);
+            var rhythm = new RiverRhythm(42, RiverCrossings.NONE);
             for (int n = 0; n < 10; n++) {
                 for (int row = 1 + 21 * n; row < 20 + 21 * n; row++) {
                     int q = (row - 1) / 2;
@@ -275,8 +476,11 @@ class RiverIslandsTest {
                 int length = (row - first) * RiverTable.ROW_BLOCKS;
                 assertTrue(width >= 5 && width <= 16);
                 assertTrue(length >= 3 * width && length <= 10 * width && length <= 200);
-                double offset = middle(table.islandAt, (row + first) * 0.5);
-                assertTrue(Math.abs(offset) >= 0.12 * 40);
+                // The body of the bar lies beside the middle. Single rows give way to the current.
+                int from = first + (row - first + 3) / 4, to = row - (row - first + 3) / 4;
+                double offset = 0;
+                for (int i = from; i <= to; i++) offset += table.islandAt[i] * RiverTable.ISLAND_AT_BLOCKS / (to - from + 1);
+                assertTrue(Math.abs(offset) >= 0.12 * 40, "Axis " + offset);
                 assertTrue(previous == 0 || previous * offset < 0);
                 previous = offset;
                 for (double at = first; at <= row; at += 0.25) {
@@ -413,7 +617,7 @@ class RiverIslandsTest {
             double[] arc = new double[v.x.length];
             Arrays.setAll(arc, i -> v.x[i] - START);
             var deposits = new RiverIslands(table, v, 42, RiverPieces.MIDDLE_BARS.on(), arc, 0);
-            var rhythm = new RiverRhythm(42);
+            var rhythm = new RiverRhythm(42, RiverCrossings.NONE);
             rhythm.roll = 0.95;
             rhythm.shape = 0.6;
             for (int row = 1; row <= 40; row++) {
@@ -487,7 +691,7 @@ class RiverIslandsTest {
         double[] arc = new double[v.x.length];
         Arrays.setAll(arc, i -> v.x[i] - START);
         var deposits = new RiverIslands(table, v, 42, middleBars, arc, 0);
-        var rhythm = new RiverRhythm(42);
+        var rhythm = new RiverRhythm(42, RiverCrossings.NONE);
         rhythm.shape = 0.6;
         // A moderate reach can skip an opening. Check the whole reach and sample the bar on its own axis.
         int cycles = middleBars ? table.rows() / (rows + 1) : 1;
@@ -620,11 +824,23 @@ class RiverIslandsTest {
         return new GateFixtures.Drawn().at(START, AXIS, WATER, width).to(936, AXIS, WATER, width, 8);
     }
 
-    private static StoredForm river(int type, GateFixtures.Drawn line) {
+    private static StoredForm river(int type, GateFixtures.Drawn... lines) {
         var flat = GateFixtures.flatForm(0, null, 0, 0);
-        var v = GateFixtures.drawnVectors(flat, line);
+        var v = GateFixtures.drawnVectors(flat, lines);
+        var rivers = new java.util.ArrayList<ChannelNetwork.Stream>();
+        for (int s = 0; s < lines.length; s++) rivers.add(stream(type, v, s));
+        String property = "rtf.fluvial." + RiverPieces.TYPES.key(), old = System.setProperty(property, "true");
+        try {
+            return RiverTable.lay(new StoredForm(flat.header, flat.tiles, v), rivers);
+        } finally {
+            if (old == null) System.clearProperty(property);
+            else System.setProperty(property, old);
+        }
+    }
+
+    private static ChannelNetwork.Stream stream(int type, ChannelVectors v, int s) {
         var river = new ChannelNetwork.Stream();
-        int n = v.x.length;
+        int start = v.start[s], n = v.start[s + 1] - start;
         river.param = new double[n];
         river.width = new double[n];
         double[] along = new double[n];
@@ -633,16 +849,11 @@ class RiverIslandsTest {
         if ((type & RiverTypes.GORGE) != 0) Arrays.fill(gorge, (byte) 1);
         for (int i = 0; i < n; i++) {
             river.param[i] = i;
-            river.width[i] = v.width[i];
-            if (i > 0) along[i] = along[i - 1] + Math.hypot(v.x[i] - v.x[i - 1], v.z[i] - v.z[i - 1]);
+            int q = start + i;
+            river.width[i] = v.width[q];
+            if (i > 0) along[i] = along[i - 1] + Math.hypot(v.x[q] - v.x[q - 1], v.z[q] - v.z[q - 1]);
         }
         river.kinds = new RiverKinds(river.param, along, river.width, kinds, gorge, kinds);
-        String property = "rtf.fluvial." + RiverPieces.TYPES.key(), old = System.setProperty(property, "true");
-        try {
-            return RiverTable.lay(new StoredForm(flat.header, flat.tiles, v), List.of(river));
-        } finally {
-            if (old == null) System.clearProperty(property);
-            else System.setProperty(property, old);
-        }
+        return river;
     }
 }

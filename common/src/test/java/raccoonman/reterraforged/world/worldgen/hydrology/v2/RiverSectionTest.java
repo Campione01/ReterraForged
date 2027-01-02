@@ -88,6 +88,11 @@ class RiverSectionTest {
 
     @Test
     void withATableQuickReadsDryGroundAsTheFullModeDoes() {
+        readBothModes(false);
+        readBothModes(true);
+    }
+
+    private static void readBothModes(boolean moved) {
         var full = ReleasedReadingTest.landmass();
         // Without floors and lakes, where the modes still differ.
         var parts = ReleasedReadingTest.PARTS;
@@ -95,9 +100,17 @@ class RiverSectionTest {
         var quick = ReleasedReadingTest.landmass();
         quick.header.read.c4Hydraulics = false;
         var table = RiverTable.neutral(quick.vectors, quick.header.read.freeboard);
-        try (var fullReader = new FluvialReader(full.withRiverTable(RiverTable.neutral(full.vectors, full.header.read.freeboard))); var without = new FluvialReader(quick);
-             var with = new FluvialReader(quick.withRiverTable(table))) {
-            BlockSample a = new BlockSample(), b = new BlockSample(), c = new BlockSample();
+        var marked = quick.withRiverTable(table);
+        var complete = full.withRiverTable(RiverTable.neutral(full.vectors, full.header.read.freeboard));
+        complete.header.read.softWaters = marked.header.read.softWaters = moved;
+        var edges = new RiverEdges();
+        // Read just the fixture's raster to get the ground entering the bank, including its correction.
+        var empty = ChannelVectors.of(new int[1], new float[0], new float[0], new float[0], new float[0], new float[0],
+            new int[0], new int[0], new byte[0], full.vectors.lakeLevel, full.vectors.lakeNodes, 0, 0, 1, 1, new int[2], new int[0]);
+        try (var terrain = new FluvialReader(new StoredForm(full.header, full.tiles, empty));
+             var fullReader = new FluvialReader(complete); var without = new FluvialReader(quick);
+             var with = new FluvialReader(marked)) {
+            BlockSample a = new BlockSample(), b = new BlockSample(), c = new BlockSample(), land = new BlockSample();
             for (int p : new int[] {0, 1, 2, 3, 5}) {
                 var part = parts[p];
                 for (int z = part.z(); z < part.z() + part.sizeZ(); z += 2) for (int x = part.x(); x < part.x() + part.sizeX(); x += 3) {
@@ -107,7 +120,10 @@ class RiverSectionTest {
                     with.sample(x, z, ground, c);
                     String at = part.name() + " " + x + ", " + z;
                     assertEquals(a.height, c.height, at);
-                    assertEquals(a.water, b.water, at);
+                    if (moved) {
+                        terrain.sample(x, z, ground, land);
+                        assertEquals(RiverEdgesTest.wetBank(fullReader, x, z, edges, land.height), Double.isFinite(a.water), at);
+                    } else assertEquals(a.water, b.water, at);
                     assertEquals(a.water, c.water, at);
                     if (a.height != b.height) differ++;
                 }
@@ -163,23 +179,53 @@ class RiverSectionTest {
 
     @Test
     void aGroundBankKeepsTheSurfaceAndSealsOnlyToWater() {
+        checkGroundSeal(false);
+        checkGroundSeal(true);
+    }
+
+    // These straight sections have no deposits. Locate the first dry column by
+    // voting on all the original chords, independently of the window.
+    private static int firstDry(FluvialReader r, int x, int axis, int side, int fixed) {
+        if (!r.rp.softWaters) return axis + side * fixed;
+        var edges = new RiverEdges();
+        for (int d = 1; d <= fixed + 2; d++) {
+            if (!RiverEdgesTest.wetBank(r, x, axis + side * d, edges)) return axis + side * d;
+        }
+        throw new AssertionError("no bank at " + x);
+    }
+
+    private static double gap(FluvialReader r, int x, int z) {
+        var edge = RiverEdges.atArc(r, 0, x - 44, new BlockSample());
+        return Math.max(0, edge.distance(z));
+    }
+
+    private static double rise(double gap) {
+        return gap * (0.7 + 0.8 * gap / 8);
+    }
+
+    private static void checkGroundSeal(boolean moved) {
         var plain = sections(new float[] {0, 0}, new float[] {90, 90}, new float[] {4, 4});
         var table = RiverTable.neutral(plain.vectors, 1);
         java.util.Arrays.fill(table.bankRight, (byte) RiverTable.BANK_AS_GROUND);
-        try (var reader = new FluvialReader(plain.withRiverTable(table))) {
+        var form = plain.withRiverTable(table);
+        form.header.read.softWaters = moved;
+        try (var reader = new FluvialReader(form)) {
             var out = new BlockSample();
-            reader.sample(80, -2, 100, out);
-            assertEquals(91, out.height);
-            assertEquals(9, out.sideCut);
+            int left = firstDry(reader, 80, 0, -1, 2);
+            int right = firstDry(reader, 80, 0, 1, 2);
+            reader.sample(80, left, 100, out);
+            double height = 91 + rise(gap(reader, 80, left));
+            assertEquals(height, out.height);
+            assertEquals(100 - height, out.sideCut);
             for (double surface : new double[] {100, 85, 90.25, 170, 100}) {
-                reader.sample(80, 2, surface, out);
+                reader.sample(80, right, surface, out);
                 assertTrue(Double.isNaN(out.water));
                 assertEquals(Math.max(surface, 90), out.height);
                 assertEquals(90, out.floor);
                 assertEquals(0, out.sideCut);
                 assertEquals(Math.max(surface, 90), out.highTop);
                 assertEquals(Math.max(surface, 91), RiverSection.highestTop(reader, 0, surface));
-                reader.sample(80, 3, surface, out);
+                reader.sample(80, right + 1, surface, out);
                 assertEquals(surface, out.height);
             }
         }
@@ -187,41 +233,60 @@ class RiverSectionTest {
 
     @Test
     void aGroundBankUsesTheComposedSurfaceBeforeTheBed() {
+        checkComposedBank(false);
+        checkComposedBank(true);
+    }
+
+    private static void checkComposedBank(boolean moved) {
         var plain = sections(new float[] {0, 0}, new float[] {90, 90}, new float[] {4, 4});
         java.util.Arrays.fill(plain.tiles[0].dz, (short) (3 / StoredForm.DZ_QUANTUM));
         var table = RiverTable.neutral(plain.vectors, 1);
         java.util.Arrays.fill(table.bankRight, (byte) RiverTable.BANK_AS_GROUND);
-        try (var reader = new FluvialReader(plain.withRiverTable(table)); var detail = new FluvialReader.PointDetail()) {
-            reader.samplePoint(80, 1, 100, new Round6Contracts.PointFacts(), detail, null);
+        var form = plain.withRiverTable(table);
+        form.header.read.softWaters = moved;
+        try (var reader = new FluvialReader(form); var detail = new FluvialReader.PointDetail()) {
+            int right = firstDry(reader, 80, 0, 1, 2);
+            reader.samplePoint(80, right - 1, 100, new Round6Contracts.PointFacts(), detail, null);
             assertEquals(90, detail.water);
             assertEquals(103, detail.bank, 1e-9);
             var out = new BlockSample();
-            reader.sample(80, 2, 100, out);
+            reader.sample(80, right, 100, out);
             assertEquals(detail.bank, out.height, 1e-9);
         }
     }
 
     @Test
     void blendedGroundBanksUseTheColumnHeightInEitherDirection() {
+        checkBankBlend(false);
+        checkBankBlend(true);
+    }
+
+    private static void checkBankBlend(boolean moved) {
         var plain = sections(new float[] {0, 0}, new float[] {90, 90}, new float[] {4, 4});
         var table = RiverTable.neutral(plain.vectors, 1);
         int row = (80 - 44) / RiverTable.ROW_BLOCKS;
         table.bankRight[row - 1] = table.bankRight[row + 1] = 32;
         table.bankRight[row] = (byte) RiverTable.BANK_AS_GROUND;
-        try (var reader = new FluvialReader(plain.withRiverTable(table))) {
+        var form = plain.withRiverTable(table);
+        form.header.read.softWaters = moved;
+        try (var reader = new FluvialReader(form)) {
             var out = new BlockSample();
             for (int x : new int[] {78, 82}) {
-                reader.sample(x, 2, 100, out);
-                assertEquals(97, out.height);
-                assertEquals(3, out.sideCut);
-                assertEquals(92, out.floor);
-                reader.sample(x, 2, 91, out);
+                int right = firstDry(reader, x, 0, 1, 2);
+                double d = gap(reader, x, right);
+                reader.sample(x, right, 100, out);
+                double height = 97 + rise(d);
+                assertEquals(height, out.height);
+                assertEquals(100 - height, out.sideCut);
+                assertEquals(90 + 2 * (1 - d / 3), out.floor);
+                reader.sample(x, right, 91, out);
                 assertEquals(91, out.height);
-                reader.sample(x, 2, 85, out);
+                reader.sample(x, right, 85, out);
                 assertEquals(90, out.height);
             }
-            reader.sample(76, 2, 85, out);
-            assertEquals(94, out.height, "the next row has no weight here");
+            int right = firstDry(reader, 76, 0, 1, 2);
+            reader.sample(76, right, 85, out);
+            assertEquals(90 + 4 * (1 - gap(reader, 76, right) / 3), out.height, "the next row has no weight here");
         }
     }
 
@@ -266,18 +331,31 @@ class RiverSectionTest {
 
     @Test
     void raisedRiverSealsItsNeighboursButQuickHasNoExactCrownBehindThem() {
+        checkRaisedRiver(false);
+        checkRaisedRiver(true);
+    }
+
+    private static void checkRaisedRiver(boolean moved) {
         var flat = GateFixtures.flatForm(0, null, 0, 0, "c4Hydraulics", "0");
         var v = GateFixtures.drawnVectors(flat, new GateFixtures.Drawn().at(100, 200, 110, 8).to(180, 200, 110, 8, 4));
         var plain = new StoredForm(flat.header, flat.tiles, v);
-        try (var quick = new FluvialReader(plain.withRiverTable(RiverTable.neutral(v, 1)));
+        var form = plain.withRiverTable(RiverTable.neutral(v, 1));
+        form.header.read.softWaters = moved;
+        try (var quick = new FluvialReader(form);
              var original = new FluvialReader(plain)) {
             var column = new BlockSample();
             for (int side : new int[] {-1, 1}) {
-                quick.sample(140, 200 + 3 * side, 96, column);
+                int dry = firstDry(quick, 140, 200, side, 4);
+                // The 14-block drop stops any advance at the original bank. The ring must still
+                // cover the possible water of a higher neighbour, and stop where it did before.
+                int first = 200 + side * Math.min(4, Math.abs(dry - 200));
+                quick.sample(140, first - side, 96, column);
                 assertEquals(110.0, column.water);
-                quick.sample(140, 200 + 4 * side, 96, column);
-                assertTrue(Double.isNaN(column.water) && column.height >= 110);
-                quick.sample(140, 200 + 5 * side, 96, column);
+                for (int z = first; z != dry + side; z += side) {
+                    quick.sample(140, z, 96, column);
+                    assertTrue(Double.isNaN(column.water) && column.height >= 110 && column.height <= 111);
+                }
+                quick.sample(140, dry + side, 96, column);
                 assertEquals(96.0, column.height);
                 original.sample(140, 200 + 5 * side, 96, column);
                 assertTrue(column.height >= 110);

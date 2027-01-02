@@ -10,7 +10,7 @@ import raccoonman.reterraforged.world.worldgen.noise.function.Interpolation;
 record SimplexRidge(float frequency, int octaves, float lacunarity, float gain, Interpolation interpolation, float[] spectralWeights, float min, float max) implements Noise {
 	public static final MapCodec<PerlinRidge> CODEC = RecordCodecBuilder.mapCodec(instance -> instance.group(
 		Codec.FLOAT.fieldOf("frequency").forGetter(PerlinRidge::frequency),
-		Codec.INT.fieldOf("octaves").forGetter(PerlinRidge::octaves),
+		OctaveCount.FIELD.forGetter(PerlinRidge::octaves),
 		Codec.FLOAT.fieldOf("lacunarity").forGetter(PerlinRidge::lacunarity),
 		Codec.FLOAT.fieldOf("gain").forGetter(PerlinRidge::gain),
 		Interpolation.CODEC.fieldOf("interpolation").forGetter(PerlinRidge::interpolation)
@@ -19,7 +19,7 @@ record SimplexRidge(float frequency, int octaves, float lacunarity, float gain, 
 	public SimplexRidge(float frequency, int octaves, float lacunarity, float gain, Interpolation interpolation) {
 		this(frequency, octaves, lacunarity, gain, interpolation, calculateSpectralWeights(lacunarity));
 	}
-	
+
 	private SimplexRidge(float frequency, int octaves, float lacunarity, float gain, Interpolation interpolation, float[] spectralWeights) {
 		this(frequency, octaves, lacunarity, gain, interpolation, spectralWeights, 0.0F, Simplex2.max(octaves, gain));
 	}
@@ -72,7 +72,7 @@ record SimplexRidge(float frequency, int octaves, float lacunarity, float gain, 
 	public boolean equals(Object o) {
 		return o instanceof SimplexRidge other && other.frequency == this.frequency && other.octaves == this.octaves && other.lacunarity == this.lacunarity && other.gain == this.gain && other.interpolation.equals(this.interpolation);
 	}
-	
+
 	private static float[] calculateSpectralWeights(float lacunarity) {
 		float frequency = 1.0F;
 		float[] spectralWeights = new float[30];

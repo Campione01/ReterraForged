@@ -58,6 +58,8 @@ final class ReliefWindow {
 
     boolean done() { return left == 0; }
 
+    int open() { return left; }
+
     /**
      * Lists the sites to scan: {@link #order} holds them in its low bits, run {@code r} from {@link #runs}{@code [r]} on.
      * Neighbouring sites read the same columns. One lane gets them, but in runs that others can take over. A site that

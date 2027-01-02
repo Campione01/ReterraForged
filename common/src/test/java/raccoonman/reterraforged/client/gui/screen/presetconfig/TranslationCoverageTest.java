@@ -128,6 +128,20 @@ public class TranslationCoverageTest {
 	}
 
 	@Test
+	void theSentencesOfTheBiomeAreaSearchAreTranslated(@TempDir Path output) throws Exception {
+		var keys = List.of("unknown", "searching", "none", "cancelled", "source", "timeout", "incomplete", "missed", "found", "provisional").stream()
+			.map(name -> "reterraforged.command.locate.area." + name).toList();
+		JsonObject english = lang("en_us");
+		JsonObject chinese = lang("zh_cn");
+		for (String key : keys) {
+			assertTrue(english.has(key) && chinese.has(key), key);
+			assertNotEquals(english.get(key), chinese.get(key), key);
+			assertEquals(placeholders(english.get(key).getAsString()), placeholders(chinese.get(key).getAsString()), key);
+		}
+		assertDatagenMatches(output, english, keys);
+	}
+
+	@Test
 	void seabedAndShoreControlsAreTranslated(@TempDir Path output) throws Exception {
 		List<String> keys = new ArrayList<>();
 		for (String control : List.of(RTFTranslationKeys.GUI_BUTTON_SEABED_MODE, RTFTranslationKeys.GUI_BUTTON_SHORE_PROFILE, RTFTranslationKeys.GUI_SLIDER_SHORE_DEPTH)) {

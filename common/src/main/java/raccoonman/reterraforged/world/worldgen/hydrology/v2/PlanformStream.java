@@ -222,7 +222,7 @@ final class PlanformStream {
         boolean alluvial = course && !(land instanceof GorgeLand);
         double[] a = alluvial ? CourseFilters.average(raw, arc, w0) : ChannelNetwork.envelope(raw, arc, quarter);
         for (int q = 0; q < n; q++) {
-            if (alluvial && (land.softness(q) == 0 || w0[q] < p.minWidth)) a[q] = 0;
+            if (alluvial && land.softness(q) == 0) a[q] = 0;
             a[q] *= Planform.smooth(Math.min(arc[q], total - arc[q]) / (p.taperWidths * w0[q]));
         }
         for (double f : land.junctions()) {

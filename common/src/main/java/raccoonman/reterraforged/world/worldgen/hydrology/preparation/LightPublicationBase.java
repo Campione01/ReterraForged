@@ -27,7 +27,9 @@ final class LightPublicationBase implements NativePublicationSurvey.Renderer {
 	private static final int GROUP = 2, BATCH = GROUP * Long.SIZE;
 	/** One half for the ground of a batch, the other for its wet columns. */
 	private static final int CELLS = 2 * BATCH;
-	private static final byte SUPPORT = 1, MIDDLE = 2, LOCKED = 4;
+	private static final byte SUPPORT = 1, MIDDLE = 2, LOCKED = 4, SHORE = 8;
+	/** Blocks along the squares in which the dry columns are read. It changes only the time this takes. */
+	private static final int SQUARE = 8;
 	private final Heightmap heightmap;
 	private final TerrainBatch terrain;
 	private final Cell[] ground = new Cell[BATCH], wet = new Cell[BATCH];
@@ -192,6 +194,7 @@ final class LightPublicationBase implements NativePublicationSurvey.Renderer {
 			this.prepareBlock(x0, z0, stride, start, end);
 			start = end;
 		}
+		this.lockDry(x0, z0, stride, check);
 		long filled = timed ? PublicationCounters.cpu() : 0;
 		for (int i = 0; i < count; i++) {
 			if ((i & 4095) == 0) check.run();
@@ -217,36 +220,50 @@ final class LightPublicationBase implements NativePublicationSurvey.Renderer {
 		}
 		int pending = 0;
 		for (int j = 0; j < asked; j++) {
-			int i = this.slots[j], x = x0 + i % stride, z = z0 + i / stride;
+			int i = this.slots[j];
 			// Match the native frame's float block height, then return to normalized units.
 			float height = (float) (this.ground[j].height * (double) this.units) / this.units;
 			this.raw[i] = height;
-			if (height < this.water) this.queue(pending++, i, x, z);
-			else if (pending == 0 && (this.state[i] & MIDDLE) != 0) this.markDry(i, x, z);
+			if (height < this.water) this.queue(pending++, i, x0 + i % stride, z0 + i / stride);
 		}
 		if (pending == 0) return;
 		this.filters(pending);
-		// Merge the compact wet inputs back in stencil order, including dry marks between them.
-		int lane = 0;
-		for (int i = this.slots[0]; i < end; i++) {
-			boolean middle = (this.state[i] & MIDDLE) != 0;
-			if (lane < pending && this.slots[lane] == i) {
-				Cell marked = this.wet[lane];
-				this.raw[i] = marked.height;
-				if (middle) {
-					this.markShore(lane);
-					if (marked.erosionMask) this.state[i] |= LOCKED;
-				}
-				lane++;
-			} else if (middle) {
-				this.markDry(i, x0 + i % stride, z0 + i / stride);
+		for (int lane = 0; lane < pending; lane++) {
+			int i = this.slots[lane];
+			Cell marked = this.wet[lane];
+			this.raw[i] = marked.height;
+			this.state[i] |= SHORE;
+			if ((this.state[i] & MIDDLE) != 0) {
+				this.markShore(lane);
+				if (marked.erosionMask) this.state[i] |= LOCKED;
 			}
 		}
 	}
 
-	private void markDry(int i, int x, int z) {
+	// A sample keeps the channels of the last few squares, so a square is read to its end before the next.
+	private void lockDry(int x0, int z0, int stride, Runnable check) {
+		for (int top = 0, bottom; top < stride; top = bottom) {
+			check.run();
+			bottom = Math.min(stride, top + SQUARE - Math.floorMod(z0 + top, SQUARE));
+			for (int left = 0, right; left < stride; left = right) {
+				right = Math.min(stride, left + SQUARE - Math.floorMod(x0 + left, SQUARE));
+				for (int z = top; z < bottom; z++) {
+					for (int x = left; x < right; x++) {
+						int i = z * stride + x;
+						if ((this.state[i] & (MIDDLE | SHORE)) == MIDDLE) this.lockDry(i, x0 + x, z0 + z);
+					}
+				}
+			}
+		}
+	}
+
+	private void lockDry(int i, int x, int z) {
+		if (this.heightmap.volcanoes() != null && this.heightmap.volcanoes().liveNear(x, z, 8) != null) {
+			this.state[i] |= LOCKED;
+			return;
+		}
 		this.cell.reset().height = this.raw[i];
-		this.overlay.mark(this.cell, x, z, this.scratch);
+		this.overlay.lock(this.cell, x, z, this.scratch);
 		if (this.cell.erosionMask) this.state[i] |= LOCKED;
 	}
 

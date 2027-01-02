@@ -69,6 +69,9 @@ public final class ChannelVectors {
 
     /** The finished columns of the river deltas, null without one. Only the reader of the finished landmass lays them over its columns. */
     public final DeltaColumns deltas;
+    final MouthFans fans;
+    final float[] tapers;
+    public final GlacierIce glaciers;
 
     /** Grain, bars, banks and types along the streams, null in a landmass without them. */
     public final RiverTable table;
@@ -113,13 +116,17 @@ public final class ChannelVectors {
                    byte[] end, byte[] kind, int[] parent, float[] age, float[] lakeLevel, int[] lakeNodes, double originX,
                    double originZ, int cellsX, int cellsZ, int[] cellStart, int[] cellSegment, float[] shoulder) {
         this(start, x, z, water, depth, width, order, receiving, end, kind, parent, age, lakeLevel, lakeNodes,
-            originX, originZ, cellsX, cellsZ, cellStart, cellSegment, shoulder, null, null, null, false);
+            originX, originZ, cellsX, cellsZ, cellStart, cellSegment, shoulder, null, null, null, false, null, null, null);
     }
 
     private ChannelVectors(int[] start, float[] x, float[] z, float[] water, float[] depth, float[] width, int[] order,
                    int[] receiving, byte[] end, byte[] kind, int[] parent, float[] age, float[] lakeLevel, int[] lakeNodes,
                    double originX, double originZ, int cellsX, int cellsZ, int[] cellStart, int[] cellSegment, float[] shoulder,
-                   ReaderCache readerCache, DeltaColumns deltas, RiverTable table, boolean tableIndex) {
+                   ReaderCache readerCache, DeltaColumns deltas, RiverTable table, boolean tableIndex, MouthFans fans, float[] tapers,
+                   GlacierIce glaciers) {
+        this.glaciers = glaciers;
+        this.tapers = tapers;
+        this.fans = fans;
         this.tableIndex = tableIndex;
         this.readerCache = readerCache;
         this.deltas = deltas;
@@ -232,7 +239,36 @@ public final class ChannelVectors {
     /** The same vectors with these river deltas, null for none. What readers derive from the streams stays shared. */
     public ChannelVectors withDeltas(DeltaColumns columns) {
         return columns == deltas ? this : new ChannelVectors(start, x, z, water, depth, width, order, receiving, end, kind, parent, age,
-            lakeLevel, lakeNodes, indexOriginX, indexOriginZ, cellsX, cellsZ, cellStart, cellSegment, shoulder, readerCache, columns, table, tableIndex);
+            lakeLevel, lakeNodes, indexOriginX, indexOriginZ, cellsX, cellsZ, cellStart, cellSegment, shoulder, readerCache, columns, table, tableIndex, fans, tapers, glaciers);
+    }
+
+    public ChannelVectors withGlaciers(GlacierIce ice) {
+        return ice == glaciers ? this : new ChannelVectors(start, x, z, water, depth, width, order, receiving, end, kind, parent,
+            age, lakeLevel, lakeNodes, indexOriginX, indexOriginZ, cellsX, cellsZ, cellStart, cellSegment, shoulder,
+            readerCache, deltas, table, tableIndex, fans, tapers, ice);
+    }
+
+    /** Packed vector section, immutable like the stream arrays. */
+    public int[] mouthFans() { return fans == null ? new int[0] : fans.words; }
+
+    public long mouthFanBytes() { return fans == null ? 0 : fans.bytes(); }
+
+    public ChannelVectors withMouthFans(int[] words) {
+        if (words.length == 0 && fans == null) return this;
+        return new ChannelVectors(start, x, z, water, depth, width, order, receiving, end, kind, parent, age,
+            lakeLevel, lakeNodes, indexOriginX, indexOriginZ, cellsX, cellsZ, cellStart, cellSegment, shoulder,
+            readerCache, deltas, table, tableIndex, words.length == 0 ? null : new MouthFans(words, this), tapers, glaciers);
+    }
+
+    /** Clear terminal blocks in stream order. Empty when no end retreats. */
+    public float[] mouthTapers() { return tapers == null ? new float[0] : tapers; }
+
+    public ChannelVectors withMouthTapers(float[] lengths) {
+        if (lengths.length == 0 && tapers == null) return this;
+        if (lengths.length != 0) MouthTaper.require(this, lengths);
+        return new ChannelVectors(start, x, z, water, depth, width, order, receiving, end, kind, parent, age,
+            lakeLevel, lakeNodes, indexOriginX, indexOriginZ, cellsX, cellsZ, cellStart, cellSegment, shoulder,
+            readerCache, deltas, table, tableIndex, fans, lengths.length == 0 ? null : lengths, glaciers);
     }
 
     /** The same vectors with this river table, null for none. It belongs to these streams. Readers derive from it, so they share nothing
@@ -246,7 +282,7 @@ public final class ChannelVectors {
     ChannelVectors withBoundTable(RiverTable rows) {
         return rows == table ? this : new ChannelVectors(start, x, z, water, depth, width, order, receiving, end, kind, parent, age,
             lakeLevel, lakeNodes, indexOriginX, indexOriginZ, cellsX, cellsZ, cellStart, cellSegment, shoulder,
-            readerCache == null ? null : new ReaderCache(readerCache.source), deltas, rows, tableIndex || rows != null);
+            readerCache == null ? null : new ReaderCache(readerCache.source), deltas, rows, tableIndex || rows != null, fans, tapers, glaciers);
     }
 
     private static void requireDryRiver(int s, int[] start, float[] water, int[] receiving, byte[] end, byte[] kind, int[] parent,
@@ -304,7 +340,8 @@ public final class ChannelVectors {
         return 4L * (start.length + x.length * 5L + order.length * 2L + lakeLevel.length + lakeNodes.length + cellStart.length
             + cellSegment.length) + end.length + (kind == null ? 0L : kind.length * 9L)
             + (shoulder == null ? 0L : 4L * shoulder.length) + (deltas == null ? 0L : deltas.bytes())
-            + (table == null ? 0L : table.bytes());
+            + (table == null ? 0L : table.bytes()) + mouthFanBytes() + (glaciers == null ? 0L : glaciers.bytes())
+            + (tapers == null ? 0L : AdaptiveLeaves.arrayBytes(4L * tapers.length));
     }
 
     // At admission neither an area ratio nor THIN_MAX_LENGTH bounds the resampled
@@ -365,6 +402,9 @@ public final class ChannelVectors {
             actualVectorIndexBytes(vectors.cellStart.length - 1, vectors.cellSegment.length));
         if (vectors.readerCache != null) streams += vectors.readerCache.bytes() - 32;
         if (vectors.table != null) streams = Math.addExact(streams, vectors.table.bytes());
+        if (vectors.fans != null) streams = Math.addExact(streams, vectors.fans.bytes());
+        if (vectors.glaciers != null) streams = Math.addExact(streams, vectors.glaciers.bytes());
+        if (vectors.tapers != null) streams = Math.addExact(streams, AdaptiveLeaves.arrayBytes(4L * vectors.tapers.length));
         return vectors.deltas == null ? streams : Math.addExact(streams, vectors.deltas.bytes());
     }
 
@@ -625,7 +665,7 @@ public final class ChannelVectors {
                 System.arraycopy(count, 1, count, 0, count.length - 1);
                 count[count.length - 1] = seg.length;
                 return new ChannelVectors(start, x, z, water, depth, width, order, receiving, end, kind, parent, age, lakeLevel,
-                    lakeNodes, originX, originZ, cellsX, cellsZ, count, seg, shoulder, new ReaderCache(source), null, rows, table);
+                    lakeNodes, originX, originZ, cellsX, cellsZ, count, seg, shoulder, new ReaderCache(source), null, rows, table, null, null, null);
             }
         }
         throw new IllegalStateException();

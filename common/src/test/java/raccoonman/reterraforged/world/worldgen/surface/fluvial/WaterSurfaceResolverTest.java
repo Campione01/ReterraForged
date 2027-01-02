@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import org.junit.jupiter.api.Test;
 
+import raccoonman.reterraforged.data.worldgen.preset.settings.WorldHeight;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialMarks;
@@ -28,6 +29,28 @@ class WaterSurfaceResolverTest {
 		cell.height = (float) ((waterBlocks - 3.0) / levels.worldHeight);
 		cell.fluvialWaterLevel = (float) (waterBlocks / levels.worldHeight);
 		return cell;
+	}
+
+	@Test
+	void aStoredCrossingKeepsBothProductsAndTheOneDeepBedOnEveryScale() {
+		for (int units = WorldHeight.MIN; units <= WorldHeight.MAX; units += WorldHeight.STEP) {
+			for (int y = -64; y <= units; y++) {
+				crossing(Math.nextDown((float) y), units);
+				crossing(y, units);
+				crossing(Math.nextUp((float) y), units);
+			}
+		}
+		// The chord reaches the rounding boundary halfway between two stored floats.
+		crossing(99 - 0.5 * Math.ulp(99F), 208);
+	}
+
+	private static void crossing(double water, int units) {
+		int top = (int) Math.floor((float) water);
+		float level = WaterSurfaceResolver.encodedWater(water, units, true);
+		float bed = WaterSurfaceResolver.encodedBed(water - 1, water, units, true);
+		assertEquals(top, (int) Math.floor(level * (double) units), () -> "double at " + water + " / " + units);
+		assertEquals(top, (int) Math.floor(level * units), () -> "float at " + water + " / " + units);
+		assertEquals(top - 1, (int) (bed * units), () -> "bed at " + water + " / " + units);
 	}
 
 	@Test

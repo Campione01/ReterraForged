@@ -24,6 +24,7 @@ import raccoonman.reterraforged.world.worldgen.noise.module.NearestSites;
 import raccoonman.reterraforged.world.worldgen.noise.module.LegacyMoisture;
 import raccoonman.reterraforged.world.worldgen.noise.module.LegacyTemperature;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
+import raccoonman.reterraforged.world.worldgen.noise.module.NoiseGraph;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noises;
 import raccoonman.reterraforged.world.worldgen.util.Seed;
 
@@ -98,6 +99,11 @@ public class ClimateModule {
 		
 		Noise macroBiomeNoise = Noises.worley(seed.next(), climateSettings.biomeShape.macroNoiseSize);
 		this.macroBiomeNoise = macroBiomeNoise;
+	}
+
+	// Called once by Climate.make. The temperature wave sees cell centres, including on mountains.
+	void bindTemperature(int rules) {
+		this.temperature = NoiseGraph.bind(this.temperature, rules, this.biomeFreq);
 	}
 
 	/** Whether the beach of an island has the fixed climate of RTF's own; otherwise it has that of its place, like all other land. */

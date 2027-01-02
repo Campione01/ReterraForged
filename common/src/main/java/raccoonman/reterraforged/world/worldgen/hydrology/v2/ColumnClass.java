@@ -16,8 +16,11 @@ public final class ColumnClass {
     public static final int GRAIN_FINE_SAND = 4;
     public static final int GRAIN_MUD = 5;
 
-    // Grain 6 is a dry mid-channel deposit. Its strength bits name the part of the bar.
+    // Grain 6 is a dry mid-channel deposit. On a bar the strength bits
+    // name its part. On a riffle it is the low gravel top beside a boulder.
     private static final int GRAIN_BAR = 6;
+    // A raised stone on a soft-water front. Its public material is still rock.
+    private static final int GRAIN_BOULDER = 7;
     public static final int BAR_HEAD = 1, BAR_TAIL = 2, BAR_CORE = 3, BAR_RIM = 4;
 
     /** Dry transition patches within a middle bar, ordered from the coarse end. */
@@ -44,11 +47,20 @@ public final class ColumnClass {
 
     /** A hard-rock shelf wide enough to keep the biome surface. */
     public static final short LEDGE = 1 << 12;
+    /**
+     * On a wet channel, the shelf bit names gravel that the water of the pool above only runs over: it stands one block under the
+     * level of its column and holds no water of its own. Everybody but the planner of the water may take it for a shallow river.
+     */
+    public static final short RUN = LEDGE;
     /** Dry grooves keep the material of their wall. */
     public static final short GULLY = 1 << 13;
+    /** On a wet channel, the dry gully bit instead identifies its planned solid floor. */
+    public static final short CHANNEL_FLOOR = 1 << 13;
     /** A shaped, dry valley wall, and the harder part of the rock transition. */
     public static final short SIDE = 1 << 14;
     public static final short HARD_SIDE = (short) (1 << 15);
+    /** Only on CHANNEL. A wet column cannot be a dry valley wall. */
+    public static final short OPEN_WATER = HARD_SIDE;
 
     /** Band: distance from the water and height over it in one. */
     public static final int BAND_NONE = 0;
@@ -81,14 +93,43 @@ public final class ColumnClass {
         return (short) (GRAIN_BAR | PLACE_BAR << PLACE_SHIFT | part << STRENGTH_SHIFT);
     }
 
+    static short boulder(int strength) {
+        return (short) (GRAIN_BOULDER | PLACE_RIFFLE << PLACE_SHIFT | strength << STRENGTH_SHIFT);
+    }
+
+    // Ice would dry up what runs below it.
+    static short run(int grain, int strength) {
+        return (short) (of(grain, PLACE_RIFFLE, BAND_NONE, strength) | RUN | OPEN_WATER);
+    }
+
+    /** @param column of a wet channel, a dry shelf has the same bit */
+    public static boolean running(short column) {
+        return (column & RUN) != 0;
+    }
+
+    static short shoal(short column) {
+        return (short) ((column & ~7) | GRAIN_BAR);
+    }
+
+    /** Only soft-water fronts mark exposed gravel and boulders this way. */
+    public static boolean rapidStone(short column) {
+        return (column & 7) >= GRAIN_BAR && place(column) == PLACE_RIFFLE;
+    }
+
+    public static boolean raisedBoulder(short column) {
+        return (column & 7) == GRAIN_BOULDER;
+    }
+
     /** Zero outside a varied middle bar, including on earlier land. */
     public static int middleBar(short column) {
-        return (column & 7) == GRAIN_BAR ? strength(column) : 0;
+        return (column & 7) == GRAIN_BAR && place(column) == PLACE_BAR ? strength(column) : 0;
     }
 
     public static int grain(short column) {
         int grain = column & (1 << GRAIN_BITS) - 1;
+        if (grain == GRAIN_BOULDER) return GRAIN_ROCK;
         if (grain != GRAIN_BAR) return grain;
+        if (place(column) == PLACE_RIFFLE) return GRAIN_COARSE_GRAVEL;
         return switch (strength(column)) {
             case BAR_HEAD -> GRAIN_COARSE_GRAVEL;
             case BAR_GRAVEL_MIX, BAR_SAND_MIX -> GRAIN_GRAVEL_SAND;

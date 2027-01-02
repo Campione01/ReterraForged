@@ -15,6 +15,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import net.minecraft.client.gui.navigation.ScreenRectangle;
 import net.minecraft.locale.Language;
 import raccoonman.reterraforged.client.data.RTFTranslationKeys;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialComputation;
@@ -94,7 +95,7 @@ class PublishingProgressTest {
 	private void assertPublishing() {
 		this.latch.beginPass(() -> {}, this.coordinator);
 		assertEquals(PreviewRevealLatch.Cover.PROGRESS, this.latch.cover());
-		var overlay = PreviewComputeOverlay.running(this.latch.state(), this.latch.progress(), 0, 0, 270, GameFontWidth.INSTANCE, Locale.US);
+		var overlay = PreviewComputeOverlay.running(this.latch.state(), this.latch.progress(), new ScreenRectangle(0, 0, 270, 270), GameFontWidth.INSTANCE, Locale.US);
 		assertEquals(PreviewComputeOverlay.BarColor.GREEN, overlay.bar().color());
 		assertTrue(overlay.lines().stream().noneMatch(line -> line.text().contains("left")), overlay.lines()::toString);
 	}

@@ -231,13 +231,15 @@ public final class ErosionSolver {
                 st.z[i] = st.z0[i];
             }
             result.upliftTouched = touched;
+            if (st.glaciers != null) st.iceScale = scale;
         }
         try (RowParallel parallel = new RowParallel(p.threads, threads, control)) {
             control.check();
             control.progress("conditioning", 0.0);
             timer.start("conditioning");
             ErosionParameters lakeP = lakeParams(p, scale);
-            result.conditioning = HydrologicalConditioner.condition(st, lakeP, control, parallel);
+            result.conditioning = p.epochFlow ? HydrologicalConditioner.condition(st, lakeP, control, parallel)
+                : HydrologicalConditioner.legacy(st, lakeP, control, parallel);
             control.progress("conditioning", p.epochFlow && adaptive != null ? 0.05 : 1.0);
             st.initSlopeLimits(p, parallel);
             LakeEvolution.initFloors(st, lakeP, parallel);
@@ -1028,12 +1030,14 @@ public final class ErosionSolver {
             result.pits = PitCheck.check(st, control, parallel);
             timer.stop();
         }
+        PublicationProgress.report(control, PublicationProgress.Step.PITS, 1, 1);
         result.stopReason = Round6Contracts.FIXED_AGE_COMPLETE;
         if (writeMask != null) {
             EvolutionMetrics.mark(parallel, "transition");
             SlopeRetreat.transition(st, topology, lakes, parallel, control);
             writeMask.finish(topology.basinLabels());
         }
+        PublicationProgress.report(control, PublicationProgress.Step.RETREAT, 1, 1);
     }
 
     static RuntimeException abortEpoch(EpochTransaction proposal, EpochSettlement settlement, Throwable failure,

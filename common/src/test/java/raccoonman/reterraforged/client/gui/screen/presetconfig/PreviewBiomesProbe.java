@@ -84,6 +84,7 @@ import raccoonman.reterraforged.world.worldgen.HydrologySearch;
 import raccoonman.reterraforged.world.worldgen.RTFRandomState;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.biome.RTFMultiNoiseBiomeSource;
+import raccoonman.reterraforged.world.worldgen.biome.territory.BiomeAuditCatalogue;
 import raccoonman.reterraforged.world.worldgen.biome.territory.BiomeGround;
 import raccoonman.reterraforged.world.worldgen.biome.territory.BiomeOverview;
 import raccoonman.reterraforged.world.worldgen.biome.territory.BiomePatches;
@@ -95,6 +96,7 @@ import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlayRegist
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.LandTemperature;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.world.FluvialWorldBinding;
+import raccoonman.reterraforged.world.worldgen.hydrology.preparation.ReadyPreviewBase;
 import terrablender.api.Region;
 import terrablender.api.RegionType;
 import terrablender.api.Regions;
@@ -119,6 +121,7 @@ public final class PreviewBiomesProbe {
 	private static final int[] CHUNKS = {3, 12, 14, 17, 19, 22, 58, 62};
 	/** The middles of the frames, by column and row: all but the last lie among the lakes and streams. */
 	private static final int[][] FRAMES = {{2048, 0}, {10240, 20480}, {18432, -20480}, {6144, 40960}, {14336, -40960}, {-30720, 10240}};
+	private static final ResourceKey<Biome> ASH = ResourceKey.create(Registries.BIOME, ResourceLocation.parse("regions_unexplored:ashen_woodland"));
 	private static final Set<ResourceKey<Biome>> OF_THE_REGION = Set.of(Biomes.CRIMSON_FOREST, Biomes.WARPED_FOREST, Biomes.SOUL_SAND_VALLEY, Biomes.BASALT_DELTAS);
 
 	/** Those of the Create World screen. */
@@ -129,14 +132,25 @@ public final class PreviewBiomesProbe {
 			new MappedRegistry<>(RTFRegistries.NOISE, Lifecycle.stable()).freeze(), new MappedRegistry<>(RTFRegistries.STRUCTURE_RULE, Lifecycle.stable()).freeze())).compositeAccess();
 	}
 
-	public static void main(String[] args) throws Exception {
+	static RegistryAccess game() throws Exception {
+		return setup().game;
+	}
+
+	private static PreviewBiomesProbe setup() throws Exception {
 		TestContexts.bootstrapMinecraft();
 		GateDatapackMain.bootstrapRtfContent();
 		TerraBlender.CONFIG = new TerraBlenderConfig(Path.of("config/terrablender.toml"));
-		var program = new PreviewBiomesProbe(BiomeSettingsOfModsProbe.registries(List.of()));
+		var pack = BiomeSettingsOfModsProbe.modPack(Path.of("mods"), Map.of(ASH.location().toString(), 0.7F));
+		var program = new PreviewBiomesProbe(BiomeSettingsOfModsProbe.registries(List.of(pack)));
 		program.registerRegions();
+		return program;
+	}
+
+	public static void main(String[] args) throws Exception {
+		var program = setup();
 		PreviewBiomes known = read(program.game);
 		assertFalse(((IExtendedParameterList<?>) (Object) program.table()).isInitialized(), "the world starts its table of climates itself");
+		program.aRegisteredVolcanicBiomeStillNeedsAPlaceInTheSource(known, true);
 		program.aPreviewShowsWhatTheWorldHas(known, program.settings(true));
 		program.aPreviewShowsWhatTheWorldHas(known, program.settings(false));
 		program.aSourceWithOneBiomeHasItEverywhere();
@@ -147,13 +161,31 @@ public final class PreviewBiomesProbe {
 		program.whatNeedsAServerIsNotGuessed();
 	}
 
+	private void aRegisteredVolcanicBiomeStillNeedsAPlaceInTheSource(PreviewBiomes preview, boolean known) {
+		var preset = TestContexts.preset().forNewWorld();
+		preset.rivers().hydrologyMode = HydrologyMode.FLAT;
+		preset.miscellaneous().volcanoBiomeUsage = 1;
+		var overview = BiomeOverview.read(this.game);
+		assertTrue(overview.mods().stream().anyMatch(mod -> mod.biomes().contains(ASH)));
+		assertTrue(overview.biomes(preset).snapshot().land().volcanic().isEmpty());
+		var audit = preview.audit(preset, this.game, SEED);
+		assertEquals(known, audit.known());
+		var land = audit.land().snapshot().land();
+		assertTrue(land.volcanic().isEmpty());
+		assertTrue(land.biomes().stream().anyMatch(biome -> OF_THE_REGION.contains(biome.biome())));
+		if (known) {
+			var entry = BiomeAuditCatalogue.read(this.game, preset, overview).entries().stream().filter(row -> row.id().equals(ASH)).findFirst().orElseThrow();
+			assertTrue(entry.routes().stream().anyMatch(route -> route.code().equals("outside_source")));
+		}
+	}
+
 	/** By the way that the screen goes. */
-	private static PreviewBiomes read(RegistryAccess registries) {
+	static PreviewBiomes read(RegistryAccess registries) {
 		return new BiomeOverviewLoader(BiomeOverview::read, Runnable::run, Runnable::run).biomes(registries).join();
 	}
 
 	/** The preset of a new world, and what it makes of the registries: that is what the previews and the data pack of the world are made of. */
-	private record Settings(Preset preset, HolderLookup.Provider world) {
+	record Settings(Preset preset, HolderLookup.Provider world) {
 		/** With the climate of the world but no blocks, whose functions need some of the game's that only a data pack brings together with these. */
 		NoiseGeneratorSettings noise() {
 			NoiseGeneratorSettings noise = this.world.lookupOrThrow(Registries.NOISE_SETTINGS).getOrThrow(NoiseGeneratorSettings.OVERWORLD).value();
@@ -190,7 +222,7 @@ public final class PreviewBiomesProbe {
 			for (int[] middle : FRAMES) {
 				int left = middle[0] - SAMPLES * BLOCKS_A_SAMPLE / 2, top = middle[1] - SAMPLES * BLOCKS_A_SAMPLE / 2;
 				BiomeMap map = editor.frame(known, settings, middle[0], middle[1], BLOCKS_A_SAMPLE);
-				BiomeMap.Places sameGround = known.places(settings.preset(), lookup.getHeightmap(), 0, 0, 1);
+				BiomeMap.Places sameGround = known.places(settings.preset(), lookup.getHeightmap(), new ReadyPreviewBase.Viewport(0, 0, 1, SAMPLES, SAMPLES));
 				for (ChunkPos position : chunks(left, top)) {
 					ChunkAccess chunk = world.chunkWithBiomes(position);
 					var frame = new WorldFrame(banks.at(position.getMinBlockX(), position.getMinBlockZ()), context.generator.getFluvialOverlay());
@@ -259,20 +291,32 @@ public final class PreviewBiomesProbe {
 
 	private void whatNeedsAServerIsNotGuessed() throws Exception {
 		PreviewBiomes known = read(this.game);
+		this.aRegisteredVolcanicBiomeStillNeedsAPlaceInTheSource(known, false);
 		assertRough(known, this.settings(false));
 		Set<ResourceKey<Biome>> shown = biomes(map(known, this.settings(true)));
 		assertTrue(shown.contains(null), "the sea of a managed world");
 		shown.remove(null);
+		Set<ResourceKey<Biome>> possible = new HashSet<>(OF_THE_REGION);
+		this.table().values().forEach(row -> possible.add(row.getSecond().unwrapKey().orElseThrow()));
+		possible.add(Biomes.MUSHROOM_FIELDS);
 		Set<ResourceKey<Biome>> land = new HashSet<>();
 		BiomeOverview.read(this.game).mods().forEach(mod -> land.addAll(mod.biomes()));
+		land.retainAll(possible);
+		assertFalse(shown.contains(ASH));
 		assertTrue(shown.size() > 3 && land.containsAll(shown), "its land: " + shown);
+
+		BiomeCoordinator.OVERWORLD.addReplacement(Biomes.PLAINS, ASH, 0.5);
+		var offered = BiomeOverview.read(this.game);
+		assertTrue(offered.needsAServer());
+		assertTrue(offered.biomes(TestContexts.preset().forNewWorld()).snapshot().land().volcanic().stream().anyMatch(biome -> biome.biome().equals(ASH)));
 	}
 
 	private static void assertRough(PreviewBiomes known, Settings settings) {
 		try (Editor editor = new Editor()) {
 			var context = editor.context(known, settings.preset());
 			var tile = context.generator.generateZoomed(0, 0, 200, false).join();
-			BiomeMap map = BiomeMap.of(tile, SAMPLES, context.levels, known.places(settings.preset(), context.lookup.getHeightmap(), 0, 0, 200), known.colors());
+			BiomeMap map = BiomeMap.of(tile, SAMPLES, context.levels, known.places(settings.preset(), context.lookup.getHeightmap(),
+				new ReadyPreviewBase.Viewport(0, 0, 200, SAMPLES, SAMPLES)), known.colors());
 			Levels levels = context.levels;
 			tile.iterate((cell, x, z) -> {
 				assertNull(map.biome(x, z));
@@ -370,9 +414,8 @@ public final class PreviewBiomesProbe {
 			var context = this.context(known, settings.preset());
 			try {
 				var tile = context.generator.generateZoomed(middleX, middleZ, blocksPerSample, false).join();
-				float half = SAMPLES * blocksPerSample / 2.0F;
 				return BiomeMap.of(tile, tile.getBlockSize().size(), context.levels,
-					known.places(settings.preset(), context.lookup.getHeightmap(), middleX - half, middleZ - half, blocksPerSample), known.colors());
+					known.places(settings.preset(), context.lookup.getHeightmap(), ReadyPreviewBase.Viewport.ofTile(middleX, middleZ, blocksPerSample, SAMPLES)), known.colors());
 			} finally {
 				context.close();
 			}
@@ -427,7 +470,7 @@ public final class PreviewBiomesProbe {
 	}
 
 	/** The overworld as a server starts it, without the server. */
-	private static final class World implements AutoCloseable {
+	static final class World implements AutoCloseable {
 		private static final StructureManager NO_STRUCTURES = new StructureManager(null, new WorldOptions(SEED, true, false), null) {
 			@Override
 			public List<StructureStart> startsForStructure(ChunkPos where, Predicate<Structure> wanted) {
@@ -436,23 +479,26 @@ public final class PreviewBiomesProbe {
 		};
 		private final Registry<Biome> biomes;
 		private final NoiseBasedChunkGenerator generator;
-		private final RandomState state;
+		final RandomState state;
 
 		World(RegistryAccess game, Settings settings) throws Exception {
+			this(game, settings, SEED, new Lakes());
+		}
+
+		World(RegistryAccess game, Settings settings, long seed, FluvialOverlay water) throws Exception {
 			this.biomes = game.registryOrThrow(Registries.BIOME);
 			BiomeSource source = PresetLevelStems.overworldBiomes(game);
 			this.generator = new NoiseBasedChunkGenerator(source, Holder.direct(settings.noise()));
 			// As TerraBlender starts a dimension: its own method for that needs a mod loader, which opens the game's classes to it.
-			((IExtendedParameterList<?>) (Object) ((RTFMultiNoiseBiomeSource) source).reterraforged$parameters()).initializeForTerraBlender(game, RegionType.OVERWORLD, SEED);
+			((IExtendedParameterList<?>) (Object) ((RTFMultiNoiseBiomeSource) source).reterraforged$parameters()).initializeForTerraBlender(game, RegionType.OVERWORLD, seed);
 			Set<Holder<Biome>> possible = new HashSet<>(source.possibleBiomes());
 			OF_THE_REGION.forEach(biome -> possible.add(this.biomes.getHolderOrThrow(biome)));
 			var possibleBiomes = BiomeSource.class.getDeclaredField("possibleBiomes");
 			possibleBiomes.setAccessible(true);
 			possibleBiomes.set(source, (com.google.common.base.Supplier<Set<Holder<Biome>>>) () -> possible);
-			this.state = RandomState.create(settings.noise(), game.lookupOrThrow(Registries.NOISE), SEED);
-			var lakes = new Lakes();
-			BiFunction<Preset, Object, FluvialWorldBinding.Result> overlay = (world, noises) -> new FluvialWorldBinding.Result(lakes,
-				FluvialOverlayRegistry.global().register(lakes, SEED, Level.OVERWORLD.location().toString(), world, this), null);
+			this.state = RandomState.create(settings.noise(), game.lookupOrThrow(Registries.NOISE), seed);
+			BiFunction<Preset, Object, FluvialWorldBinding.Result> overlay = (world, noises) -> new FluvialWorldBinding.Result(water,
+				FluvialOverlayRegistry.global().register(water, seed, Level.OVERWORLD.location().toString(), world, this), null);
 			var initialize = Arrays.stream(RandomState.class.getDeclaredMethods()).filter(method -> method.getName().equals("initializeContext")).findFirst().orElseThrow();
 			initialize.setAccessible(true);
 			initialize.invoke(this.state, Level.OVERWORLD, type(game), with(game, registry(settings, RTFRegistries.PRESET), registry(settings, RTFRegistries.NOISE),

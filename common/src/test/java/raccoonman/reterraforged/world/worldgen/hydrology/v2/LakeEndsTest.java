@@ -1,5 +1,6 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.v2;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
@@ -17,6 +18,24 @@ class LakeEndsTest {
     private static final double BED = 276;
     private static final int X = 344, Z = 480;
     private static final int[] BROAD = {40, 40, 80, 80};
+
+    @Test
+    void aRepeatedInletPinNeitherAddsACapNorHidesTheNextChord() {
+        for (boolean marked : new boolean[]{false, true}) {
+            var flat = GateFixtures.flatForm(0, BROAD, 99, 100, "lakeEnds", "1",
+                "sameLakeInletBed", "1", "softWaters", marked ? "1" : "0");
+            var inlet = new GateFixtures.Drawn().at(X - 128, Z, 102, 16).at(X - 64, Z, 100, 16)
+                .at(X, Z, 100, 16).at(X, Z, 100, 16).at(X + 8, Z, 100, 16);
+            var v = GateFixtures.drawnVectors(flat, inlet);
+            java.util.Arrays.fill(v.depth, 5);
+            v.end[0] = ChannelVectors.END_LAKE;
+            try (var reader = new FluvialReader(new StoredForm(flat.header, flat.tiles, v))) {
+                // Four blocks from the mouth only the last chord grades 99 toward 95 by smooth(4 / 16).
+                double bed = LakeColumns.sameLakeInletBed(reader, X + 4, Z, 0, 100, 99, null);
+                assertEquals(marked ? 98.375 : 96.951171875, bed, 1e-9);
+            }
+        }
+    }
 
     @Test
     void aTileReusesTheWholeRowAtTwoOutletsOfASmallLake() {
@@ -44,9 +63,27 @@ class LakeEndsTest {
                 }
             }
             assertEquals(2, reader.derived().lakeEnds().length);
-            LakeBasin.locate(reader, form.tiles[0], 320, 353, RillPlan.EMPTY, out);
+            // Move down a whole band. The lane may refill its six squares
+            // but a point reader must keep the original, published survey.
+            var point = new BlockSample();
+            LakeBasin.locate(reader, form.tiles[0], 320, 352, null, point);
+            var original = point.basin.surface;
+            assertNotSame(original, row[3]);
+            for (int i = 0; i < row.length; i++) {
+                int x = 224 + i * 32;
+                LakeBasin.locate(reader, form.tiles[0], x, 384, null, out);
+                LakeBasin.locate(other, form.tiles[0], x, 384, null, point);
+                assertSame(row[i], out.basin.surface);
+                assertArrayEquals(point.basin.surface.raster, row[i].raster);
+                assertArrayEquals(point.basin.surface.lake, row[i].lake);
+                assertArrayEquals(point.basin.surface.depth, row[i].depth);
+                assertArrayEquals(point.basin.surface.outlet, row[i].outlet);
+            }
+            assertSame(original, LakeBasin.raster(reader, 320, 352, null));
+            assertTrue(original.matches(304, 336, null));
+            LakeBasin.locate(reader, form.tiles[0], 320, 385, RillPlan.EMPTY, out);
             assertNotSame(row[3], out.basin.surface);
-            LakeBasin.locate(other, form.tiles[0], 352, 353, null, out);
+            LakeBasin.locate(other, form.tiles[0], 352, 385, null, out);
             assertNotSame(row[4], out.basin.surface);
             SideSteps.finish(out);
             assertNull(out.steps);
@@ -85,6 +122,27 @@ class LakeEndsTest {
                 assertEquals(LEVEL, out.water);
                 assertTrue(out.bed <= LEVEL - 2);
             }
+        }
+    }
+
+    @Test
+    void theWetArmContinuesAcrossTheLastRiverFace() {
+        var form = lake(new int[]{43, 40, 82, 80}, LEVEL, 40, 0.25, true);
+        form.header.read.softWaters = true;
+        try (var reader = new FluvialReader(form)) {
+            var river = new BlockSample();
+            var lake = new BlockSample();
+            int x = X;
+            reader.sampleForPlacement(x, Z, 300, river);
+            while (x > X - 40 && river.landform == BlockSample.LAKE) {
+                reader.sampleForPlacement(--x, Z, 300, river);
+            }
+            reader.sampleForPlacement(x + 1, Z, 300, lake);
+            assertEquals(BlockSample.CHANNEL, river.landform);
+            assertEquals(BlockSample.LAKE, lake.landform);
+            assertEquals(Math.floor(river.water), Math.floor(lake.water));
+            assertTrue(lake.water - lake.bed > 3);
+            assertTrue(Math.abs(lake.bed - river.bed) < 1.5, x + " " + river.bed + " to " + lake.bed);
         }
     }
 
@@ -262,6 +320,134 @@ class LakeEndsTest {
         assertEquals(1, sheltered);
         assertTrue(sheltered < open && open < steep);
         assertEquals(LEVEL - BED, depth(lake(BROAD, LEVEL, 0, 0, true), 480, Z), 1e-9);
+    }
+
+    @Test
+    void aDeepShelfUsesTheWholeRunBeforeTheToeWithoutMovingShoalsOrCliffs() {
+        double bed = LEVEL - 15;
+        double previous = LEVEL - 1;
+        for (int d = 2; d <= 10; d++) {
+            double bank = LEVEL - 1 - 0.85 * (d - 1);
+            double shelf = bed + (bank - bed) * Planform.smooth((10 - d) / 6.0);
+            double floor = LakeBasin.descent(d, LEVEL, bed, shelf);
+            assertTrue(floor < previous && previous - floor <= 2, "face at " + d);
+            if (d == 10) assertTrue(previous - floor <= 1, "last step onto the level survey");
+            assertEquals(bank, LakeBasin.descent(d, LEVEL, LEVEL - 8, bank));
+            assertEquals(shelf, LakeBasin.descent(d, LEVEL, LEVEL - 30, shelf));
+            previous = floor;
+        }
+        assertEquals(bed, previous, 1e-9);
+    }
+
+    @Test
+    void shelfReliefCrossesTheSurveyedFloorAndKeepsTheFirstWetBlock() {
+        var form = lake(BROAD, LEVEL, 0, 0, true);
+        form.header.read.softWaters = true;
+        try (var direct = new FluvialReader(form);
+             var cached = FluvialReader.fromStored(form.header, form.source(), form.vectors, AdaptiveFacts.EMPTY)) {
+            var a = new BlockSample();
+            var b = new BlockSample();
+            int high = 0, low = 0, first = 0, deep = 0, hollows = 0, flats = 0;
+            for (int z = 360; z < 600; z++) {
+                for (int x = 296; x <= 352; x++) {
+                    direct.sampleForPlacement(x, z, 300, a);
+                    cached.sampleForPlacement(x, z, 300, b);
+                    assertEquals(a.water, b.water);
+                    assertEquals(a.bed, b.bed);
+                    if (b.basinCell < 0 || b.landform != BlockSample.LAKE) continue;
+                    assertNull(a.basin.surface);
+                    var s = b.basin.surface;
+                    int p = b.basinCell;
+                    double d = s.depth[p];
+                    double old = b.basin.shelf(p, LEVEL, BED);
+                    double bed = b.basin.shelf(cached, form.tiles[0], x, z, p, LEVEL, BED);
+                    assertEquals(a.basin.shelf(direct, form.tiles[0], x, z, a.basinCell, LEVEL, BED), bed);
+                    assertTrue(bed <= LEVEL - 1 && Math.abs(bed - old) <= 2);
+                    if (d >= 0 && d <= 1.5) {
+                        assertEquals(old, bed);
+                        first++;
+                    }
+                    if (Math.floor(bed) > Math.floor(old)) high++;
+                    if (Math.floor(bed) < Math.floor(old)) low++;
+                    if (d < 0 && Math.abs(bed - old) > 1) deep++;
+                    double flat = b.basin.shelf(cached, form.tiles[0], x, z, p, LEVEL, LEVEL - 1);
+                    int depth = (int) LEVEL - (int) Math.floor(flat);
+                    assertTrue(depth >= 1 && depth <= 3);
+                    if (depth > 1) hollows++;
+                    else flats++;
+                }
+            }
+            assertTrue(high > 0 && low > 0 && first > 0 && deep > 0);
+            assertTrue(hollows > 0 && flats > 0);
+        }
+    }
+
+    @Test
+    void rollingWavesMatchScalarCornersAndKeepShallowCrestsCurved() {
+        var form = lake(BROAD, LEVEL, 0, 0, true);
+        form.header.read.softWaters = true;
+        try (var reader = new FluvialReader(form)) {
+            var waves = new LakeShallows();
+            int rising = 0, falling = 0;
+            for (int z = 448; z < 480; z++) {
+                for (int x = 448; x < 480; x++) {
+                    double a = ShoreCurve.noise(2711, 0.8660254037844386 * x - 0.5 * z, 0.8660254037844386 * z + 0.5 * x, 45);
+                    double b = ShoreCurve.noise(2713, 0.8 * x + 0.6 * z, 0.8 * z - 0.6 * x, 20);
+                    double c = ShoreCurve.noise(2717, 0.6 * x - 0.8 * z, 0.6 * z + 0.8 * x, 9);
+                    double wave = 2 * Planform.smooth(0.5 + 0.54 * a + 0.36 * b + 0.22 * c) - 1;
+                    assertEquals(wave, waves.wave(x, z, 0));
+                    if (wave > 0) rising++;
+                    if (wave < 0) falling++;
+                    for (int depth = 1; depth <= 5; depth++) {
+                        double shelf = LEVEL - depth;
+                        double scale = 1.35 + 0.65 * Planform.smooth((depth - 1) / 4.0);
+                        if (wave > 0) scale = depth == 1 ? 0 : 0.4 * depth;
+                        double slope = waves.floor(reader, form.tiles[0], x, z, LEVEL, 5.5, shelf, 1);
+                        assertEquals(Math.floor(shelf + wave * scale), Math.floor(slope));
+                        if (wave > 0 && depth <= 3) assertTrue(slope <= shelf + 0.4 * depth && slope <= LEVEL - 1);
+
+                        double flat = Planform.smooth(3.5 - depth);
+                        double sand = ShoreCurve.noise(2719, 0.96 * x + 0.28 * z, 2.4 * z - 0.7 * x, 70);
+                        double broad = 2 * Planform.smooth(0.5 + (0.54 - 0.08 * flat) * a
+                            + (0.36 - 0.15 * flat) * b + 0.22 * (1 - flat) * c + 0.45 * flat * sand) - 1;
+                        double floor = waves.floor(reader, form.tiles[0], x, z, LEVEL, -1, shelf, 1);
+                        // The share of the relief grows with the distance from a river.
+                        assertEquals(shelf, waves.floor(reader, form.tiles[0], x, z, LEVEL, -1, shelf, 0));
+                        assertEquals(broad, waves.wave(x, z, flat));
+                        if (depth >= 4) assertEquals(slope, floor);
+                        if (depth == 1) assertTrue(floor <= shelf);
+                    }
+                }
+            }
+            assertTrue(rising > 0 && falling > 0);
+        }
+    }
+
+    @Test
+    void onlyTheWetFanCarriesHalfTheWave() {
+        var form = lake(BROAD, LEVEL, 20, 0.25, true);
+        form.header.read.softWaters = true;
+        try (var reader = new FluvialReader(form);
+             var control = new FluvialReader(lake(BROAD, LEVEL, 20, 0.25, true))) {
+            assertEquals(1, reader.derived().lakeEnds().length);
+            var a = new BlockSample();
+            var b = new BlockSample();
+            int half = 0, beyond = 0, bars = 0;
+            for (int dz = -40; dz <= 40; dz++) for (int dx = 0; dx <= 70; dx++) {
+                int x = X + dx, z = Z + dz;
+                reader.sampleForPlacement(x, z, 300, a);
+                control.sampleForPlacement(x, z, 300, b);
+                assertEquals(b.water, a.water);
+                if (!Double.isFinite(a.water)) {
+                    assertEquals(b.height, a.height);
+                    bars++;
+                } else if (a.basin.fanCover == 1) {
+                    assertTrue(Math.abs(a.bed - b.bed) <= 1);
+                    if (Math.floor(a.bed) != Math.floor(b.bed)) half++;
+                } else if (dx >= 60 && a.basin.fanCover == 0 && Math.abs(a.bed - b.bed) > 1) beyond++;
+            }
+            assertTrue(half > 0 && beyond > 0 && bars > 0);
+        }
     }
 
     private static double depth(StoredForm form, int x, int z) {

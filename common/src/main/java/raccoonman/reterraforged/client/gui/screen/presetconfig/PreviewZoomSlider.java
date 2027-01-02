@@ -87,6 +87,12 @@ final class PreviewZoomSlider extends Slider {
 		return true;
 	}
 
+	void zoom(double value) {
+		double previous = this.getValue();
+		this.setValue(Math.clamp((value - PreviewScale.MIN_ZOOM) / (PreviewScale.MAX_ZOOM - PreviewScale.MIN_ZOOM), 0.0D, 1.0D));
+		this.manualZoom(previous);
+	}
+
 	private void manualZoom(double previous) {
 		boolean moved = this.getValue() != previous;
 		if (moved) this.view.forgetAnchor();

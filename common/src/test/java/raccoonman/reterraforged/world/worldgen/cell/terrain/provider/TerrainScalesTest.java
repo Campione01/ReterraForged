@@ -14,6 +14,9 @@ import java.util.function.Predicate;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import com.mojang.serialization.JsonOps;
+import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
+import raccoonman.reterraforged.data.worldgen.preset.settings.IslandGenerationMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.data.worldgen.preset.settings.TerrainSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.TerrainSettings.Terrain;
@@ -24,6 +27,8 @@ import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.CellPopulator;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.RegionConfig;
+import raccoonman.reterraforged.world.worldgen.cell.terrain.Populators;
+import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainDetail;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.TerrainPopulator;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.VolcanoPopulator;
@@ -183,6 +188,86 @@ class TerrainScalesTest {
 		}
 	}
 
+	@Test
+	void zeroGlobalScaleFromAFileKeepsTheArchipelagoFiniteOnTheAxis() {
+		var preset = TestContexts.preset().forNewWorld();
+		var codec = TerrainSettings.General.CODEC;
+		var json = codec.encodeStart(JsonOps.INSTANCE, preset.terrain().general).getOrThrow().getAsJsonObject();
+		json.addProperty("globalHorizontalScale", 0);
+		preset.terrain().general = codec.parse(JsonOps.INSTANCE, json).getOrThrow();
+		preset.island().enableArchipelago = true;
+		preset.island().generationMode = IslandGenerationMode.ENHANCED;
+		var old = TestContexts.withRules(preset, WorldRules.SUB_OCTAVE_DETAIL - 1);
+		var world = GeneratorContext.makeUncached(preset, TestContexts.noise(preset), SEED, 3, 2, 2, null);
+		var saved = GeneratorContext.makeUncached(old, TestContexts.noise(old), SEED, 3, 2, 2, null);
+		try {
+			var map = world.generator.getHeightmap();
+			assertEquals(100.0F, map.terrainFrequency());
+			var sea = new Cell();
+			sea.continentEdge = 0.0F;
+			map.terrain().apply(sea, 0.0F * map.terrainFrequency(), map.terrainFrequency());
+			assertTrue(Float.isFinite(sea.height));
+			assertEquals(0.0F, preset.terrain().general.globalHorizontalScale);
+			assertEquals(Float.POSITIVE_INFINITY, saved.generator.getHeightmap().terrainFrequency());
+		} finally {
+			saved.close();
+			world.close();
+		}
+	}
+
+	@Test
+	void detailNeedsStretchAndNewRulesButNoRiverOverlay() {
+		var enabled = TestContexts.preset().forNewWorld();
+		enabled.rivers().hydrologyMode = HydrologyMode.FLAT;
+		assertTrue(enabled.subOctaveDetailEnabled());
+		var disabled = enabled.copy();
+		disabled.terrain().subOctaveDetail = false;
+		assertArrayEquals(land(disabled), land(enabled));
+		enabled.terrain().general.globalHorizontalScale = 4;
+		disabled.terrain().general.globalHorizontalScale = 4;
+		int old = WorldRules.SUB_OCTAVE_DETAIL - 1;
+		assertArrayEquals(land(TestContexts.withRules(disabled, old)), land(TestContexts.withRules(enabled, old)));
+		assertLandMoves(disabled, enabled);
+	}
+
+	@Test
+	void theOriginalGraphAndSeedOrderSurviveARegionalVariant() {
+		var settings = TestContexts.preset().terrain().mountains;
+		settings.horizontalScale = 1.35F;
+		var ground = Noises.frequency(Noises.perlin(15, 310, 2), 0.5F);
+		var nativeSeed = new Seed(SEED);
+		var neutralSeed = new Seed(SEED);
+		var stretchedSeed = new Seed(SEED);
+		var original = Populators.mountainProfiles(nativeSeed, ground, settings, 1, true, false, 0.65F);
+		var neutral = Populators.mountainProfiles(neutralSeed, ground, settings, 1, true, false, 0.65F, TerrainDetail.of(true, 1, 1));
+		assertArrayEquals(original, neutral);
+		var stretched = Populators.mountainProfiles(stretchedSeed, ground, settings, 1, true, false, 0.65F, TerrainDetail.of(true, 4, 1));
+		for (var recipe : stretched) assertTrue(ground == recipe.base());
+		assertEquals(nativeSeed.get(), neutralSeed.get());
+		assertEquals(nativeSeed.get(), stretchedSeed.get());
+	}
+
+	@Test
+	void detailKeepsThePlateauCutAtTheStretchedScale() {
+		var preset = horizontal(terrain -> terrain.plateau, 1.4F);
+		preset.terrain().general.globalHorizontalScale = 5;
+		Predicate<CellPopulator> plateau = recipe -> recipe instanceof TerrainPopulator p && p.type() == TerrainType.PLATEAU;
+		var plain = recipes(preset, plateau, false).getFirst();
+		var detailed = recipes(preset, plateau, true).getFirst();
+		eachPoint((x, z) -> assertArrayEquals(fields(sample(plain, x, z)), fields(sample(detailed, x, z))));
+	}
+
+	@Test
+	void abyssDetailStaysUnderTheExistingShelfBound() {
+		float sea = 0.25F;
+		int depth = 96;
+		var plain = Populators.makeDeepOcean(SEED, sea, depth, -1);
+		var detailed = Populators.makeDeepOcean(SEED, sea, depth, -1, TerrainDetail.of(true, 4, 1));
+		float upper = Populators.deepOceanUpper(sea, depth);
+		assertFalse(plain.height().equals(detailed.height()));
+		eachPoint((x, z) -> assertTrue(detailed.height().compute(x, z, 0) <= upper));
+	}
+
 	/** At 2 the landform has at (2x, 2z) exactly what it has at (x, z) at 1, and 0 is read as the least scale. */
 	private static void stretches(Function<TerrainSettings, Terrain> landform, Predicate<CellPopulator> kind) {
 		Preset designed = horizontal(landform, 1.0F);
@@ -233,9 +318,13 @@ class TerrainScalesTest {
 	}
 
 	private static List<CellPopulator> recipes(Preset preset, Predicate<CellPopulator> kind) {
+		return recipes(preset, kind, false);
+	}
+
+	private static List<CellPopulator> recipes(Preset preset, Predicate<CellPopulator> kind, boolean detail) {
 		var region = new RegionConfig(SEED, preset.terrain().general.terrainRegionSize, Noises.simplex(1, 400, 1), Noises.simplex(2, 400, 1), 200);
 		return TerrainProvider.generateTerrain(new Seed(SEED), preset.landforms(), region, levels(preset), TestContexts.noise(preset),
-			preset.rulesVersion() >= WorldRules.MIXTURE_SCALES, null).stream().filter(kind).toList();
+			preset.rulesVersion() >= WorldRules.MIXTURE_SCALES, null, detail).stream().filter(kind).toList();
 	}
 
 	/** A world before the rule in which only these two mix, so that each of them and their mixture is there once. */

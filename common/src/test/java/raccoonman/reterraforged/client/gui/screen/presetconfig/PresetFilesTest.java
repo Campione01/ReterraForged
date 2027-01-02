@@ -8,15 +8,25 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.io.StringReader;
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
+import java.util.Collection;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.mojang.serialization.JsonOps;
+
 import net.minecraft.network.chat.Component;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.PresetListPage.PresetEntry;
+import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.data.worldgen.preset.settings.TerrainSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.TerrainSettings.Terrain;
@@ -146,6 +156,106 @@ class PresetFilesTest {
 		for (PresetEntry builtin : PresetEntry.builtins(null)) {
 			var miscellaneous = builtin.getPreset().miscellaneous();
 			assertFalse(miscellaneous.naturalSnowDecorator || miscellaneous.smoothLayerDecorator, builtin.getName().getString());
+		}
+	}
+
+	/** As up to 0.0.6: the groups of the islands and of the fake water, and the number of the rules, came later. */
+	private static JsonObject withoutIslands() throws IOException {
+		JsonObject old = PresetEntry.encode(TestContexts.preset()).getAsJsonObject().deepCopy();
+		old.remove("island");
+		old.remove("fakeWaterBiomes");
+		old.remove(WorldRules.KEY);
+		return old;
+	}
+
+	private static PresetEntry listed(JsonObject file) {
+		return new PresetEntry(Component.literal("Mine"), read(file.toString()), false, (button) -> {});
+	}
+
+	@Test
+	void aFileWithoutIslandsCanBeTurnedToComputedRivers() throws IOException {
+		var full = new PresetEntry(Component.literal("Mine"), TestContexts.preset(), false, (button) -> {});
+		var old = listed(withoutIslands());
+		assertFalse(old.isDirty(), "a player who changes nothing is not asked to save");
+		for (var entry : List.of(full, old)) entry.getPreset().rivers().hydrologyMode = HydrologyMode.REALISTIC;
+		assertEquals(RealisticPreparation.draft(full.getPreset(), 42L), RealisticPreparation.draft(old.getPreset(), 42L));
+	}
+
+	@Test
+	void whatIsChangedInAFileWithoutIslandsIsKeptAndStaysThere() throws IOException {
+		JsonObject file = withoutIslands();
+		// What the registry of a world's datapack gives.
+		Preset world = Preset.DIRECT_CODEC.parse(JsonOps.INSTANCE, file).getOrThrow();
+		var first = listed(file);
+		var second = listed(file);
+		first.getPreset().island().enableArchipelago = true;
+		first.getPreset().fakeWaterBiomes().enableFakeWaterBiomes = true;
+
+		assertTrue(first.isDirty(), "the player is asked to save");
+		Preset saved = read(PresetFiles.text(PresetEntry.encode(first.getPreset())));
+		assertTrue(saved.island().enableArchipelago && saved.fakeWaterBiomes().enableFakeWaterBiomes, "and the file gets it");
+		assertFalse(second.isDirty());
+		for (Preset other : List.of(second.getPreset(), listed(file).getPreset(), world, Preset.DIRECT_CODEC.parse(JsonOps.INSTANCE, file).getOrThrow())) {
+			assertFalse(other.island().enableArchipelago || other.fakeWaterBiomes().enableFakeWaterBiomes);
+		}
+	}
+
+	/** Every group and every field that a file may lack, not only the known ones. */
+	@Test
+	void nothingThatTheEditorCanWriteToBelongsToAnotherPreset() throws IOException {
+		JsonObject smallest = PresetEntry.encode(TestContexts.preset()).getAsJsonObject().deepCopy();
+		leaveOutWhatCanBeMissing(smallest, smallest);
+		assertFalse(smallest.has("island") || smallest.has("caves") || smallest.has("surface"));
+		var edited = writable(listed(smallest).getPreset());
+		assertTrue(edited.size() > 30, "groups and landforms: " + edited.values());
+		for (Preset other : List.of(listed(smallest).getPreset(), Preset.DIRECT_CODEC.parse(JsonOps.INSTANCE, smallest).getOrThrow())) {
+			var shared = writable(other);
+			shared.keySet().retainAll(edited.keySet());
+			assertEquals(List.of(), List.copyOf(shared.values()));
+		}
+		for (int i = 0; i < PresetEntry.builtins(null).size(); i++) {
+			var shared = writable(PresetEntry.builtins(null).get(i).getPreset());
+			shared.keySet().retainAll(writable(PresetEntry.builtins(null).get(i).getPreset()).keySet());
+			assertEquals(List.of(), List.copyOf(shared.values()));
+		}
+	}
+
+	private static void leaveOutWhatCanBeMissing(JsonObject whole, JsonObject part) {
+		for (String name : List.copyOf(part.keySet())) {
+			JsonElement value = part.remove(name);
+			if (Preset.DIRECT_CODEC.parse(JsonOps.INSTANCE, whole).result().isPresent()) continue;
+			part.add(name, value);
+			if (value instanceof JsonObject group) leaveOutWhatCanBeMissing(whole, group);
+		}
+	}
+
+	/** The objects of a preset that can be changed, each with a way to it. */
+	private static Map<Object, String> writable(Preset preset) {
+		var found = new IdentityHashMap<Object, String>();
+		collect(preset, "preset", found);
+		return found;
+	}
+
+	private static void collect(Object value, String path, Map<Object, String> found) {
+		if (value == null || value instanceof Enum<?> || found.containsKey(value)) return;
+		if (value instanceof Map<?, ?> || value instanceof Collection<?>) {
+			String type = value.getClass().getName();
+			if (!type.contains("Unmodifiable") && !type.contains("Immutable")) found.put(value, path);
+			Collection<?> held = value instanceof Map<?, ?> map ? map.values() : (Collection<?>) value;
+			for (Object each : held) collect(each, path + "[]", found);
+			return;
+		}
+		for (Class<?> type = value.getClass(); type.getName().startsWith("raccoonman."); type = type.getSuperclass()) {
+			for (Field field : type.getDeclaredFields()) {
+				if (Modifier.isStatic(field.getModifiers())) continue;
+				if (!Modifier.isFinal(field.getModifiers())) found.put(value, path);
+				try {
+					field.setAccessible(true);
+					collect(field.get(value), path + "." + field.getName(), found);
+				} catch (IllegalAccessException refused) {
+					throw new AssertionError(refused);
+				}
+			}
 		}
 	}
 

@@ -3,6 +3,7 @@ package raccoonman.reterraforged.world.worldgen.biome.territory;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.EnumSet;
@@ -38,6 +39,8 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.BiomeClimate;
 import raccoonman.reterraforged.data.worldgen.preset.settings.BiomeSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.BiomeSettings.ModSettings;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
+import raccoonman.reterraforged.world.worldgen.cell.terrain.ConeTerrain;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.Terrain;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
 
@@ -433,6 +436,49 @@ class LandChoiceTest {
 			assertEquals(found, name(half, peak(), 0.3F, area, volcano(0.3F), MIDDLE), "no volcanic biomes");
 		}
 		assertEquals(0.5, peaks / (double) areas, 0.02);
+	}
+
+	@Test
+	void theVentDrawCrossesRegionsButNeverChangesTheClimateOfItsAshBiome() {
+		var ash = biome("small:ash", 2, LandClimate.TEMPERATE_OPEN, .4);
+		var cold = biome("small:ash", 1, LandClimate.COLD_OPEN, .4);
+		var homes = land(List.of(ash), List.of(ash));
+		var draw = choice(homes, new BiomeSettings(), 1000, 1000);
+		var palette = new ConeTerrain.Palette(-1, 800);
+		Cell cell = new Cell();
+		cell.terrain = palette.at(.35F, .5F, 0, ConeTerrain.Surface.ASH);
+		float vent = Formation.of(cell, null);
+		assertTrue(Formation.flank(vent));
+		cell.terrainRegionId = 1;
+		cell.terrain = palette.at(.32F, .5F, 0, ConeTerrain.Surface.FRESH_FLOW);
+		assertEquals(vent, Formation.of(cell, null));
+		assertTrue(draw.special(vent, open()).is(ash.biome()));
+		assertNull(draw.special(vent, point(LandClimate.COLD_OPEN)));
+		assertNull(choice(land(List.of(cold), List.of(ash)), new BiomeSettings(), 1000, 1000).special(vent, open()));
+		assertNull(choice(homes, new BiomeSettings(), 1000, 0).special(vent, open()));
+		cell.temperature = -.3F;
+		assertEquals(Formation.CROWN, Formation.of(cell, null));
+		assertTrue(draw.site(open(), 300, Formation.CROWN).mountains());
+		assertFalse(draw.site(open(), 300, vent).mountains());
+	}
+
+	@Test
+	void aPublishedGlacierCanOnlyUsePeaksOrSlopesTheSourceOffers() {
+		var cell = new Cell();
+		cell.fluvialLandform = FluvialLandform.GLACIER;
+		assertEquals(Formation.GLACIER, Formation.of(cell, null));
+		cell.fluvialLandform = FluvialLandform.NONE;
+		cell.terrain = ConeTerrain.FOOT;
+		assertEquals(Formation.NONE, Formation.of(cell, null));
+		var slopes = row("minecraft:snowy_slopes", ANY, INLAND, PEAKS, ANY, true);
+		var peaks = row("minecraft:frozen_peaks", ANY, INLAND, PEAKS, ANY, true);
+		var ordinary = choice(new BiomeSettings());
+		assertEquals(name(ordinary, open(), .3F, .3F), name(ordinary, open(), .3F, .3F, Formation.GLACIER, MIDDLE));
+		for (var available : List.of(List.of(slopes), List.of(slopes, peaks))) {
+			var land = new LandBiomes(List.of(), List.of(), available, List.of(), List.of(), List.of());
+			var draw = choice(land, new BiomeSettings(), 1000, 0);
+			assertTrue(draw.biome(draw.site(peak(), 300, Formation.GLACIER), .3F, .3F, Formation.GLACIER, MIDDLE).is(available.getLast().biome()));
+		}
 	}
 
 	@Test

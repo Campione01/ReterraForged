@@ -25,6 +25,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.preparation.ReadyPrevie
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelVectors;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ColumnClass;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.GlacierIce;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.PreviewProjection;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ReadParameters;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverTable;
@@ -49,6 +50,71 @@ class ReadyPreviewCoverTest {
 		assertFalse(desert.contains(color(Blocks.MUD)));
 		assertEquals(Set.of(0xffa09c90), colors(probe, false, false));
 		assertNull(probe.pixel.surface(), "a reused pixel must forget the other landmass's surface");
+	}
+
+	@Test
+	void theFinalCoarseFlowColourFollowsTheGeometryWhenItHasTheGround() {
+		var preset = TestContexts.preset();
+		var terrain = GeneratorContext.makeUncached(preset, TestContexts.noise(preset), 42, 3, 0, 2, null);
+		var identity = new PreviewProjection.Identity("coast", 1, "coast");
+		var form = river(true);
+		// The nearest stored node says land. The lattice at this block is under the sea.
+		try (var reader = new FluvialReader(form)) {
+			var island = new RealisticFluvialOverlay.Island(reader, 0, 0, 240, 48);
+			var overlay = new RealisticFluvialOverlay(List.of(island), terrain.levels.worldHeight);
+			var base = new ReadyPreviewBase(terrain, overlay, () -> true);
+			try (var facts = new ReadyPreviewFacts(overlay.islands(), identity, () -> true, terrain, base, i -> null)) {
+				var view = new ReadyPreviewBase.Viewport(96, 43, 1, 4, 4);
+				for (boolean geometry : new boolean[]{false, true}) {
+					var job = new ReadyPreviewJob(RenderMode.FLUVIAL_FLOW, geometry, view, identity, Runnable::run, 1, 0, 0, () -> true);
+					job.begin(facts, new Object());
+					assertTrue(job.beyondTileCap());
+					assertTrue(job.latest().complete());
+					var grid = job.latest().grid();
+					assertEquals(geometry ? RenderMode.FLOW_SEA : RenderMode.FLOW_LAND, grid.color(0, 0, 0));
+					if (geometry) assertTrue(grid.solid(0, 0) < grid.fluid(0, 0));
+				}
+				assertEquals(0, base.nativeTileGenerations());
+			}
+		}
+	}
+
+	@Test
+	void theLastDryBlockKeepsItsLandAndTheFirstDebrisBlockBelongsToTheIce() {
+		var preset = TestContexts.withRules(TestContexts.preset(), WorldRules.GLACIERS);
+		var terrain = GeneratorContext.makeUncached(preset, TestContexts.noise(preset), 42, 3, 0, 2, null);
+		var identity = new PreviewProjection.Identity("ice", 1, "ice");
+		int x = 96, z = 43;
+		long debris = 150 | 151L << 16 | 170L << 32 | (long) GlacierIce.GRAVEL << 48 | (long) GlacierIce.DEBRIS << 56;
+		long key = (long) z << 32 | (x ^ Integer.MIN_VALUE) & 0xffffffffL;
+		var ice = GlacierIce.decode(new long[]{1, key, 1L << 32 | 3, debris});
+		var form = river(true);
+		// The river fixture uses an uncorrected ocean base at this edge. Give the ice a dry bench.
+		Arrays.fill(form.tiles[0].dz, (short) (128 / StoredForm.DZ_QUANTUM));
+		form.header.read.glaciers = true;
+		try (var reader = new FluvialReader(new StoredForm(form.header, form.tiles, form.vectors.withGlaciers(ice)))) {
+			var island = new RealisticFluvialOverlay.Island(reader, 0, 0, 240, 48);
+			var overlay = new RealisticFluvialOverlay(List.of(island), terrain.levels.worldHeight);
+			var base = new ReadyPreviewBase(terrain, overlay, () -> true);
+			try (var facts = new ReadyPreviewFacts(overlay.islands(), identity, () -> true, terrain, base, i -> null)) {
+				var probe = new ReadyPreviewSource.Probe();
+				var point = new ReadyPreviewLayers.Point();
+				assertTrue(facts.coarse(RenderMode.FLUVIAL_LANDFORM, true, x, z, probe, point));
+				assertEquals(Round6Contracts.WetKind.DRY, probe.coarse.wet());
+				assertEquals(debris, probe.coarse.glacier());
+				assertEquals(170, point.solid);
+				assertEquals(color(Blocks.GRAVEL), point.color);
+				assertTrue(facts.coarse(RenderMode.FLUVIAL_LANDFORM, true, x - 1, z, probe, point));
+				assertEquals(0, probe.coarse.glacier());
+				base.at(x, z);
+				assertTrue(facts.exact(RenderMode.FLUVIAL_LANDFORM, x, z, probe, point));
+				assertEquals(170, point.solid);
+				assertEquals(color(Blocks.GRAVEL), point.color);
+				assertEquals(debris, probe.pixel.glacier());
+				assertTrue(facts.exact(RenderMode.FLUVIAL_LANDFORM, x - 1, z, probe, point));
+				assertEquals(0, probe.pixel.glacier());
+			}
+		}
 	}
 
 	@Test
@@ -105,16 +171,54 @@ class ReadyPreviewCoverTest {
 		return colors;
 	}
 
+	@Test
+	void theSeaThirtyBlocksEastCanColourTheDrawingButOnlyTheActualMouthReadsAsOne() {
+		var preset = TestContexts.preset();
+		var terrain = GeneratorContext.makeUncached(preset, TestContexts.noise(preset), 42, 3, 0, 2, null);
+		var id = new PreviewProjection.Identity("mouth", 1, "mouth");
+		var form = river(true, true);
+		try (var reader = new FluvialReader(form)) {
+			var island = new RealisticFluvialOverlay.Island(reader, 0, 0, 48, 240);
+			var overlay = new RealisticFluvialOverlay(List.of(island), terrain.levels.worldHeight);
+			var base = new ReadyPreviewBase(terrain, overlay, () -> true);
+			try (var facts = new ReadyPreviewFacts(overlay.islands(), id, () -> true, terrain, base, i -> null)) {
+				for (int zoom : new int[]{81, 99}) {
+					int step = PreviewScale.sampleScale(zoom);
+					var view = new ReadyPreviewBase.Viewport(16, 96, step, 6, 6);
+					var job = new ReadyPreviewJob(RenderMode.FLUVIAL_FLOW, false, view, id, Runnable::run, 1, 0, 0, () -> true);
+					job.begin(facts, new Object());
+					var grid = job.latest().grid();
+					assertTrue(ReadyPreviewFacts.channel(grid.reading(0, 0)), "river at zoom " + zoom);
+					if (zoom == 81) {
+						assertEquals(30, step);
+						assertEquals(RenderMode.FLOW_SEA, grid.reading(1, 0));
+						assertEquals(RenderMode.FLOW_OUTLET, grid.color(0, 0, 0));
+						assertEquals(RenderMode.FLOW_OUTLET, grid.reading(0, 4), "inside the terminal plume");
+					} else {
+						assertEquals(3, step);
+						assertEquals(RenderMode.FLOW_LAND, grid.reading(1, 0));
+					}
+				}
+			}
+		}
+	}
+
 	private static StoredForm river(boolean surface) {
+		return river(surface, false);
+	}
+
+	private static StoredForm river(boolean surface, boolean coast) {
 		var read = new ReadParameters();
 		read.riverTable = true;
 		read.riverSurface = surface;
-		var header = new StoredForm.Header(StoredForm.VERSION, 0, 0, 16, 16, 4, 63, read);
-		int nx = Math.ceilDiv(240, ChannelVectors.INDEX_CELL) + 1, nz = Math.ceilDiv(48, ChannelVectors.INDEX_CELL) + 1;
+		var header = new StoredForm.Header(StoredForm.VERSION, 0, 0, 16, coast ? 4 : 16, coast ? 16 : 4, 63, read);
+		int nx = Math.ceilDiv(coast ? 48 : 240, ChannelVectors.INDEX_CELL) + 1, nz = Math.ceilDiv(coast ? 240 : 48, ChannelVectors.INDEX_CELL) + 1;
 		int[] cells = new int[nx * nz + 1];
 		Arrays.setAll(cells, i -> i);
-		var lines = ChannelVectors.of(new int[]{0, 2}, new float[]{0, 240}, new float[]{16, 16}, new float[]{80, 80},
-			new float[]{4, 4}, new float[]{16, 16}, new int[]{1}, new int[]{-1}, new byte[]{ChannelVectors.END_OCEAN},
+		float[] along = {0, 240}, across = {16, 16};
+		float level = coast ? 63 : 80, width = coast ? 4 : 16;
+		var lines = ChannelVectors.of(new int[]{0, 2}, coast ? across : along, coast ? along : across, new float[]{level, level},
+			new float[]{4, 4}, new float[]{width, width}, new int[]{1}, new int[]{-1}, new byte[]{ChannelVectors.END_OCEAN},
 			new float[0], new int[0], 0, 0, nx, nz, cells, new int[nx * nz]);
 		int rows = RiverTable.rowStarts(lines.start, lines.x, lines.z)[1];
 		byte[][] columns = new byte[RiverTable.Column.ISLAND2_AT.ordinal()][rows];
@@ -126,6 +230,9 @@ class ReadyPreviewCoverTest {
 		var vectors = RiverTable.attach(lines, columns, new int[]{0}, new byte[]{RiverTypes.MEANDERING}, new byte[]{0});
 		byte[] flags = new byte[StoredForm.EDGE * StoredForm.EDGE];
 		Arrays.fill(flags, (byte) StoredForm.OWNED);
+		if (coast) {
+			for (int z = 0; z < header.height; z++) flags[(z + StoredForm.APRON_LO) * StoredForm.EDGE + 3 + StoredForm.APRON_LO] |= StoredForm.OCEAN;
+		}
 		var tile = new StoredForm.Tile(0, 0, new short[flags.length], null, flags, null);
 		return new StoredForm(header, new StoredForm.Tile[]{tile}, vectors);
 	}

@@ -85,12 +85,12 @@ public final class LakeShaping {
                                    LakeShape.Scratch scratch, RegularPoll poll) {
         poll.check();
         float level = st.lakeLevel[k];
-        if (LakeShape.measure(lat, node -> bed[node], pit, level, mask, k, scratch).arms <= p.lakeMaxArms) return false;
+        if (LakeShape.measure(lat, node -> bed[node], pit, level, mask, k, scratch).shapingArms <= p.lakeMaxArms) return false;
         float pitBed = bed[pit];
         float shapedLevel = Float.NaN;
         for (float l = level - 1f; l > pitBed + 0.5f; l -= 1f) {
             poll.check();
-            if (LakeShape.measure(lat, node -> bed[node], pit, l, mask, k, scratch).arms <= 2) {
+            if (LakeShape.measure(lat, node -> bed[node], pit, l, mask, k, scratch).shapingArms <= 2) {
                 shapedLevel = l;
                 break;
             }

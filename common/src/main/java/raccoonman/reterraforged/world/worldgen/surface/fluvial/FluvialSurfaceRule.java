@@ -24,12 +24,14 @@ import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.Tile;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ColumnClass;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.GlacierIce;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.PointMaterialV2;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts.Material;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverDeposit;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.SideSteps;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ValueNoise;
+import raccoonman.reterraforged.world.worldgen.surface.FluvialPlanSlot;
 import raccoonman.reterraforged.world.worldgen.surface.RockBeds;
 
 /** Dresses exact material spans and keeps the dimension's rock on exposed hard bands. */
@@ -61,6 +63,7 @@ public final class FluvialSurfaceRule implements SurfaceRules.SurfaceRule {
 	private int z;
 	private int bottom;
 	private int top;
+	private int glacierSoilY;
 	@Nullable
 	private IntPredicate hard;
 	@Nullable
@@ -124,6 +127,12 @@ public final class FluvialSurfaceRule implements SurfaceRules.SurfaceRule {
 		if (!this.loaded || this.x != x || this.z != z) {
 			this.loadFace(x, z);
 		}
+		// SurfaceSystem descends through default stone only. Follow the soil from the surveyed bed
+		// one block at a time, so a rock layer or a skipped cave cannot lead us onto a lower floor.
+		if (y == this.glacierSoilY && material != null && glacierSoil(material)) {
+			--this.glacierSoilY;
+			return this.stoneAt(x, y, z);
+		}
 		// Snow rests on the soil above. The yellow face below it is the sand layer of the strata.
 		if (this.snowBank && material != null && material.is(Blocks.SAND)) material = this.rock;
 		if (this.bluff) {
@@ -138,11 +147,10 @@ public final class FluvialSurfaceRule implements SurfaceRules.SurfaceRule {
 				if (this.levels.bankSoilDepth && !this.snowBank && y == this.top - 1 && draw >= 224) return material;
 			}
 			if (y == this.top && this.deposit != null) return RiverCover.supported(this.deposit, this.chunk, this.above, x, y, z);
-			BlockState bed = RockBeds.stoneAt(this.context, this.above.set(x, y, z));
-			return bed == null ? this.rock : bed;
+			return this.stoneAt(x, y, z);
 		}
 		if (this.deposit != null) {
-			if (y != this.top && y != this.top - 1) return material;
+			if (y > this.top || y < this.bottom) return material;
 			if (material != null && material.is(Blocks.BEDROCK)) return material;
 			if (this.keepSnow && material != null
 					&& (material.is(Blocks.SNOW_BLOCK) || material.is(Blocks.POWDER_SNOW) || material.is(Blocks.SNOW))) {
@@ -162,6 +170,19 @@ public final class FluvialSurfaceRule implements SurfaceRules.SurfaceRule {
 		return material;
 	}
 
+	private BlockState stoneAt(int x, int y, int z) {
+		BlockState bed = RockBeds.stoneAt(this.context, this.above.set(x, y, z));
+		return bed == null ? this.rock : bed;
+	}
+
+	private static boolean glacierSoil(BlockState state) {
+		return state.is(Blocks.DIRT) || state.is(Blocks.COARSE_DIRT) || state.is(Blocks.GRASS_BLOCK)
+			|| state.is(Blocks.PODZOL) || state.is(Blocks.MYCELIUM) || state.is(Blocks.MUD)
+			|| state.is(Blocks.SAND) || state.is(Blocks.RED_SAND) || state.is(Blocks.GRAVEL) || state.is(Blocks.CLAY)
+			|| state.is(Blocks.SNOW_BLOCK) || state.is(Blocks.POWDER_SNOW) || state.is(Blocks.SNOW)
+			|| state.is(Blocks.ICE) || state.is(Blocks.PACKED_ICE);
+	}
+
 	private void loadFace(int x, int z) {
 		this.x = x;
 		this.z = z;
@@ -177,8 +198,14 @@ public final class FluvialSurfaceRule implements SurfaceRules.SurfaceRule {
 		}
 		this.snowBank = this.levels.riverFaceCover && this.cell.fluvialSurface() && this.cell.fluvialLandform == FluvialLandform.BANK
 			&& !RiverDeposit.shore(this.cell.fluvialReach) && SideSteps.snowy(this.cell);
-		// The ledge has one cap. The full measured drop under a riser exposes rock.
 		this.bluff = RiverCover.bank(this.cell) == RiverCover.Bank.FACE;
+		this.glacierSoilY = Integer.MIN_VALUE;
+		if (this.cell.fluvialLandform == FluvialLandform.GLACIER && this.context != null && this.context.preset.glaciersEnabled()) {
+			long ice = this.overlay.glacier(x, z);
+			if (ice != 0 && !GlacierIce.has(ice, GlacierIce.TUNNEL)) this.glacierSoilY = GlacierIce.rock(ice);
+			return;
+		}
+		// The ledge has one cap. The full measured drop under a riser exposes rock.
 		if (this.bluff) {
 			short marks = this.cell.fluvialClass;
 			this.top = WaterSurfaceResolver.floorY(this.cell, this.levels);
@@ -196,6 +223,13 @@ public final class FluvialSurfaceRule implements SurfaceRules.SurfaceRule {
 			if (!wet && RiverDeposit.highDeposit(this.cell.fluvialReach, this.cell.fluvialClass) && !CreekCover.special(this.cell)) return;
 			this.keepSnow = !FluvialLandform.holdsWater(this.cell.fluvialLandform);
 			this.top = WaterSurfaceResolver.floorY(this.cell, this.levels);
+			this.bottom = this.top - 1;
+			// The upper pool raises its side seal above the dry stone's nominal floor.
+			if (!wet && ColumnClass.rapidStone(this.cell.fluvialClass) && this.chunk instanceof FluvialPlanSlot slot
+					&& slot.reterraforged$waterPlan() instanceof WaterPlan plan) {
+				int column = WaterPlan.column(x & 15, z & 15);
+				if (plan.hasSeal(column)) this.top = Math.max(this.top, plan.sealTop(column));
+			}
 			this.above.set(x, this.top, z);
 			boolean ownership = !wet || ColumnClass.place(this.cell.fluvialClass) == ColumnClass.PLACE_FAN;
 			var local = ownership && this.biomes != null ? this.biomes.apply(this.above) : null;

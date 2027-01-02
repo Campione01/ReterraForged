@@ -11,13 +11,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.LockSupport;
 
 import org.junit.jupiter.api.Test;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.NativeEvolutionFixture;
 
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationProgress.Stage;
+import raccoonman.reterraforged.world.worldgen.hydrology.scheduler.SharedRowBatches;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveDrainage;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockSample;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelNetwork;
@@ -26,9 +30,12 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.ErosionState;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyInput;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologySolver;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ProposalRenewalTest;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.PublicationProgress;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.PublicationProgress.Step;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Q4PlacementGate;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ReadParameters;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RowParallel;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.SolveControl;
 
 @NativeEvolutionFixture
@@ -404,6 +411,127 @@ class SolveControlAdapterTest {
 		assertMonotone(events);
 		assertEquals(1, events.stream().filter(event -> event.stage() == Stage.NETWORK && event.fraction() == 1.0).count(),
 			"only the network's own completion reaches 1.0");
+	}
+
+	@Test
+	void everyStepCountsInItsOwnPhaseOnlyAndTheWholeSolveOnlyRises() {
+		var events = new ArrayList<Event>();
+		var control = reporting(events, true);
+		control.progress("exclusion", 1.0);
+		control.progress("conditioning", 1.0);
+		assertSteps(control, events, null);
+		control.progress("erosion", 0.0);
+		assertSteps(control, events, SolveSteps.Phase.EPOCHS);
+		control.progress("erosion", 1.0);
+		assertSteps(control, events, SolveSteps.Phase.ROUTING);
+		control.progress("network", 0.0);
+		assertSteps(control, events, null);
+		control.progress("network", 1.0);
+		control.progress("stored form", 0.0);
+		assertSteps(control, events, SolveSteps.Phase.PACKING);
+		control.progress("stored form", 1.0);
+		assertSteps(control, events, SolveSteps.Phase.PUBLISHING);
+		control.finishSolve();
+		assertSteps(control, events, null);
+		assertEquals(new Event(Stage.STORED_FORM, 1.0), events.getLast());
+		assertMonotone(events);
+	}
+
+	private static void assertSteps(SolveControlAdapter.Controlled control, List<Event> events, SolveSteps.Phase phase) {
+		for (var step : Step.values()) {
+			if (step == Step.VALLEYS && phase == SolveSteps.Phase.PUBLISHING) control.progress("drainage joins", 1.0);
+			int before = events.size();
+			for (int done = 0; done <= 2; done++) PublicationProgress.report(control, step, done, 2);
+			var span = SolveSteps.of(step);
+			if (span.phase() != phase) {
+				assertEquals(before, events.size(), step + " during " + phase);
+				continue;
+			}
+			double end = span.to() / 1000.0;
+			assertEquals(switch (phase) {
+				case EPOCHS -> new Event(Stage.EVOLUTION, 0.95 * end);
+				case ROUTING -> new Event(Stage.EVOLUTION, 0.95 + (1 - 0.95) * end);
+				case PACKING, PUBLISHING -> new Event(Stage.STORED_FORM, end);
+			}, events.getLast(), step.name());
+			for (int i = before; i < events.size(); i++) assertTrue(events.get(i).fraction() > events.get(i - 1).fraction(), step + " stood still");
+		}
+	}
+
+	@Test
+	void aStepNeverGoesBehindTheCommittedEpochs() {
+		var events = new ArrayList<Event>();
+		var control = reporting(events, true);
+		control.progress("erosion", 0.0);
+		PublicationProgress.report(control, Step.EPOCH, 1, 60);
+		control.progress("erosion", 0.5);
+		PublicationProgress.report(control, Step.EPOCH, 29, 60);
+		PublicationProgress.report(control, Step.EPOCH, 31, 60);
+		PublicationProgress.report(control, Step.EPOCH, 31, 60);
+		assertEquals(List.of(new Event(Stage.EVOLUTION, 0), new Event(Stage.EVOLUTION, 0.95 * 0.016),
+			new Event(Stage.EVOLUTION, 0.95 * 0.5), new Event(Stage.EVOLUTION, 0.95 * 0.516)), events);
+		control.recalculating();
+		PublicationProgress.report(control, Step.EPOCH, 40, 60);
+		assertEquals(Stage.RECALCULATING, events.getLast().stage(), "the rejected solve has no steps any more");
+	}
+
+	@Test
+	void aConsumerThatAsksForNoStepsGetsNone() {
+		var events = new ArrayList<Event>();
+		var control = reporting(events, false);
+		control.progress("erosion", 0.0);
+		PublicationProgress.report(control, Step.EPOCH, 1, 2);
+		control.progress("stored form", 1.0);
+		PublicationProgress.report(control, Step.GENERATE, 1, 2);
+		assertEquals(List.of(new Event(Stage.EVOLUTION, 0), new Event(Stage.STORED_FORM, 0.5)), events);
+	}
+
+	@Test
+	void theWaitingCoordinatorReportsTheUnitsThatTheWorkersOfABatchHaveDone() {
+		var events = new CopyOnWriteArrayList<Event>();
+		var reporters = new CopyOnWriteArrayList<Thread>();
+		var adapter = new SolveControlAdapter(() -> false, (stage, fraction) -> {
+			reporters.add(Thread.currentThread());
+			events.add(new Event(stage, fraction));
+		}, 0.95);
+		var control = adapter.controlled(new PreparationWork() {
+			@Override public boolean reportNativeProgress() { return true; }
+			@Override public int checkpoint(boolean await) { return 1; }
+			@Override public boolean cancelled() { return false; }
+			@Override public int threadPriority() { return Thread.NORM_PRIORITY; }
+		});
+		var span = SolveSteps.of(Step.GROUPS);
+		int units = 3;
+		var done = new AtomicInteger();
+		control.progress("stored form", 0.0);
+		try (var rows = new RowParallel(1, SharedRowBatches.factory(control, null), control)) {
+			PublicationProgress.following(control, Step.GROUPS, done::get, units, () -> rows.forTasks(units, task -> {
+				var expected = new Event(Stage.STORED_FORM, span.at(done.incrementAndGet(), units) / 1000.0);
+				// The batch goes on only when the bar has the unit: nobody but the waiting coordinator can bring it there.
+				long late = System.nanoTime() + 30_000_000_000L;
+				while (!events.getLast().equals(expected)) {
+					assertTrue(System.nanoTime() < late, () -> "no report of " + expected + " in " + events);
+					LockSupport.parkNanos(1_000_000L);
+				}
+			}));
+		}
+		assertEquals(List.of(Thread.currentThread()), reporters.stream().distinct().toList());
+		// The stage, the begin of the batch and each unit.
+		assertEquals(2 + units, events.size());
+		assertEquals(new Event(Stage.STORED_FORM, SolveSteps.begins(Step.GROUPS)), events.get(1));
+		done.set(2 * units);
+		control.checkpoint(false);
+		PublicationProgress.following(control, Step.GENERATE, () -> 1, 1, () -> control.checkpoint(false));
+		assertEquals(2 + units, events.size(), "neither behind the batch nor for a step of another phase");
+	}
+
+	private static SolveControlAdapter.Controlled reporting(List<Event> events, boolean steps) {
+		return new SolveControlAdapter(() -> false, (stage, fraction) -> events.add(new Event(stage, fraction)), 0.95)
+			.controlled(new PreparationWork() {
+				@Override public boolean reportNativeProgress() { return steps; }
+				@Override public int checkpoint(boolean await) { return 1; }
+				@Override public boolean cancelled() { return false; }
+				@Override public int threadPriority() { return Thread.NORM_PRIORITY; }
+			});
 	}
 
 	@Test

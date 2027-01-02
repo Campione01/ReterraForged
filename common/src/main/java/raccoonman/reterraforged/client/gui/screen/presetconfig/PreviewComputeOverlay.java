@@ -11,6 +11,7 @@ import com.mojang.blaze3d.systems.RenderSystem;
 
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.navigation.ScreenRectangle;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import raccoonman.reterraforged.client.data.RTFTranslationKeys;
@@ -74,13 +75,13 @@ record PreviewComputeOverlay(List<Line> lines, @Nullable Bar bar, boolean cut) {
 		return state == FluvialPreviewState.COMPUTING && progress.stage() != FluvialPreparationStage.READY && progress.memoryDecision() == MemoryDecision.ON_DEMAND;
 	}
 
-	/** A computation that runs, ends or is being cancelled, over a square preview of this size. */
-	static PreviewComputeOverlay running(FluvialPreviewState state, FluvialProgressSnapshot progress, int x, int y, int size, ToIntFunction<String> width, Locale locale) {
+	/** A computation that runs, ends or is being cancelled. {@code over}: the preview, or both of a pair with what is between them. */
+	static PreviewComputeOverlay running(FluvialPreviewState state, FluvialProgressSnapshot progress, ScreenRectangle over, ToIntFunction<String> width, Locale locale) {
 		// The service has finished, but the editor still has to open the result and draw it.
 		boolean finished = state == FluvialPreviewState.PUBLISHING || progress.stage() == FluvialPreparationStage.READY;
 		if (state == FluvialPreviewState.COMPUTING && finished) state = FluvialPreviewState.PUBLISHING;
 		var text = FluvialProgressText.of(progress, finished);
-		int room = size - 2 * MARGIN;
+		int room = over.width() - 2 * MARGIN;
 
 		List<String> title = LineBreaking.wrap(Component.translatable(RTFTranslationKeys.fluvialStatus(state)).getString() + text.island(), width, room, locale);
 		List<String> details = new ArrayList<>();
@@ -98,30 +99,30 @@ record PreviewComputeOverlay(List<Line> lines, @Nullable Bar bar, boolean cut) {
 		List<String> warning = unsure(state, progress) ? LineBreaking.wrap(Component.translatable(RTFTranslationKeys.GUI_FLUVIAL_PANEL_MEMORY_MAY_STOP).getString(), width, room, locale) : List.of();
 
 		int height = height(title) + ABOVE_BAR + BAR_HEIGHT + BELOW_BAR + (details.size() + warning.size()) * LINE - LINE + GLYPH;
-		int top = y + (size - height) / 2;
+		int top = over.top() + (over.height() - height) / 2;
 		var lines = new ArrayList<Line>();
-		int barY = write(lines, title, TITLE, x, top, size, width) - LINE + GLYPH + ABOVE_BAR;
-		int below = write(lines, details, TEXT, x, barY + BAR_HEIGHT + BELOW_BAR, size, width);
-		write(lines, warning, WARNING, x, below, size, width);
+		int barY = write(lines, title, TITLE, over, top, width) - LINE + GLYPH + ABOVE_BAR;
+		int below = write(lines, details, TEXT, over, barY + BAR_HEIGHT + BELOW_BAR, width);
+		write(lines, warning, WARNING, over, below, width);
 		int barWidth = Math.min(BAR_WIDTH, room);
 		var color = switch (state) {
 			case PUBLISHING -> BarColor.GREEN;
 			case CANCELLING -> BarColor.YELLOW;
 			default -> BarColor.BLUE;
 		};
-		return new PreviewComputeOverlay(lines, new Bar(color, x + (size - barWidth) / 2, barY, barWidth, (int) (barWidth * progress.totalProgress())), false);
+		return new PreviewComputeOverlay(lines, new Bar(color, over.left() + (over.width() - barWidth) / 2, barY, barWidth, (int) (barWidth * progress.totalProgress())), false);
 	}
 
 	/** A computation that did not come to a result, or a result without a picture. */
-	static PreviewComputeOverlay stopped(String title, String reason, int x, int y, int size, ToIntFunction<String> width, Locale locale) {
-		int room = size - 2 * MARGIN;
+	static PreviewComputeOverlay stopped(String title, String reason, ScreenRectangle over, ToIntFunction<String> width, Locale locale) {
+		int room = over.width() - 2 * MARGIN;
 		List<String> titles = LineBreaking.wrap(title, width, room, locale);
-		int most = Math.max(1, (size - 2 * MARGIN - height(titles) - BELOW_TITLE) / LINE);
+		int most = Math.max(1, (over.height() - 2 * MARGIN - height(titles) - BELOW_TITLE) / LINE);
 		var reasons = FluvialText.wrap(width, reason, room, most, locale);
-		int top = y + (size - height(titles) - BELOW_TITLE - height(reasons.lines())) / 2;
+		int top = over.top() + (over.height() - height(titles) - BELOW_TITLE - height(reasons.lines())) / 2;
 		var lines = new ArrayList<Line>();
-		int below = write(lines, titles, TITLE, x, top, size, width) - LINE + GLYPH + BELOW_TITLE;
-		write(lines, reasons.lines(), TEXT, x, below, size, width);
+		int below = write(lines, titles, TITLE, over, top, width) - LINE + GLYPH + BELOW_TITLE;
+		write(lines, reasons.lines(), TEXT, over, below, width);
 		return new PreviewComputeOverlay(lines, null, reasons.truncated());
 	}
 
@@ -130,16 +131,16 @@ record PreviewComputeOverlay(List<Line> lines, @Nullable Bar bar, boolean cut) {
 	}
 
 	// Returns where a line after these ones would stand.
-	private static int write(List<Line> lines, List<String> texts, int color, int x, int y, int size, ToIntFunction<String> width) {
+	private static int write(List<Line> lines, List<String> texts, int color, ScreenRectangle over, int y, ToIntFunction<String> width) {
 		for (String text : texts) {
-			lines.add(new Line(text, x + (size - width.applyAsInt(text)) / 2, y, color));
+			lines.add(new Line(text, over.left() + (over.width() - width.applyAsInt(text)) / 2, y, color));
 			y += LINE;
 		}
 		return y;
 	}
 
-	void draw(GuiGraphics graphics, Font font, int x, int y, int size) {
-		graphics.fill(x, y, x + size, y + size, CLOTH);
+	void draw(GuiGraphics graphics, Font font, ScreenRectangle over) {
+		graphics.fill(over.left(), over.top(), over.right(), over.bottom(), CLOTH);
 		for (Line line : this.lines) graphics.drawString(font, line.text(), line.x(), line.y(), line.color());
 		if (this.bar == null) return;
 		RenderSystem.enableBlend();
@@ -149,6 +150,14 @@ record PreviewComputeOverlay(List<Line> lines, @Nullable Bar bar, boolean cut) {
 			drawBar(graphics, this.bar.color().progress, this.bar, this.bar.filled());
 			drawBar(graphics, NOTCHES_PASSED, this.bar, this.bar.filled());
 		}
+		RenderSystem.disableBlend();
+	}
+
+	/** The same bar without notches, for a line of text. */
+	static void drawPlain(GuiGraphics graphics, Bar bar) {
+		RenderSystem.enableBlend();
+		drawBar(graphics, bar.color().ground, bar, bar.width());
+		if (bar.filled() > 0) drawBar(graphics, bar.color().progress, bar, bar.filled());
 		RenderSystem.disableBlend();
 	}
 

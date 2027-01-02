@@ -4,7 +4,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
-import java.util.Locale;
 import java.util.function.ToIntFunction;
 
 import org.junit.jupiter.api.Test;
@@ -54,18 +53,6 @@ class PreviewLegendLayoutTest {
 		assertEquals(4.0F / 6, PreviewLegendLayout.scale(List.of(KEY), OWNER_SCALE), 1e-6F, "the key as well");
 		assertEquals(48.0, PreviewLegendLayout.glyphHeight(PreviewLegendLayout.scale(CHINESE, OWNER_SCALE), OWNER_SCALE), 1e-6);
 		assertEquals(32.0, PreviewLegendLayout.glyphHeight(PreviewLegendLayout.scale(ENGLISH, OWNER_SCALE), OWNER_SCALE), 1e-3);
-	}
-
-	// The key in the preview's corner keeps one line where it fits, and wraps rather than running past the preview where it does not.
-	@Test
-	void theKeyWrapsToTwoLinesAndNeverRunsPastItsBox() {
-		assertEquals(List.of(KEY), PreviewLegendLayout.keyLines(KEY, WIDTH, 300, Locale.US));
-		List<String> lines = PreviewLegendLayout.keyLines(KEY, WIDTH, 80, Locale.US);
-		assertEquals(List.of("Not computed", "(RTF terrain)"), lines, "the bracket stays whole");
-		List<String> tight = PreviewLegendLayout.keyLines(KEY, WIDTH, 40, Locale.US);
-		assertEquals(2, tight.size());
-		assertTrue(tight.get(1).endsWith("\u2026"), "a rest that needs a third line is cut short");
-		for (String line : tight) assertTrue(WIDTH.applyAsInt(line) <= 40, line);
 	}
 
 	@Test

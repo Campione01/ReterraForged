@@ -60,16 +60,23 @@ public final class RillPlan {
 		}
 
 		public static Column fromStep(int x, int z, int bed, int tag) {
-			if (tag == DRY_TAG) return new Column(x, z, bed, bed, Role.DRY_GULLY);
+			return new Column(x, z, bed, stepWater(bed, tag), stepRole(tag));
+		}
+
+		private static int stepWater(int bed, int tag) {
+			return tag == DRY_TAG ? RillPlanner.Site.NO_WATER : bed + tag % 5 + 1;
+		}
+
+		private static Role stepRole(int tag) {
+			if (tag == DRY_TAG) return Role.DRY_GULLY;
 			if (tag < 0 || tag >= DRY_TAG) throw new IllegalArgumentException("Unknown rill step tag");
-			Role role = switch (tag / 5) {
+			return switch (tag / 5) {
 				case 0 -> Role.CREEK;
 				case 1 -> Role.PLUNGE;
 				case 2 -> Role.TARN_CREEK;
 				case 3 -> Role.WET_MEADOW;
 				default -> Role.SPRING;
 			};
-			return new Column(x, z, bed, bed + tag % 5 + 1, role);
 		}
 	}
 
@@ -343,6 +350,33 @@ public final class RillPlan {
 
 		int size() { return this.count; }
 
+		int index(int x, int z) {
+			long key = (long) x << 32 | Integer.toUnsignedLong(z);
+			return this.slots == null ? -1 : this.slots[this.slot(key ^ Z_SIGN)] - 1;
+		}
+
+		int x(int i) { return (int) (this.coordinates[i] >> 32); }
+		int z(int i) { return (int) (this.coordinates[i] ^ Z_SIGN); }
+		int water(int i) {
+			int packed = this.steps ? this.stepValues[i] : Short.toUnsignedInt(this.values[i]);
+			return Column.stepWater((packed & 4095) - 2032, packed >>> 12);
+		}
+
+		Column column(int i) {
+			return unpack(this.coordinates[i] ^ Z_SIGN, this.steps ? this.stepValues[i] : Short.toUnsignedInt(this.values[i]));
+		}
+
+		/** Compact in drawing order just before finish, after the last lookup by coordinate. */
+		void trim(int[] water) {
+			int kept = 0;
+			for (int i = 0; i < this.count; i++) {
+				if (water[i] == BrookGrade.WITHDRAW) continue;
+				this.coordinates[kept] = this.coordinates[i];
+				this.stepValues[kept++] = this.stepValues[i];
+			}
+			this.count = kept;
+		}
+
 		Column before(long key, int count) {
 			if (this.slots == null) return null;
 			int i = this.slots[this.slot(key ^ Z_SIGN)] - 1;
@@ -483,9 +517,23 @@ public final class RillPlan {
 		long[] keys = this.columns.coordinates;
 		long first = (long) minX << 32 | Integer.toUnsignedLong(minZ ^ Integer.MIN_VALUE);
 		int index = Arrays.binarySearch(keys, first);
+		if (minX == maxX && minZ == maxZ) return index >= 0 && wetAt(index);
 		for (int i = index < 0 ? ~index : index; i < keys.length && (keys[i] >> 32) <= maxX; i++) {
 			int z = (int) (keys[i] ^ Z_SIGN);
-			if (z >= minZ && z <= maxZ && this.columns.values[i] >>> 12 != DRY_TAG) return true;
+			if (z >= minZ && z <= maxZ && wetAt(i)) return true;
+		}
+		return false;
+	}
+
+	/** Whether any column of the plan, wet or dry, lies in a rectangle of world blocks, both ends included. */
+	public boolean touches(int minX, int minZ, int maxX, int maxZ) {
+		long[] keys = this.columns.coordinates;
+		int i = first(keys, 0, minX, minZ);
+		while (i < keys.length) {
+			int x = (int) (keys[i] >> 32), z = (int) (keys[i] ^ Z_SIGN);
+			if (x > maxX || x == maxX && z > maxZ) return false;
+			if (z >= minZ && z <= maxZ) return true;
+			i = first(keys, i + 1, z > maxZ ? x + 1 : x, minZ);
 		}
 		return false;
 	}
@@ -507,6 +555,38 @@ public final class RillPlan {
 
 	/** Visit a placement row with its apron, in the plan's signed x then z order. */
 	public void visit(int minX, int minZ, int maxX, int maxZ, Consumer<Column> visitor) {
+		visitIndexed(minX, minZ, maxX, maxZ, (plan, index) -> visitor.accept(plan.columns.get(index)));
+	}
+
+	/** The index belongs to this immutable plan and is also the index in {@link #columns()}. */
+	@FunctionalInterface
+	public interface IndexedVisitor {
+		void accept(RillPlan plan, int index);
+	}
+
+	public int xAt(int index) {
+		return (int) (this.columns.coordinates[index] >> 32);
+	}
+
+	public int zAt(int index) {
+		return (int) (this.columns.coordinates[index] ^ Z_SIGN);
+	}
+
+	public boolean wetAt(int index) {
+		return this.columns.values[index] >>> 12 != DRY_TAG;
+	}
+
+	public int waterAt(int index) {
+		int value = this.columns.values[index];
+		return Column.stepWater((value & 4095) - 2032, value >>> 12);
+	}
+
+	public Role roleAt(int index) {
+		return Column.stepRole(this.columns.values[index] >>> 12);
+	}
+
+	/** Same inclusive rectangle and order as {@link #visit}, without expanding its packed columns. */
+	public void visitIndexed(int minX, int minZ, int maxX, int maxZ, IndexedVisitor visitor) {
 		long[] keys = this.columns.coordinates;
 		int i = first(keys, 0, minX, minZ);
 		while (i < keys.length) {
@@ -514,7 +594,7 @@ public final class RillPlan {
 			int x = (int) (key >> 32), z = (int) (key ^ Z_SIGN);
 			if (x > maxX) break;
 			if (z >= minZ && z <= maxZ) {
-				visitor.accept(this.columns.get(i));
+				visitor.accept(this, i);
 			} else if (i + 8 < keys.length && keys[i + 8] >> 32 == x) {
 				// Skip a long run along z without searching again for each isolated point.
 				if (z > maxZ && x == maxX) break;

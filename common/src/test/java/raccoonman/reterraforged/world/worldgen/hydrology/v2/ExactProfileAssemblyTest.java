@@ -17,21 +17,20 @@ public class ExactProfileAssemblyTest {
         assertEquals(expected, compile(form, publication, SolveControl.NONE));
     }
 
-    /** The certified shore at z=31 makes both 32-block tiles along the channel FULL. */
-    public static StoredForm shoreChannel() {
+    /** A narrow river at x=100 that crosses the border of two 32-block tiles at z=32. */
+    public static StoredForm twoTileChannel() {
         var plain = river(2);
         var v = plain.vectors;
         var vectors = ChannelVectors.of(v.start, new float[]{100, 100, 100}, new float[]{8, 31, 54},
             v.water, v.depth, new float[]{3, 3, 3}, v.order, v.receiving, v.end, new float[]{76}, new int[]{1},
             v.indexOriginX, v.indexOriginZ, v.cellsX, v.cellsZ, v.cellStart, v.cellSegment);
-        var shore = new LakeShoreRefinement(List.of(new LakeShoreRefinement.WetColumn(112, 31, 75, 74, 76, 0)));
         var form = new StoredForm(plain.header, plain.tiles, vectors).withLandformFacts(plain.landformFacts())
-            .withAdaptiveFacts(shore, List.of()).withRiverTable(RiverTable.neutral(vectors, plain.header.read.freeboard));
+            .withRiverTable(RiverTable.neutral(vectors, plain.header.read.freeboard));
         form.header.read.riverSurface = true;
         return form;
     }
 
-    public static void measureShoreChannel(StoredForm form, PublicationSurvey survey) {
+    public static void measureTwoTileChannel(StoredForm form, PublicationSurvey survey) {
         try (var columns = compile(form, survey, SolveControl.NONE).columns()) {
             for (int z : new int[]{16, 48}) {
                 for (int x = 99; x <= 101; x++) assertTrue(columns.containsKey(BlockWindow.key(x, z)));
@@ -97,7 +96,7 @@ public class ExactProfileAssemblyTest {
         for (boolean forward : new boolean[]{false, true}) {
             var form = confluence(forward);
             for (boolean missing : new boolean[]{false, true}) {
-                AdaptiveLakeShore.OwnedBase raw = (x, z) -> missing && x == 0 && z == -7 ? Double.NaN : 96;
+                OwnedBase raw = (x, z) -> missing && x == 0 && z == -7 ? Double.NaN : 96;
                 var actual = compile(form, raw, SolveControl.NONE);
                 assertEquals(10, actual.surveyedColumns());
                 assertTrue(missing == actual.columns().size() < 10);
@@ -122,7 +121,7 @@ public class ExactProfileAssemblyTest {
         v.width[2] = 2;
         int kept = 0;
         for (int bank : new int[]{96, 82, 80}) {
-            AdaptiveLakeShore.OwnedBase raw = (x, z) -> x == -3 && z == 1 ? bank : 96;
+            OwnedBase raw = (x, z) -> x == -3 && z == 1 ? bank : 96;
             var expected = originalSlopes(form, raw);
             var actual = compile(form, raw, SolveControl.NONE);
             try (var columns = actual.columns()) {
@@ -142,7 +141,7 @@ public class ExactProfileAssemblyTest {
     }
 
     // The object rows of 4762d9fa for straight arms, without its solver. Use the terrain reader only for the measured inputs.
-    private static List<ExactProfileAssembly.Column> originalSlopes(StoredForm form, AdaptiveLakeShore.OwnedBase raw) {
+    private static List<ExactProfileAssembly.Column> originalSlopes(StoredForm form, OwnedBase raw) {
         var rows = new OriginalStation[9];
         Arrays.setAll(rows, i -> new OriginalStation());
         var points = new ArrayList<Point>();
@@ -207,7 +206,7 @@ public class ExactProfileAssemblyTest {
     }
 
     // Object-per-station reference for two straight arms.
-    private static List<ExactProfileAssembly.Column> originalConfluence(StoredForm form, AdaptiveLakeShore.OwnedBase base) {
+    private static List<ExactProfileAssembly.Column> originalConfluence(StoredForm form, OwnedBase base) {
         var reader = new FluvialReader(form);
         var frontiers = new ActiveBankFrontier.SectionSurvey[9];
         boolean[] refused = new boolean[9];
@@ -362,7 +361,7 @@ public class ExactProfileAssemblyTest {
 
     @Test
     void failedStationLinksReturnOnlyTheirReservation() {
-        class Account implements AdaptiveLakeShore.OwnedBase, BlockCompositionAssembly.Lease {
+        class Account implements OwnedBase, BlockCompositionAssembly.Lease {
             final OutOfMemoryError failure = new OutOfMemoryError("station links");
             long pending, live;
 
@@ -504,7 +503,7 @@ public class ExactProfileAssemblyTest {
         }
     }
 
-    private static ExactProfileAssembly.Result compile(StoredForm form, AdaptiveLakeShore.OwnedBase base, SolveControl control) {
+    private static ExactProfileAssembly.Result compile(StoredForm form, OwnedBase base, SolveControl control) {
         return ExactProfileAssembly.compile(form, base, new Round6Contracts.Quantizer() {
             @Override public int solidTopY(double ground) { return (int) Math.floor(ground); }
             @Override public int waterTopY(double water) { return (int) Math.floor(water); }
@@ -576,7 +575,7 @@ public class ExactProfileAssemblyTest {
     }
 
     /** Two wet rows in tiles -8 through 8. */
-    public static BlockCompositionAssembly.Result twoRows(AdaptiveLakeShore.OwnedBase base) {
+    public static BlockCompositionAssembly.Result twoRows(OwnedBase base) {
         var form = river(2);
         var vectors = form.vectors;
         vectors.x[0] = -64;

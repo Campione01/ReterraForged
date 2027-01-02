@@ -204,14 +204,6 @@ public final class AdaptiveFacts {
         return bytes;
     }
 
-    /** Native graph handoff. Covers the adaptive shell, coverage, shore and retained fine corridors. */
-    public static long aprioriBaseBytes(AdaptiveDrainage.GraphSize graph, AdaptiveDrainage.Profile profile,
-                                        long columnLimit, boolean graphLive) {
-        long bytes = shellUpper(graph, graphLive);
-        bytes = Math.addExact(bytes, LakeShoreRefinement.aprioriShoreBytes(graph.owned(), columnLimit));
-        return Math.addExact(bytes, FineCorridor.aprioriCorridorBytes(graph.ownedLeaves(), profile));
-    }
-
     private static long shellUpper(AdaptiveDrainage.GraphSize graph, boolean graphLive) {
         if (graph.leaves() <= 0 || graph.ownedLeaves() < 0 || graph.ownedLeaves() > graph.leaves()) {
             throw new IllegalArgumentException("invalid native leaf counts");
@@ -220,7 +212,7 @@ public final class AdaptiveFacts {
         return Math.addExact(80L + 176, view);
     }
 
-    /** Available after shore certification and corridor selection, before adding history or final blocks. */
+    /** Available after corridor selection, before adding history or final blocks. */
     public static long actualBaseBytes(AdaptiveFacts facts, boolean graphLive) {
         if (facts == EMPTY) return 0;
         long bytes = Math.addExact(80L, FineCorridor.actualCorridorBytes(facts.fineCorridors));

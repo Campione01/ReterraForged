@@ -538,7 +538,7 @@ class ConfluenceApproachTest {
         for (int i = 0; i < arm.x.length; i++) assertEquals(-side * arm.x[i], arm.z[i], 1e-9);
     }
 
-    private static void assertCardinalRepair(ChannelNetwork.Stream arm, AdaptiveLakeShore.OwnedBase base) {
+    private static void assertCardinalRepair(ChannelNetwork.Stream arm, OwnedBase base) {
         assertTrue(arm.approachRepaired);
         assertFalse(arm.approachRefused);
         int start = ChannelNetwork.atOrAfter(arm.param, arm.terminalRepairStart);
@@ -1150,7 +1150,7 @@ class ConfluenceApproachTest {
         final ChannelNetwork.Parameters parameters = new ChannelNetwork.Parameters();
         final byte[] owned = new byte[GRID.size];
         final float raw;
-        AdaptiveLakeShore.OwnedBase base;
+        OwnedBase base;
 
         Valley(int side, float raw) {
             this.raw = raw;

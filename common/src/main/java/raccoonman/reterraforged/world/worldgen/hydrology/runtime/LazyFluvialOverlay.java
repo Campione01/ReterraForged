@@ -52,13 +52,16 @@ import raccoonman.reterraforged.network.hydrology.HydrologySnapshot;
 import raccoonman.reterraforged.network.hydrology.HydrologySnapshot.FastMode;
 import raccoonman.reterraforged.network.hydrology.HydrologyTelemetryPayloads.FrameTimingV2;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.cell.CellPopulator;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.DeltaShore;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialTile;
 import raccoonman.reterraforged.world.worldgen.densityfunction.tile.PendingTile;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialScratch;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialQueryOrigin;
 import raccoonman.reterraforged.world.worldgen.HydrologySearch;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.LandTemperature;
+import raccoonman.reterraforged.world.worldgen.cell.heightmap.Heightmap;
 import raccoonman.reterraforged.world.worldgen.hydrology.ComputationProfile;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.LandmassKind;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.CommitGrant;
@@ -79,6 +82,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.Landmas
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.PregenerationRequests;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationRefusedException;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockSample;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.TileWork;
 
 /**
  * A REALISTIC overlay that waits for all landmasses affecting a cell before generating its terrain.
@@ -105,7 +109,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockSample;
  * <p>
  * Unlike a fixed overlay, the first query of a cell allocates and may block; a resolved cell is read without either.
  */
-public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.Lazy, AutoCloseable {
+public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.Lazy, FluvialTile.Source, AutoCloseable {
 	/** {@link #ownerStart} for a block no landmass owns. */
 	public static final long NO_OWNER = Long.MIN_VALUE;
 	// An intersects wider than this many cells resolves nothing up front: its cells are resolved as they are read.
@@ -638,6 +642,7 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 	private final LandmassKeeper keeper;
 	private final LandmassScheduler scheduler;
 	private final HeapReservations reservations;
+	private final AtomicReference<TileWork.Pool> tilePool = new AtomicReference<>(new TileWork.Pool(ThreadPools.WORLD_GEN.getMaximumPoolSize()));
 	private final ServerStop stop;
 	private record FrameBudget(ClientFrameTelemetry telemetry, boolean integrated) { }
 
@@ -834,17 +839,22 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 			for (Landmass retired : excess) {
 				if (retired.state.get() instanceof Ready ready) readerArrays(this.retiredArrays, ready.kept.island());
 			}
+			if (!excess.isEmpty()) this.retireTilePool();
 			this.landmasses.removeAll(excess);
 			this.reapRetiredIds();
 		}
 	}
 
-	/** Observable ownership, not extra free-heap deductions. Tile charges span all overlays,
+	private void retireTilePool() {
+		this.tilePool.getAndSet(new TileWork.Pool(ThreadPools.WORLD_GEN.getMaximumPoolSize())).retire();
+	}
+
+	/** Resident bytes include the idle buffers of this world. Raster tile charges span all overlays,
 	 * and the publisher may share a payload with the live topology. */
 	public record ReaderMemory(long residentBytes, long retiredBytes, long publicationBytes, RasterTileCache.MemoryUsage processTiles) {}
 
 	public ReaderMemory readerMemory() {
-		long resident = 0, retired = 0;
+		long resident = this.tilePool.get().idleBytes(), retired = 0;
 		synchronized (this.locateLock) {
 			var current = new IdentityHashMap<Object, Long>();
 			for (Landmass landmass : this.landmasses) {
@@ -860,12 +870,19 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 	}
 
 	// Charge each physical array once, including allocated slack. Do not use encoded file sizes for heap.
-	private static void readerArrays(Map<Object, Long> arrays, RealisticFluvialOverlay.Island island) {
+	static void readerArrays(Map<Object, Long> arrays, RealisticFluvialOverlay.Island island) {
+		island.reader().accountDerived(arrays);
 		var v = island.reader().vectors();
 		for (Object array : new Object[] {v.start, v.x, v.z, v.water, v.depth, v.width, v.order, v.receiving, v.end,
 				v.kind, v.parent, v.age, v.shoulder, v.lakeLevel, v.lakeNodes, v.cellStart, v.cellSegment, island.riverContinents()}) {
 			if (array != null) arrays.put(array, StoredLandmassKeeper.columnBytes(array));
 		}
+		if (v.deltas != null) arrays.put(v.deltas, v.deltas.bytes());
+		long fans = v.mouthFanBytes();
+		if (fans != 0) arrays.put(v.mouthFans(), fans);
+		if (v.glaciers != null) arrays.put(v.glaciers.words(), v.glaciers.bytes());
+		float[] tapers = v.mouthTapers();
+		if (tapers.length != 0) arrays.put(tapers, StoredLandmassKeeper.columnBytes(tapers));
 		var table = v.table;
 		if (table != null) {
 			arrays.put(table.columns(), table.derivedBytes() - StoredLandmassKeeper.columnBytes(table.start));
@@ -1621,8 +1638,13 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 
 	// The computed landmass that owns the block: the only one, or the one with the nearest coarse land; candidates are in
 	// ascending start order, so of two equally near the smaller start keeps the block.
+	@Override
+	public FluvialTile forTile(int chunks) {
+		return new LazyFluvialTile(this, chunks, this.tilePool.get().tile(chunks));
+	}
+
 	@Nullable
-	private Ready ownerAt(float x, float z) {
+	Ready ownerAt(float x, float z) {
 		int blockX = block(x), blockZ = block(z);
 		int cx = blockX >> this.cellShift, cz = blockZ >> this.cellShift;
 		CellView view = HydrologySearch.activeResident(this)
@@ -1773,6 +1795,12 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 	}
 
 	@Override
+	public boolean wetsFootprint(Cell cell, int x, int z, Object scratch, @Nullable CellPopulator incoming) {
+		Ready owner = this.ownerAt(x, z);
+		return owner != null && owner.single.wetsFootprint(cell, x, z, scratch, incoming);
+	}
+
+	@Override
 	public boolean compose(Cell cell, float x, float z) {
 		return this.compose(cell, x, z, this.scratch.get(this));
 	}
@@ -1834,6 +1862,18 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 	}
 
 	@Override
+	public long glacier(int x, int z) {
+		Ready owner = this.ownerAt(x, z);
+		return owner == null ? 0 : owner.single.glacier(x, z);
+	}
+
+	@Override
+	public boolean iceLake(int x, int z, Heightmap map) {
+		Ready owner = this.ownerAt(x, z);
+		return owner != null && owner.single.iceLake(x, z, map);
+	}
+
+	@Override
 	public boolean keepsSurface(int x, int z, Object scratch) {
 		Ready owner = this.ownerAt(x, z);
 		return owner != null && owner.single.keepsSurface(x, z, scratch);
@@ -1852,6 +1892,7 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 	/** Lets the landmasses drop the caches they can rebuild; every answer stays as it was. */
 	@Override
 	public void release() {
+		this.retireTilePool();
 		Set<Landmass> live;
 		synchronized (this.locateLock) {
 			this.reapRetiredIds();
@@ -1932,6 +1973,7 @@ public final class LazyFluvialOverlay implements FluvialOverlay, FluvialOverlay.
 		synchronized (this) {
 			if (this.closed) return;
 			this.closed = true;
+			this.retireTilePool();
 		}
 		this.stop.close();
 		this.scheduler.close();

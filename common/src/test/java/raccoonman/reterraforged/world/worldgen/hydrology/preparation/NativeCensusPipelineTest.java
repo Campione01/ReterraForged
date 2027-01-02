@@ -159,7 +159,7 @@ class NativeCensusPipelineTest {
 					if (x == 0 && z == 0) return new NativeAdaptiveDrainage.Outlet(Terminal.AUTHORIZED_PARTITION, 7, (float) column.base());
 					if (x == 96 && z == 0) return new NativeAdaptiveDrainage.Outlet(Terminal.FOREIGN_FIXED, 8, (float) column.base());
 					return null;
-				}, projection, null, null, NativeAdaptiveDrainage.estimatedBytes(lattice, limits), ignored -> {});
+				}, projection, null, NativeAdaptiveDrainage.estimatedBytes(lattice, limits), ignored -> {});
 				assertEquals(161 * 65, at.get());
 				var source = (NativeAdaptiveDrainage) outcome.domain().source();
 				assertEquals(at.get(), source.censusMetrics().explicitCalls);
@@ -168,7 +168,7 @@ class NativeCensusPipelineTest {
 				assertEquals(Terminal.FOREIGN_FIXED, source.exactSample(96, 0).terminal());
 				var sampled = NativeAdaptiveDrainage.sampledTerminals(input, lattice);
 				assertEquals(Reason.UNCERTIFIED_TERMINAL, assertThrows(Refusal.class, () ->
-					NativeAdaptiveDrainage.create(input, lattice, terrain, limits, sampled, projection, null, null,
+					NativeAdaptiveDrainage.create(input, lattice, terrain, limits, sampled, projection, null,
 						NativeAdaptiveDrainage.estimatedBytes(lattice, limits, false), ignored -> {})).reason());
 			}
 		} finally {
@@ -204,7 +204,7 @@ class NativeCensusPipelineTest {
 				for (var limits : List.of(ordinary, compact)) {
 					NativeAdaptiveDrainage.EpochProjection epoch = (s, t) -> (x, z, raw, runoff) -> new AdaptiveDrainage.Sample(raw, runoff);
 					var layout = NativeAdaptiveDrainage.create(input, lattice, terrain, limits,
-						NativeAdaptiveDrainage.sampledTerminals(input, lattice), epoch, null, null,
+						NativeAdaptiveDrainage.sampledTerminals(input, lattice), epoch, null,
 						NativeAdaptiveDrainage.estimatedBytes(lattice, limits, false), ignored -> {});
 					var source = layout.domain().source();
 					// The public ID is 8 with either encoding. Inspect the actual one-based token as well.
@@ -257,7 +257,7 @@ class NativeCensusPipelineTest {
 				var limits = new NativeAdaptiveDrainage.Limits(new AdaptiveDrainage.Profile(256, 64, 8), 4096, 2048);
 				NativeAdaptiveDrainage.EpochProjection projection = (state, topology) -> (x, z, raw, runoff) -> new AdaptiveDrainage.Sample(raw, runoff);
 				var layout = NativeAdaptiveDrainage.create(input, lattice, terrain, limits,
-					NativeAdaptiveDrainage.sampledTerminals(input, lattice), projection, null, null,
+					NativeAdaptiveDrainage.sampledTerminals(input, lattice), projection, null,
 					NativeAdaptiveDrainage.estimatedBytes(lattice, limits, false), ignored -> {});
 				var flow = new AdaptiveDrainage(layout.domain(), SolveControl.NONE).solveBase(new EpochKey(terrain.domainKey(), 15, 0));
 				assertEquals(22, flow.coverage().owned(), "the six stem and sixteen rim columns still drain");
@@ -327,7 +327,7 @@ class NativeCensusPipelineTest {
 		NativeAdaptiveDrainage.EpochProjection projection = (state, topology) -> (x, z, raw, runoff) -> new AdaptiveDrainage.Sample(raw, runoff);
 		NativeAdaptiveDrainage.Boundary sea = (x, z, column) -> x == 425 && z == 1
 			? new NativeAdaptiveDrainage.Outlet(Terminal.SEA, 7, (float) input.seaLevel) : null;
-		var valid = NativeAdaptiveDrainage.create(input, lattice, terrain, limits, sea, projection, null, null, workspace, ignored -> {});
+		var valid = NativeAdaptiveDrainage.create(input, lattice, terrain, limits, sea, projection, null, workspace, ignored -> {});
 		var published = ((NativeAdaptiveDrainage) valid.domain().source()).censusMetrics().exactOwnership;
 		assertTrue(published.unattachedAt(426, 1));
 		assertFalse(published.unattachedAt(433, 1));
@@ -348,7 +348,7 @@ class NativeCensusPipelineTest {
 			return new NativeAdaptiveDrainage.Outlet(Terminal.AUTHORIZED_PARTITION, 8, (float) column.base());
 		};
 		assertEquals(Reason.UNCERTIFIED_TERMINAL, assertThrows(Refusal.class, () ->
-			NativeAdaptiveDrainage.create(input, lattice, terrain, limits, badPin, projection, null, null, workspace, ignored -> {})).reason());
+			NativeAdaptiveDrainage.create(input, lattice, terrain, limits, badPin, projection, null, workspace, ignored -> {})).reason());
 	}
 
 	@Test

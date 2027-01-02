@@ -23,21 +23,23 @@ class IslandPartsTest {
 		long coarse = SolveBackends.FAST_BYTES_PER_NODE * (long) nodes;
 		long traversal = FlowRouting.stackGrowthBytes(nodes) + 10L * Float.BYTES * nodes;
 		long extra = traversal - coarse;
-		long starts = RiverPieces.STARTS.on() ? arrayBytes(Long.BYTES * Math.ceilDiv((long) nodes, Long.SIZE)) : 0;
+		long mask = arrayBytes(Long.BYTES * Math.ceilDiv((long) nodes, Long.SIZE));
+		// The mask of the river heads, and the ocean of the network that goes before the writer builds its own.
+		long ends = (RiverPieces.STARTS.on() ? mask : 0) + mask;
 		try (var fixture = new GraphAdmissionFixture((34L << 20) + extra)) {
 			var owner = (LandmassPreparation.HeapAllowance) fixture.publication();
 			long base = fixture.reservations.reserved();
 			var sink = owner.fastGrants(nodes);
-			// The start mask and the traversal pages take turns in the same window.
-			assertEquals(base + starts, fixture.reservations.reserved());
+			// The masks and the traversal pages take turns in the same window.
+			assertEquals(base + ends, fixture.reservations.reserved());
 			sink.accept(coarse - 1);
-			assertEquals(base + starts, fixture.reservations.reserved());
+			assertEquals(base + ends, fixture.reservations.reserved());
 			sink.accept(traversal);
 			assertEquals(base + extra, fixture.reservations.reserved());
 			assertThrows(LandmassPreparation.HeapRefusal.class, () -> sink.accept(traversal + 1));
 			fixture.free.set(0);
 			sink.accept(0);
-			assertEquals(base + starts, fixture.reservations.reserved());
+			assertEquals(base + ends, fixture.reservations.reserved());
 		}
 	}
 

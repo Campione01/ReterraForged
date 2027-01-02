@@ -5,6 +5,8 @@ import java.util.List;
 import java.util.Objects;
 import java.util.OptionalLong;
 
+import org.jetbrains.annotations.Nullable;
+
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQuality;
 import raccoonman.reterraforged.world.worldgen.hydrology.domain.HydrologyDomainDescriptor;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationProgress.Stage;
@@ -75,6 +77,26 @@ public final class FullModePreparationEstimate {
 		public double lowerError() { return central - low; }
 		public double upperError() { return high - central; }
 
+		/**
+		 * The same work while other programs keep a share of all processors busy: the workers get by with the processors that are left. The
+		 * low scenario stays, since the others may finish first.
+		 *
+		 * @param others from 0 to 1
+		 */
+		public WallSeconds beside(double others, int processors, int workers) {
+			return withLoad(extraShare(others, processors, workers));
+		}
+
+		private static double extraShare(double others, int processors, int workers) {
+			double left = Math.max(1.0, processors * (1.0 - others));
+			return Math.min(MOST_CROWDED, workers / left) - 1.0;
+		}
+
+		private WallSeconds withLoad(double extra) {
+			double more = central * extra;
+			return more > 0.0 ? new WallSeconds(low, central + more, high + more) : this;
+		}
+
 		/** Where a countdown starts before any work is observed: the native transfer margin covers native
 		 * speed not yet observed. Regular forecasts start at the central time, as their running schedule does;
 		 * their high scenario is a busy machine, not a per-stage cost. */
@@ -84,11 +106,21 @@ public final class FullModePreparationEstimate {
 	}
 
 	public record Estimate(Workload workload, int epochs, RunoffProfile runoff, SurfaceBasis surfaceBasis,
-		double modeledEvaluationsPerEpoch, WallSeconds wallSeconds) {}
+		double modeledEvaluationsPerEpoch, WallSeconds wallSeconds) {
+		private Estimate withTime(WallSeconds time) {
+			return new Estimate(workload, epochs, runoff, surfaceBasis, modeledEvaluationsPerEpoch, time);
+		}
+	}
 
-	/** Central seconds shared by the preflight and the running progress bar. Sampling is part of setup. */
+	/** Central work weights stay fixed as the estimated pace changes. Sampling is part of setup.
+	 * The first island carries the editor's dispatch until Start measures work. */
 	record Schedule(Estimate estimate, double sampling, double setup, double evolution, double publication,
-			RegularTiming regular, double pending) {
+			RegularTiming regular, double pending, @Nullable Preflight initial, int workers) {
+		Schedule(Estimate estimate, double sampling, double setup, double evolution, double publication,
+				RegularTiming regular, double pending) {
+			this(estimate, sampling, setup, evolution, publication, regular, pending, null, 16);
+		}
+
 		Schedule(Estimate estimate, double sampling, double setup, double evolution, double publication) {
 			this(estimate, sampling, setup, evolution, publication, null, estimate.wallSeconds().unmeasuredSeconds());
 		}
@@ -116,15 +148,21 @@ public final class FullModePreparationEstimate {
 			return switch (stage) {
 				case ANCHOR, DOMAIN, LATTICE -> 0;
 				case SAMPLING -> sampling * (regular == null ? 0.1 * fraction
-					: RegularTiming.PLANNING_SHARE + (regular.censusStart() - RegularTiming.PLANNING_SHARE) * fraction);
-				case CENSUS -> sampling * (regular == null ? 0.1 + 0.89 * fraction : regular.censusStart()
-					+ (regular.firstBand() - regular.censusStart()) * Math.min(1, 100 * fraction) + (0.99 - regular.firstBand()) * fraction);
-				case EXCLUSION -> sampling * (0.99 + 0.01 * fraction);
-				case CONDITIONING -> sampling + (setup - sampling) * fraction;
+					: RegularTiming.PLANNING_SHARE + (RegularTiming.CENSUS_START - RegularTiming.PLANNING_SHARE) * fraction);
+				case CENSUS -> sampling * (regular == null ? 0.1 + 0.89 * fraction : RegularTiming.CENSUS_START
+					+ (RegularTiming.FIRST_BAND - RegularTiming.CENSUS_START) * Math.min(1, 100 * fraction)
+					+ (RegularTiming.CENSUS_END - RegularTiming.FIRST_BAND) * fraction);
+				case EXCLUSION -> {
+					double census = regular == null ? 0.99 : RegularTiming.CENSUS_END;
+					yield sampling * (census + (1 - census) * fraction);
+				}
+				case CONDITIONING -> sampling + (setup - sampling) * (regular == null ? fraction : RegularTiming.conditioned(fraction));
 				case EVOLUTION -> {
 					if (fraction == 1) yield setup + evolution;
-					double part = Math.min(1, fraction / PreparationProgressTracker.islandErosionFraction());
-					yield setup + (regular == null ? evolution * (0.99 * part) : regular.committed(part * estimate.epochs()));
+					double epochs = PreparationProgressTracker.islandErosionFraction();
+					double part = Math.min(1, fraction / epochs);
+					yield setup + (regular == null ? evolution * (0.99 * part) : regular.committed(part * estimate.epochs())
+						+ regular.transition() * Math.max(0, (fraction - epochs) / (1 - epochs)));
 				}
 				case NETWORK -> setup + evolution + publication * network * fraction;
 				case STORED_FORM -> setup + evolution + publication * (network + (write - network) * fraction);
@@ -147,32 +185,41 @@ public final class FullModePreparationEstimate {
 			double extra = 16.0 / workers - 1;
 			double transfer = (RuntimeReference.ONE_WORKER_SECONDS / RUNTIME_REFERENCE_SECONDS - 1) / 15;
 			double prior = total() / (1 + weight * transfer * extra);
-			return new Schedule(estimate, sampling, setup, evolution, publication, regular, prior);
+			return new Schedule(estimate, sampling, setup, evolution, publication, regular, prior, null, workers);
 		}
 	}
 
 	/** The last commit leaves a separate routing, join-reference and packing interval.
 	 * Its duration does not scale with the number or observed pace of the epochs.
-	 * The fixed shares are the cold intercepts' part of sampling and of the stored form at 16 workers;
-	 * writeShare is the part of publication before writing, and workerExtra is 16 / workers - 1. */
-	record RegularTiming(double first, double subsequent, double transition, double fixedSamplingShare,
-			double fixedPublicationShare, double writeShare, double workerExtra) {
-		// fc41114b/8abbc2e4 quiet runs (14, 42, 29): shares of the sampling interval at SAMPLING,
-		// at CENSUS and after the first census band, each a land part plus a fixed part.
-		static final double PLANNING_SHARE = 0.11;
-		// Writing's part of writing plus verification, 0.716 to 0.736 in all five runs.
-		static final double OUTPUT_WRITE_SHARE = 0.72;
+	 * writeShare is the part of publication before writing, packShare the part of that which ends with the joins at 16 workers,
+	 * and workerExtra is 16 / workers - 1. */
+	record RegularTiming(double first, double subsequent, double transition, double writeShare, double packShare, double workerExtra) {
+		// Shares of the sampling interval, means over the large lands that regular() names. On the small one at the origin the census
+		// begins at 0.44, little more than a second later.
+		static final double PLANNING_SHARE = 0.10;
+		static final double CENSUS_START = 0.28, FIRST_BAND = 0.40, CENSUS_END = 0.955;
+		// Writing's part of writing plus verification.
+		static final double OUTPUT_WRITE_SHARE = 0.66;
+		// The percentages of AdaptiveBootstrapProgress weigh the passes of the native engine. The regular one reaches
+		// only these, after these shares of the time.
+		private static final double[] CONDITIONING_MARKS = {0, 0.05, 0.10, 0.65, 0.80, 0.82, 0.98, 1};
+		private static final double[] CONDITIONING_TIMES = {0, 0.21, 0.23, 0.36, 0.47, 0.59, 0.93, 1};
+
+		static double conditioned(double mark) {
+			int i = 1;
+			while (mark > CONDITIONING_MARKS[i]) i++;
+			double part = (mark - CONDITIONING_MARKS[i - 1]) / (CONDITIONING_MARKS[i] - CONDITIONING_MARKS[i - 1]);
+			return CONDITIONING_TIMES[i - 1] + (CONDITIONING_TIMES[i] - CONDITIONING_TIMES[i - 1]) * part;
+		}
 
 		double committed(double epochs) {
 			return Math.min(1, epochs) * first + Math.max(0, epochs - 1) * subsequent;
 		}
 
-		double censusStart() { return 0.185 + fixedSamplingShare * (0.487 - 0.185); }
-		double firstBand() { return 0.205 + fixedSamplingShare * (0.791 - 0.205); }
 		double verifyShare() { return writeShare + (1 - writeShare) * OUTPUT_WRITE_SHARE; }
 	}
 
-	/** Estimates for serially dispatched islands, in dispatch order, including the worker count and quality requested. */
+	/** Estimates for serially dispatched islands, in dispatch order, including the scheduled worker count and requested quality. */
 	public record Preflight(List<Estimate> islands, int workers, FluvialQuality quality) {
 		public Preflight {
 			islands = List.copyOf(islands);
@@ -189,6 +236,32 @@ public final class FullModePreparationEstimate {
 			}
 			return new WallSeconds(low, central, high);
 		}
+	}
+
+	record EditorForecast(Preflight time, List<Schedule> schedules) {
+		boolean underLoad() { return schedules.getFirst().initial() != null; }
+	}
+
+	/** Apply the measured load before choosing starts. Keep a prior for every island, since a
+	 * verified cache hit can leave time for islands beyond the predicted last start. */
+	static EditorForecast forecast(List<Schedule> schedules, FluvialQuality quality,
+			int budgetSeconds, double others, int processors) {
+		int workers = schedules.getFirst().workers();
+		double extra = WallSeconds.extraShare(others, processors, workers);
+		if (others <= 0 || extra <= 0) {
+			var estimates = schedules.stream().map(Schedule::estimate).toList();
+			return new EditorForecast(dispatch(estimates, workers, quality, budgetSeconds), schedules);
+		}
+		var loaded = schedules.stream().map(Schedule::estimate)
+			.map(island -> island.withTime(island.wallSeconds().withLoad(extra))).toList();
+		var time = dispatch(loaded, workers, quality, budgetSeconds);
+		var running = new ArrayList<Schedule>(schedules.size());
+		for (int i = 0; i < schedules.size(); i++) {
+			var plan = schedules.get(i);
+			running.add(new Schedule(plan.estimate(), plan.sampling(), plan.setup(), plan.evolution(), plan.publication(),
+				plan.regular(), loaded.get(i).wallSeconds().unmeasuredSeconds(), i == 0 ? time : null, workers));
+		}
+		return new EditorForecast(time, List.copyOf(running));
 	}
 
 	/**
@@ -214,8 +287,7 @@ public final class FullModePreparationEstimate {
 			var time = island.wallSeconds();
 			if (time.upperError() > slack) {
 				var bounded = new WallSeconds(time.low(), time.central(), time.central() + slack);
-				started.set(i, new Estimate(island.workload(), island.epochs(), island.runoff(), island.surfaceBasis(),
-					island.modeledEvaluationsPerEpoch(), bounded));
+				started.set(i, island.withTime(bounded));
 			}
 			slack = Math.max(0, slack - time.upperError());
 		}
@@ -313,6 +385,8 @@ public final class FullModePreparationEstimate {
 	// Largest relative change in the observed worker multipliers between scales 2,000 and
 	// 10,000 was 31.91% (8-worker epochs). The largest deviation around the pooled rate was 9.22%.
 	private static final double TRANSFER_MARGIN = 0.32;
+	/** Other programs come and go: no estimate grows beyond this many times the quiet machine's. */
+	static final double MOST_CROWDED = 3.0;
 
 	/** Retain the reference calibration for callers with no worker or quality information. */
 	public static Estimate estimate(Workload work, int epochs, RunoffProfile runoff) {
@@ -407,55 +481,63 @@ public final class FullModePreparationEstimate {
 		var range = new WallSeconds(low, central, high);
 		var estimate = new Estimate(work, epochs, runoff, basis, evaluations, range);
 		// R15: the sampling/census portion of the normal setup lasted 120 s of 281 s.
-		return new Schedule(estimate, prefixes.central() * setup * (120.0 / 281.0), prefix, evolution, tail);
+		return new Schedule(estimate, prefixes.central() * setup * (120.0 / 281.0), prefix, evolution, tail,
+			null, estimate.wallSeconds().unmeasuredSeconds(), null, workers);
 	}
 
-	// Single-island BALANCED climate, 30 epochs, 8 GiB, quiet CPUs 0-15, prepare entry to READY:
-	// fc41114b EstShip (seed 14) and 8abbc2e4 QuietEs (42, 29) at 16 workers; seed 42 again at
-	// 8 and 4 workers (11 and 6 visible CPUs). Each interval is a least-squares line in millions
-	// of units with a cold intercept: census follows the frame, routing the lattice nodes, the
-	// final survey the land area. Phase shares grow with 16 / workers - 1, fitted to seed 42.
+	// Single-island BALANCED climate, 30 epochs, 8 GiB, 16 workers on CPUs 0-15, prepare entry to READY. Each interval is a
+	// least-squares fit of the relative errors over five lands of 2.5 to 12.4 million nodes, in millions of units:
+	// - the standard preset, seed 42: the land at the origin (81c7dc74, 40.9 s) and a larger one (FullConeStandard, 67.6 s);
+	// - a preset of 12 to 16 blocks a node: seed 42 on a quiet machine (D216AX, 165.7 s), seeds 14 and 29 (5dc0db9b, 81c7dc74) by their
+	//   CPU time against the one of seed 42 in the same hour, because other programs ran beside them.
+	// D216AX and FullConeStandard count without the lake shore search that they still ran (21.1 and 2.3 s). The growing parts are
+	// raised by 5% for a machine that is not quite quiet. Of the two measures of size, the frame describes the stored form better than
+	// the land does: the less land a frame has, the more of it is coast.
+	// The worker shares are those of seed 42 at 8 and 4 workers on 8abbc2e4. Only the stored form, whose packing is new, takes its
+	// share from its CPU time at 16 workers, lowered as the measured shares of the other intervals lie below theirs.
 	private static Schedule regular(Workload work, int epochs, RunoffProfile runoff, int workers, FluvialQuality quality) {
 		double frame = work.frameColumns() / 1_000_000;
 		double nodes = work.lattice().nodes() / 1_000_000.0;
 		boolean known = work.coarseLandPoints().isPresent();
 		double land = known ? boundedLandColumns(work) / 1_000_000 : frame * REGULAR_LAND_FRACTION;
 		double extra = 16.0 / Math.clamp(workers, 1, 16) - 1;
-		var sampling = new Phase(7.2013, 0.011138 * frame, 0.371, extra);
-		var conditioning = new Phase(3.8443, 0.300456 * nodes, 0.070, extra);
-		var first = new Phase(1.6057, 0.292727 * nodes, 0.116, extra);
-		var subsequent = new Phase(0.0825, 0.074364 * nodes, 0.363, extra);
-		var transition = new Phase(1.2582, 0.016050 * frame, 0.321, extra);
-		// NETWORK through the complete stored form, then writing and verification, which do not use the workers.
-		var stored = new Phase(3.3977, 0.022971 * land, 0.335, extra);
-		var output = new Phase(0.7228, 0.006071 * land, 0, extra);
-		double publication = stored.seconds() + output.seconds();
+		var sampling = new Phase(7.0, 0.0086 * frame, 0.371, extra);
+		var conditioning = new Phase(2.16, 0.58 * nodes, 0.070, extra);
+		var first = new Phase(1.58, 0.0043 * frame, 0.116, extra);
+		var subsequent = new Phase(0, 0.106 * nodes + 0.0004 * frame, 0.363, extra);
+		var transition = new Phase(1.9, 0.0050 * frame, 0.321, extra);
+		// NETWORK through the joins, the rest of the stored form, then writing and verification, which do not use the workers.
+		var packing = new Phase(5.9, 0.0179 * frame, 0.31, extra);
+		var settling = new Phase(2.6, 0.0185 * frame, 0.31, extra);
+		var output = new Phase(0.9, 0.0039 * land, 0, extra);
+		double stored = packing.seconds() + settling.seconds();
+		double publication = stored + output.seconds();
 		double later = Math.max(0, epochs - 1);
 		double setup = sampling.seconds() + conditioning.seconds();
 		var rounds = new RegularTiming(first.seconds(), subsequent.seconds(), transition.seconds(),
-			sampling.fixedShare(), stored.fixedShare(), stored.seconds() / publication, extra);
+			stored / publication, packing.measured() / (packing.measured() + settling.measured()), extra);
 		double evolution = rounds.committed(epochs) + rounds.transition();
 		double central = setup + evolution + publication;
 		double reference = sampling.measured() + conditioning.measured() + first.measured() + later * subsequent.measured()
-			+ transition.measured() + stored.measured() + output.measured();
+			+ transition.measured() + packing.measured() + settling.measured() + output.measured();
 		// No island starts faster than the cold intercepts at this worker count.
 		double cold = sampling.cold() + conditioning.cold() + first.cold() + later * subsequent.cold()
-			+ transition.cold() + stored.cold() + output.cold();
-		// The largest residual of the three totals was 4%; round it up to 10%, or 25% outside the
-		// calibrated profile. A busy machine added up to 42% (QuietDs against QuietEs, same night).
+			+ transition.cold() + packing.cold() + settling.cold() + output.cold();
+		// The largest residual of the five totals was 15%; round it up to 20%, or 25% outside the
+		// calibrated profile. A busy machine added up to 46% (seed 42 on 5dc0db9b against the quiet run).
 		// Below four workers the worker term itself is extrapolated: widen by the span beyond
 		// the four-worker forecast. The central time is linear in the worker term.
 		boolean calibrated = known && epochs == 30 && quality == FluvialQuality.BALANCED
 			&& runoff == RunoffProfile.CLIMATE_REDISTRIBUTED_V1 && frame >= REGULAR_FRAMES_MCOLUMNS[0]
 			&& frame <= REGULAR_FRAMES_MCOLUMNS[1];
-		double model = calibrated ? 0.10 : 0.25;
+		double model = calibrated ? 0.20 : 0.25;
 		double span = extra > 3 ? (central - reference) * (extra - 3) / extra : 0;
 		var range = new WallSeconds(Math.min(central, Math.max(cold, (central - span) * (1 - model))), central,
 			central * (1 + model + BUSY_MACHINE_MARGIN) + span);
 		// A supplied native proof count is not work performed by RegularDrainage.
 		var basis = known ? SurfaceBasis.COARSE_LAND_AREA : SurfaceBasis.REFERENCE_LAND_FRACTION;
 		return new Schedule(new Estimate(work, epochs, runoff, basis, 0, range),
-			sampling.seconds(), setup, evolution, publication, rounds, central);
+			sampling.seconds(), setup, evolution, publication, rounds, central, null, workers);
 	}
 
 	/** One interval at 16 workers, a cold intercept plus a scaled part, slowed by fewer workers. */
@@ -464,13 +546,14 @@ public final class FullModePreparationEstimate {
 		double factor() { return 1 + share * extra; }
 		double seconds() { return measured() * factor(); }
 		double cold() { return measuredCold * factor(); }
-		double fixedShare() { return measuredCold / measured(); }
 	}
 
-	// The calibrated frames (seeds 14 and 29), their pooled land fraction, and the busy-machine allowance.
-	private static final double[] REGULAR_FRAMES_MCOLUMNS = {153.379009, 2035.572865};
-	private static final double REGULAR_LAND_FRACTION = (1274 + 11_039 + 12_323) * 65_536 / (153.379009e6 + 1382.179585e6 + 2035.572865e6);
-	private static final double BUSY_MACHINE_MARGIN = 0.45;
+	// The calibrated frames (the standard preset's land at the origin and seed 29), the pooled land fraction of the five, and the
+	// busy-machine allowance.
+	private static final double[] REGULAR_FRAMES_MCOLUMNS = {158.097985, 2123.421697};
+	private static final double REGULAR_LAND_FRACTION = (1_468 + 1_900 + 15_374 + 13_193 + 17_878) * 65_536.0
+		/ (158.097985e6 + 287.942593e6 + 1655.090689e6 + 1779.841537e6 + 2123.421697e6);
+	private static final double BUSY_MACHINE_MARGIN = 0.50;
 
 	// Runtime reference: 7,297 x 7,105 columns at spacing 8, coarse land from 17.2M raw land columns,
 	// DETAILED, one worker, 48.76 s (measured before the 0.0.9 performance work, the only one-worker sample).

@@ -11,7 +11,7 @@ record Perlin(@Deprecated int seed, float frequency, int octaves, float lacunari
 	public static final MapCodec<Perlin> CODEC = RecordCodecBuilder.mapCodec(instance -> instance.group(
 		Codec.INT.fieldOf("seed").forGetter(Perlin::seed),
 		Codec.FLOAT.fieldOf("frequency").forGetter(Perlin::frequency),
-		Codec.INT.fieldOf("octaves").forGetter(Perlin::octaves),
+		OctaveCount.FIELD.forGetter(Perlin::octaves),
 		Codec.FLOAT.fieldOf("lacunarity").forGetter(Perlin::lacunarity),
 		Codec.FLOAT.fieldOf("gain").forGetter(Perlin::gain),
 		Interpolation.CODEC.fieldOf("interpolation").forGetter(Perlin::interpolation)

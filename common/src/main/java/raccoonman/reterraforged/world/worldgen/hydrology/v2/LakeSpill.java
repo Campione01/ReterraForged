@@ -1,22 +1,32 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.v2;
 
 import java.util.Arrays;
-import java.util.function.Consumer;
 
 import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan;
 
 import static raccoonman.reterraforged.world.worldgen.hydrology.v2.LakeBasin.SIDE;
 
 /** Where the river and lake overlap, give the outlet its own throat before sealing the rest of the shore. */
-final class LakeSpill implements Consumer<RillPlan.Column> {
+final class LakeSpill implements RillPlan.IndexedVisitor {
     private static final short DRY = Short.MIN_VALUE;
-    private static final int RILL = -2, MOUTH = -3, INLET = -4;
+    private static final int RILL = -2, MOUTH = -3, INLET = -4, BROOK = -5;
     private final int[] outlet = new int[SIDE * SIDE];
     private final short[] other = new short[SIDE * SIDE];
     private final BlockSample probe = new BlockSample();
     private final LakeBasin patch;
     private static final int RADIUS = 6;
+    // A face can be six blocks outside a core that needs its path. Six more for the search and four
+    // for separation fit in the sixteen-block halo. The first part of distance holds the candidate
+    // tips from the inner rows. The rest holds the queue and its parents.
+    private static final int QUEUE = (SIDE - 8) * (SIDE - 8);
+    private static final int SQUARE = (2 * RADIUS + 1) * (2 * RADIUS + 1);
+    private static final int PARENT = QUEUE + SQUARE;
+    private int candidates;
     private final long[] shore = new long[SIDE], river = new long[SIDE];
+    /** Water of rivers that end in a lake on its level. The floor of the lake has no bank there. */
+    final long[] entering = new long[SIDE];
+    // Past the rim of an outlet's gravel, a few blocks beside it. Standing there the lake would fill the gravel up from two sides.
+    private final long[] past = new long[SIDE];
     // One-based lake ID, zero for an empty patch, -1 for mixed water.
     private int soleLakeId;
     private double minimum;
@@ -26,11 +36,21 @@ final class LakeSpill implements Consumer<RillPlan.Column> {
         this.patch = patch;
     }
 
-    @Override public void accept(RillPlan.Column point) {
-        if (!point.isWet()) return;
-        int x = point.x() - patch.left, z = point.z() - patch.top;
-        int p = z * SIDE + x;
-        other[p] = (short) point.waterY();
+    void prepare(FluvialReader r, RillPlan rills) {
+        Arrays.fill(outlet, -1);
+        Arrays.fill(other, DRY);
+        Arrays.fill(entering, 0);
+        Arrays.fill(past, 0);
+        candidates = 0;
+        if (rills == null || !rills.isRiverColumnPlan() || rills.isEmpty()) return;
+        if (!LakeOutline.on(r.rp)) candidates = -1;
+        rills.visitIndexed(patch.left, patch.top, patch.left + SIDE - 1, patch.top + SIDE - 1, this);
+    }
+
+    @Override public void accept(RillPlan source, int index) {
+        if (!source.wetAt(index)) return;
+        int x = source.xAt(index) - patch.left, z = source.zAt(index) - patch.top, p = z * SIDE + x;
+        other[p] = (short) source.waterAt(index);
         outlet[p] = RILL;
         patch.lake[p] = 0;
         if (x == 0 || z == 0 || x == SIDE - 1 || z == SIDE - 1) return;
@@ -39,25 +59,34 @@ final class LakeSpill implements Consumer<RillPlan.Column> {
         for (int k = 0; k < 4; k++) {
             int near = p + FluvialReader.OFFSET_X[k] + FluvialReader.OFFSET_Z[k] * SIDE;
             if (patch.source[near] != 0 && outlet[near] != RILL) {
+                if (candidates >= 0) {
+                    // Wait for the whole plan and both separated shores before deciding which way leads inland.
+                    if (inside(p)) patch.distance[candidates++] = p;
+                    return;
+                }
                 patch.restore(near);
                 outlet[near] = MOUTH;
             }
         }
     }
 
-    void separate(FluvialReader r, RillPlan rills) {
+    void separate(FluvialReader r) {
         int left = patch.left, top = patch.top;
-        Arrays.fill(outlet, -1);
-        Arrays.fill(other, DRY);
-        if (rills != null && rills.isRiverColumnPlan() && !rills.isEmpty()) {
-            rills.visit(left, top, left + SIDE - 1, top + SIDE - 1, this);
+        // Where a river begins or ends, the lake may stand beside its first or last drop, or it would be sealed against its own river.
+        for (int z = 0; z < SIDE; z++) {
+            for (long bits = patch.tips[z]; bits != 0; bits &= bits - 1) {
+                int p = z * SIDE + Long.numberOfTrailingZeros(bits);
+                if (outlet[p] == -1) outlet[p] = MOUTH;
+            }
         }
         int[] ends = r.derived().lakeEnds();
         if (ends != null) for (int q : ends) {
             int s = r.streamOf(q);
             if (r.v.start[s] == q) throat(r, s, q);
         }
+        // The centre test covers even the farthest core corner plus the full shelf clearance.
         if (LakeColumns.channelBandNear(r, left + SIDE / 2, top + SIDE / 2, SIDE * Math.sqrt(0.5))) {
+            boolean open = LakeOutline.on(r.rp);
             for (int z = 0; z < SIDE; z++) {
                 for (int x = 0; x < SIDE; x++) {
                     int p = z * SIDE + x;
@@ -66,6 +95,8 @@ final class LakeSpill implements Consumer<RillPlan.Column> {
                         : channel(r, left + x, top + z, probe);
                     if (!Double.isFinite(y)) continue;
                     other[p] = (short) Math.floor((float) y);
+                    if (q < 0 && ColumnClass.running(probe.columnClass)) pastRim(r, x, z);
+                    if (open && q < 0 && enters(r, probe.waterSegment, other[p])) entering[z] |= 1L << x;
                     if (q < 0 && patch.source[p] == 0 && x > 0 && x + 1 < SIDE && z > 0 && z + 1 < SIDE) {
                         contacts(r, p, probe.waterSegment);
                     }
@@ -73,19 +104,176 @@ final class LakeSpill implements Consumer<RillPlan.Column> {
             }
             inlets(r);
         }
+        hollows();
         soleLakeId = soleLakeId();
         if (soleLakeId >= 0) return;
         // Read both shores from the untrimmed mask. A decision for one side cannot move its opposite.
         System.arraycopy(patch.lake, 0, patch.source, 0, other.length);
+        Arrays.fill(river, 0);
         for (int z = 4; z < SIDE - 4; z++) {
+            long wet = 0, mouths = 0;
             for (int x = 4; x < SIDE - 4; x++) {
                 int p = z * SIDE + x;
                 if (patch.source[p] == 0) continue;
-                int y = (int) Math.floor(r.v.lakeLevel[patch.source[p] - 1]);
-                if (outlet[p] == MOUTH && (other[p] == DRY || other[p] == y)) continue;
-                if (outlet[p] >= 0 || other[p] != DRY && other[p] != y || conflict(r, p, y)) patch.lake[p] = 0;
+                if ((past[z] & 1L << x) != 0) {
+                    patch.lake[p] = 0;
+                    continue;
+                }
+                int y = (int) Math.floor(r.v.lakeLevel[Math.abs(patch.source[p]) - 1]);
+                if (outlet[p] == MOUTH && (other[p] == DRY || other[p] == y)) {
+                    mouths |= 1L << x;
+                    continue;
+                }
+                if (outlet[p] >= 0 || other[p] != DRY && other[p] != y || conflict(r, p, y, patch.source[p] < 0)) patch.lake[p] = 0;
+                else wet |= 1L << x;
+            }
+            // The six-block seal also sees mouths. Its whole box fits inside these rows.
+            if ((wet | mouths) != 0) {
+                long reach = spread(wet | mouths, 6);
+                for (int j = Math.max(0, z - 6); j <= Math.min(SIDE - 1, z + 6); j++) river[j] |= reach;
             }
         }
+        if (candidates > 0) brooks(r);
+    }
+
+    // The lakes have their lines, throats and inlets. What the ground can add to them comes last and takes nobody's place.
+    private void hollows() {
+        for (int p = 0; p < other.length; p++) {
+            if (patch.hollow[p] != 0 && patch.lake[p] == 0 && outlet[p] == -1 && other[p] == DRY) patch.lake[p] = (short) -patch.hollow[p];
+        }
+    }
+
+    private static boolean inside(int p) {
+        int x = p % SIDE, z = p / SIDE;
+        return x >= 4 && x < SIDE - 4 && z >= 4 && z < SIDE - 4;
+    }
+
+    private static int beside(int p, int k) {
+        return p + FluvialReader.OFFSET_X[k] + FluvialReader.OFFSET_Z[k] * SIDE;
+    }
+
+    // A double-width end can have a neighbour along its lip as well as one behind it.
+    private boolean tip(int p, int toward) {
+        int across = Math.abs(p - toward) == 1 ? SIDE : 1;
+        int a = p - across, b = p + across;
+        if (outlet[a] != RILL && outlet[b] != RILL) return true;
+        if (outlet[a] == RILL && outlet[b] == RILL) return false;
+        int back = p - toward;
+        if (outlet[p + back] != RILL) return true;
+        int peer = outlet[a] == RILL ? a : b;
+        if (outlet[peer - back] == RILL) return false;
+        if (outlet[peer + back] == RILL) return other[peer] == other[p];
+        // With no continuation except back to the tip, the side pool makes no bend.
+        return outlet[peer + (peer - p)] != RILL;
+    }
+
+    // CHECK_BASE reads the stored floor of a lake independently of the incoming height. Ask it at the
+    // lake level so that the lower-channel strip, dry overrides and deltas all have their usual say.
+    private int surveyed(FluvialReader r, int p, int y) {
+        if (outlet[p] == RILL || outlet[p] >= 0 || other[p] != DRY && other[p] != y
+                || (past[p / SIDE] & 1L << (p % SIDE)) != 0) return 0;
+        int x = patch.left + p % SIDE, z = patch.top + p / SIDE;
+        int lake = r.latticeLakeAt(x, z);
+        if (lake < 0 || Math.floor(r.v.lakeLevel[lake]) != y) return 0;
+        r.sample(x, z, r.v.lakeLevel[lake], probe);
+        return probe.owned && probe.landform == BlockSample.LAKE && probe.lake == lake
+            && Math.floor(probe.water) == y && probe.height < y ? lake + 1 : 0;
+    }
+
+    private void brooks(FluvialReader r) {
+        // The river tips have already been used. Collect the additions here, leaving the same body
+        // and the same separation for every tip, even if two tips share a face.
+        Arrays.fill(patch.tips, 0);
+        for (int i = 0; i < candidates; i++) {
+            int p = (int) patch.distance[i];
+            if (outlet[p] != RILL) continue;
+            int lake = 0, faces = 0;
+            boolean joined = false;
+            for (int k = 0; k < 4; k++) {
+                int face = beside(p, k);
+                if (!inside(face) || !tip(p, face)) continue;
+                int id = surveyed(r, face, other[p]);
+                if (id == 0 || lake != 0 && id != lake) continue;
+                if (patch.body(face, id)) joined = true;
+                else {
+                    // The fitted mouth feeds the tip even if no way reaches the body. Only new steps need separation.
+                    hold(face, id);
+                    patch.distance[QUEUE + faces++] = face;
+                }
+                lake = id;
+            }
+            if (!joined && faces != 0) way(r, p, lake, faces);
+        }
+    }
+
+    // Breadth first, with the cardinal offsets in fixed z, x order. A tip can have two faces of
+    // the same join. Keep both, but cut just the shortest way from that tip.
+    private void way(FluvialReader r, int tip, int id, int faces) {
+        float[] work = patch.distance;
+        int centre = (int) work[QUEUE];
+        Arrays.fill(shore, 0);
+        for (int i = 0; i < faces; i++) {
+            int face = (int) work[QUEUE + i];
+            shore[face / SIDE] |= 1L << (face % SIDE);
+        }
+        int count = faces;
+        for (int head = 0; head < count; head++) {
+            int p = (int) work[QUEUE + head];
+            for (int k = 0; k < 4; k++) {
+                int q = beside(p, k), x = q % SIDE, z = q / SIDE;
+                if (!inside(q) || (shore[z] & 1L << x) != 0) continue;
+                shore[z] |= 1L << x;
+                int dx = x - tip % SIDE, dz = z - tip / SIDE;
+                if (dx * dx + dz * dz > LakeOutline.RILL * LakeOutline.RILL) continue;
+                // One step beyond the queue can finish the path in existing water, never extend it.
+                boolean body = patch.body(q, id);
+                if (!body && (Math.abs(x - centre % SIDE) > RADIUS || Math.abs(z - centre / SIDE) > RADIUS)) continue;
+                if (surveyed(r, q, other[tip]) != id) continue;
+                if (body) {
+                    for (int j = head; j >= faces; j = (int) work[PARENT + j]) hold((int) work[QUEUE + j], id);
+                    return;
+                }
+                if (conflict(r, q, other[tip], true, tip)) continue;
+                work[QUEUE + count] = q;
+                work[PARENT + count++] = head;
+            }
+        }
+    }
+
+    private void hold(int p, int id) {
+        patch.tips[p / SIDE] |= 1L << (p % SIDE);
+        patch.hollow[p] = (short) id;
+    }
+
+    // A brook does not deepen the lake around it. Add its last columns after the bed distances
+    // have been measured, and give them the same cardinal bank as the rest of the brook.
+    void connect(FluvialReader r) {
+        if (candidates <= 0) return;
+        for (int z = 0; z < SIDE; z++) {
+            for (long bits = patch.tips[z]; bits != 0; bits &= bits - 1) {
+                int p = z * SIDE + Long.numberOfTrailingZeros(bits);
+                short id = patch.hollow[p];
+                patch.restore(p, id);
+                outlet[p] = BROOK;
+                other[p] = (short) Math.floor(r.v.lakeLevel[id - 1]);
+            }
+        }
+    }
+
+    // The probe has just been at this column of the patch.
+    private void pastRim(FluvialReader r, int x, int z) {
+        Riffle riffle = Riffle.under(r, patch.left + x, patch.top + z, probe);
+        if (riffle == null) return;
+        for (int k = 0; FluvialReader.OFFSET_D[k] < 4; k++) {
+            int nx = x + FluvialReader.OFFSET_X[k], nz = z + FluvialReader.OFFSET_Z[k];
+            if (nx >= 0 && nz >= 0 && nx < SIDE && nz < SIDE && riffle.past(patch.left + nx, patch.top + nz)) past[nz] |= 1L << nx;
+        }
+    }
+
+    private static boolean enters(FluvialReader r, int q, int level) {
+        if (q < 0) return false;
+        int s = r.streamOf(q);
+        return LakeInflow.ends(r, s) && Math.floor(r.v.water[r.v.start[s + 1] - 1]) == level;
     }
 
     // Only an original lake face beside a wet inlet or outlet is fixed. Higher
@@ -201,16 +389,27 @@ final class LakeSpill implements Consumer<RillPlan.Column> {
         int id = 0;
         for (int p = 0; p < outlet.length; p++) {
             if (outlet[p] != -1 || other[p] != DRY) return -1;
-            if (patch.lake[p] == 0) continue;
-            if (id != 0 && id != patch.lake[p]) return -1;
-            id = patch.lake[p];
+            int lake = Math.abs(patch.lake[p]);
+            if (lake == 0) continue;
+            if (id != 0 && id != lake) return -1;
+            id = lake;
         }
         return id;
     }
 
     // The bank seal uses an upper bound. The divide needs the actual water on a notched crest.
     static double channel(FluvialReader r, int x, int z, BlockSample probe) {
-        double level = ChannelBanks.channelWater(r, x, z, probe, true);
+        // A probe carries the riffle between columns. Only this column's run can put the lake past its rim.
+        probe.columnClass = 0;
+        double level;
+        if (r.rp.softWaters) {
+            RiverChoice choice = RiverChoice.scan(r, x, z, probe, true);
+            boolean recess = choice.ratio >= 1;
+            level = choice.neighbor(r, x, z, probe, true);
+            if (recess && Double.isFinite(level)) {
+                return ColumnComposer.recessLevel(r, x, z, choice.segment, choice.parameter, probe);
+            }
+        } else level = ChannelBanks.channelWater(r, x, z, probe, true);
         if (!Double.isFinite(level) || r.v.table == null) return level;
         int q = probe.waterSegment;
         if (r.kindAt != null && r.kindAt[q] != ChannelVectors.KIND_ACTIVE) return level;
@@ -218,29 +417,60 @@ final class LakeSpill implements Consumer<RillPlan.Column> {
         int stream = r.streamOf(q);
         double row = RiverSection.row(r.v, r.arcAt, stream, q, t);
         double across = RiverSection.offset(r.v, q, t, x, z);
-        if (!RiverSill.notch(r, stream, row, across, probe)) {
-            // channelWater already excludes islands. A recess keeps the level of its own bank station.
-            if (!r.rp.riffleFronts || Math.abs(across) >= RiverSection.halfWidth(RiverSection.width(r.v, q, t), r.rp.minHalfWidth)) return level;
+        int crest = RiverSill.move(r, stream, row, across, probe);
+        if (RiffleFront.exposed(crest)) return Double.NEGATIVE_INFINITY;
+        if (crest == 0) {
+            // The original shore stops the riffle at the edge of the arm.
+            if (!r.rp.riffleFronts) return level;
+            if (!r.rp.softWaters && Math.abs(across) >= RiverSection.halfWidth(
+                    RiverSection.width(r.v, q, t), r.rp.minHalfWidth)) return level;
             int front = RiffleFront.move(r, stream, row, across, x, z, probe);
             if (front == 0) return level;
-            if (front == RiffleFront.SHOAL) return Double.NEGATIVE_INFINITY;
+            if (front == Riffle.RUN) probe.columnClass = ColumnClass.run(ColumnClass.GRAIN_COARSE_GRAVEL, 0);
+            if (RiffleFront.exposed(front)) {
+                if (BrookPath.reserved(r, q, RiverSection.width(r.v, q, t), across, x, z)) return level;
+                return Double.NEGATIVE_INFINITY;
+            }
         }
         return r.effectiveLevel(probe.waterSegment, probe.waterParameter);
     }
 
-    private boolean conflict(FluvialReader r, int p, int y) {
+    /**
+     * Whether water on block y would stand too close to lower water here.
+     *
+     * @param led the ground alone leads the lake to the column. Then it gives way to every other surveyed lake, higher ones too. Such a
+     *            column never drives a lake from its own line
+     */
+    private boolean conflict(FluvialReader r, int p, int y, boolean led) {
+        return conflict(r, p, y, led, -1);
+    }
+
+    private boolean conflict(FluvialReader r, int p, int y, boolean led, int tip) {
         for (int k = 0; FluvialReader.OFFSET_D[k] <= 4; k++) {
             int dx = FluvialReader.OFFSET_X[k], dz = FluvialReader.OFFSET_Z[k];
             int near = p + dx + dz * SIDE;
-            if (other[near] != DRY && other[near] != y) {
+            if (other[near] != DRY && other[near] != y && !(tip >= 0 && k >= 4 && own(tip, near, 4))) {
                 if (FluvialReader.OFFSET_D[k] < 4) return true;
                 // A long parallel river still leaves a curving shore outside the three solid rows.
                 int along = dx == 0 ? patch.left + p % SIDE : patch.top + p / SIDE;
                 if (LakeBasin.shear(along, 631) > 0) return true;
             }
-            int id = patch.source[near] - 1;
-            if (id >= 0 && FluvialReader.OFFSET_D[k] <= 3 && Math.floor(r.v.lakeLevel[id]) < y) return true;
+            // A brook comes last. A lobe already removed by the divide cannot block its return.
+            int id = tip < 0 ? patch.source[near] : patch.lake[near];
+            if (id == 0 || id < 0 && !led || FluvialReader.OFFSET_D[k] > 3) continue;
+            double block = Math.floor(r.v.lakeLevel[Math.abs(id) - 1]);
+            if (block < y || led && id > 0 && block > y) return true;
         }
+        return false;
+    }
+
+    // Only the connected steps at this end can approach its water. A lower cardinal neighbour
+    // always breaks the bank, even on the brook itself.
+    private boolean own(int p, int target, int steps) {
+        if (outlet[p] != RILL) return false;
+        if (p == target) return true;
+        if (Math.abs(p % SIDE - target % SIDE) + Math.abs(p / SIDE - target / SIDE) > steps) return false;
+        for (int k = 0; k < 4; k++) if (own(beside(p, k), target, steps - 1)) return true;
         return false;
     }
 
@@ -286,7 +516,15 @@ final class LakeSpill implements Consumer<RillPlan.Column> {
     }
 
     private static boolean opening(int mark, int lakeId) {
-        return (mark == INLET || mark == MOUTH) && lakeId > 0;
+        return (mark == INLET || mark == MOUTH || mark == BROOK) && lakeId > 0;
+    }
+
+    boolean isolated() {
+        return soleLakeId > 0;
+    }
+
+    boolean marked(int p) {
+        return outlet[p] != -1;
     }
 
     void project(FluvialReader r, int p, LakeBasin.Surface surface, int cell) {
@@ -295,6 +533,17 @@ final class LakeSpill implements Consumer<RillPlan.Column> {
         measure(r, p);
         surface.floor[cell] = minimum;
         surface.owner[cell] = owner;
+    }
+
+    static boolean protectedBank(FluvialReader r, BlockSample out, double level) {
+        int p = out.basinCell;
+        LakeBasin.Surface surface = out.basin.surface;
+        if (surface != null) return surface.outlet[p] != -1 || surface.floor[p] > level + 1;
+        LakeSpill spill = out.basin.spill;
+        if (spill.outlet[p] != -1) return true;
+        if (spill.soleLakeId == 0) return false;
+        spill.measure(r, p);
+        return spill.minimum > level + 1;
     }
 
     static void finish(FluvialReader r, int x, int z, double base, BlockSample out) {
@@ -374,11 +623,13 @@ final class LakeSpill implements Consumer<RillPlan.Column> {
             minimum = floor;
             return;
         }
-        for (int k = 0; FluvialReader.OFFSET_D[k] <= 6; k++) {
+        // Without a lake in the box only the four adjacent river levels can raise the floor.
+        int reach = soleLakeId < 0 && (river[p / SIDE] & 1L << (p % SIDE)) == 0 ? 1 : 6;
+        for (int k = 0; FluvialReader.OFFSET_D[k] <= reach; k++) {
             int near = p + FluvialReader.OFFSET_X[k] + FluvialReader.OFFSET_Z[k] * SIDE;
             if (k < 4 && other[near] != DRY) floor = Math.max(floor, other[near]);
-            int id = patch.lake[near] - 1;
-            if (id < 0) continue;
+            int id = Math.abs(patch.lake[near]) - 1;
+            if (id < 0 || outlet[near] == BROOK) continue;
             if (nearest < 0 && FluvialReader.OFFSET_D[k] <= 3) nearest = id;
             double y = r.v.lakeLevel[id];
             double min = FluvialReader.OFFSET_D[k] <= 3 ? y : y - 1;
@@ -390,12 +641,18 @@ final class LakeSpill implements Consumer<RillPlan.Column> {
         }
         if (soleLakeId < 0 && nearest >= 0) {
             double level = r.v.lakeLevel[nearest];
-            if (floor < level + 1 && conflict(r, p, (int) Math.floor(level))) floor = Math.max(floor, level + 1);
+            if (floor < level + 1 && conflict(r, p, (int) Math.floor(level), false)) floor = Math.max(floor, level + 1);
         }
         minimum = floor;
     }
 
-    private static void seal(FluvialReader r, double base, BlockSample out, double floor, int owner) {
+    /**
+     * Raise a dry column that stands under the floor beside water.
+     *
+     * @param floor in blocks, negative infinity where nothing has to be held
+     * @param owner one-based lake whose full level is the floor, negative where the floor is a block lower, 0 without a lake
+     */
+    static void seal(FluvialReader r, double base, BlockSample out, double floor, int owner) {
         if (floor <= out.height) return;
         // An adjacent stream can raise the final minimum after a lake claimed the column.
         // The lake owns it only when its own near (+) or outer (-) floor beat the input.

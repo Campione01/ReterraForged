@@ -51,9 +51,9 @@ class FluvialStructureHookShapeTest {
 			&& (call.name.equals("generate") || call.name.equals("getPiecesBuilder"))));
 
 		assertEquals(Type.getInternalName(FluvialStructureFootprint.class),
-			((MethodInsnNode) hook.instructions.get(callIndex(hook, "overlapsWater"))).owner);
-		assertTrue(callIndex(hook, "covered") < callIndex(hook, "overlapsWater"));
-		assertTrue(callIndex(hook, "overlapsWater") < callIndex(hook, "setReturnValue"));
+			((MethodInsnNode) hook.instructions.get(callIndex(hook, "overlaps"))).owner);
+		assertTrue(callIndex(hook, "covered") < callIndex(hook, "overlaps"));
+		assertTrue(callIndex(hook, "overlaps") < callIndex(hook, "setReturnValue"));
 		assertTrue(Arrays.stream(hook.instructions.toArray()).anyMatch(insn -> insn instanceof FieldInsnNode field
 			&& field.owner.equals(Type.getInternalName(StructureStart.class)) && field.name.equals("INVALID_START")));
 		try (var config = getClass().getResourceAsStream("/reterraforged-common.mixins.json")) {

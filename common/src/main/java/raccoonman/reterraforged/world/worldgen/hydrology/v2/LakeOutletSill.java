@@ -4,7 +4,7 @@ package raccoonman.reterraforged.world.worldgen.hydrology.v2;
 public final class LakeOutletSill {
     private static final double RAPID_GRADE = 0.008;
     static final double RUN = 150;
-    private static final double THROAT = 0.78;
+    static final double THROAT = 0.78;
 
     private LakeOutletSill() {}
 
@@ -46,16 +46,38 @@ public final class LakeOutletSill {
         }
     }
 
-    private static boolean steep(ChannelNetwork.Stream river) {
-        double at = 0, level = river.water[0];
-        for (int i = 1; i < river.x.length && at < RUN; i++) {
-            double span = step(river, i);
+    static boolean steep(ChannelNetwork.Stream river) {
+        return steep(i -> river.x[i], i -> river.z[i], i -> river.water[i], river.x.length);
+    }
+
+    /**
+     * Whether a river leaves its lake over a ledge of rock. Where it goes on gently, the lake has carried gravel to its sill, and the
+     * first drop is a {@link Riffle} like every other. Read from the stored line: the rows of a landmass and all its readers agree.
+     */
+    static boolean ledge(ChannelVectors v, int s) {
+        return outlet(v, s) && steep(v, s);
+    }
+
+    /** Whether a river begins at a lake, by the mark that {@link #rows} has left on its first row. */
+    static boolean outlet(ChannelVectors v, int s) {
+        return v.table != null && v.table.reach[v.table.start[s]] == ColumnClass.PLACE_ROCK;
+    }
+
+    private static boolean steep(ChannelVectors v, int s) {
+        int first = v.start[s];
+        return steep(i -> v.x[first + i], i -> v.z[first + i], i -> v.water[first + i], v.start[s + 1] - first);
+    }
+
+    private static boolean steep(RiverCrossings.Column x, RiverCrossings.Column z, RiverCrossings.Column water, int stations) {
+        double at = 0, head = water.get(0), level = head;
+        for (int i = 1; i < stations && at < RUN; i++) {
+            double dx = x.get(i) - x.get(i - 1), dz = z.get(i) - z.get(i - 1), span = Math.sqrt(dx * dx + dz * dz);
             if (span <= 0) continue;
-            double used = Math.min(span, RUN - at);
-            level = river.water[i - 1] + used / span * (river.water[i] - river.water[i - 1]);
+            double used = Math.min(span, RUN - at), above = water.get(i - 1);
+            level = above + used / span * (water.get(i) - above);
             at += used;
         }
-        return at > 0 && river.water[0] - level >= RAPID_GRADE * at;
+        return at > 0 && head - level >= RAPID_GRADE * at;
     }
 
     private static double step(ChannelNetwork.Stream river, int i) {
@@ -72,7 +94,7 @@ public final class LakeOutletSill {
         for (int s = 0; s < net.streams.size(); s++) {
             var river = net.streams.get(s);
             if (!outlet(net, river)) continue;
-            boolean steep = steep(river);
+            boolean steep = steep(v, s);
             double width = v.width[v.start[s]] / THROAT;
             for (int row = table.start[s]; row < table.start[s + 1]; row++) {
                 double at = (row - table.start[s]) * (double) RiverTable.ROW_BLOCKS;
@@ -106,7 +128,18 @@ public final class LakeOutletSill {
             double along = (dx * a + dz * b) / (width * len);
             double side = Math.abs(dx * b - dz * a) / (width * len);
             double raised;
-            if (basin) {
+            if (basin && r.rp.softWaters && v.width[q] >= 12) {
+                // Keep the sill at the actual opening. Behind it let the lake floor
+                // meet a short, uneven toe instead of lifting a disc to sill height.
+                double reach = width + Math.max(0, level - 1.75 - bed);
+                if (Math.abs(a) > reach || Math.abs(b) > reach) continue;
+                double alongGap = width * Math.max(0, Math.abs(along - 0.17) - 0.27);
+                double sideGap = width * Math.max(0, side - 0.18);
+                double gap = Math.sqrt(alongGap * alongGap + sideGap * sideGap);
+                double wave = 4 * ShoreCurve.noise(1807, x, z, 13) + 2 * ShoreCurve.noise(1811, x, z, 6);
+                double toe = gap - Math.max(0, 0.12 * width + wave);
+                raised = Math.max(bed, level - 1.75 - Math.max(0, toe));
+            } else if (basin) {
                 // A narrow sill can stand above a deep bowl. Grade the toe in blocks from
                 // the rounded end of the throat, independently of the depth below.
                 double end = Math.max(0, Math.abs(along) - 0.5);

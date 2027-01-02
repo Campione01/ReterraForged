@@ -40,4 +40,8 @@ interface SettingsHost {
 	/** Whether {@link SettingsGroup#biomeMods()} has an answer has changed. {@code arrived}: it had none because the mods were not read yet. */
 	default void biomeModsChanged(boolean arrived) {
 	}
+
+	/** Leaves the settings for the page that looks for every biome in a world of this preset. */
+	default void checkBiomes() {
+	}
 }

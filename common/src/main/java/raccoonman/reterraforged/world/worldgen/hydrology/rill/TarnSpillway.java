@@ -295,16 +295,17 @@ final class TarnSpillway {
 	/** Lower bound from actual receiving shores, allowing the final search to spend its work only on reachable grades. */
 	private void remainingGrades() {
 		for (int i = 0; i < this.receivingWater.size; i++) {
-			Point water = this.samples.point(this.receivingWater.order[i]);
-			int top = this.at(water).waterY();
+			int shore = this.receivingWater.order[i];
+			Point water = this.samples.point(shore);
+			int top = this.samples.water(shore);
 			if (top > this.plane) continue;
 			for (int d = 0; d < 4; d++) {
-				Point dry = water.neighbor(d);
-				if (!this.dry(dry)) continue;
-				int rise = this.at(dry).groundY() - top;
+				int dry = this.drySample(water.neighbor(d));
+				if (dry < 0) continue;
+				int rise = this.samples.ground(dry) - top;
 				if (rise < -2 || rise > 2 && !(rise == 3 && top == this.plane)) continue;
 				if (this.support(water, this.receivingWater) == null) continue;
-				this.remaining.offer(this.samples.find(dry), top, 0);
+				this.remaining.offer(dry, top, 0);
 			}
 		}
 		while (this.open.size > 0) {
@@ -317,19 +318,19 @@ final class TarnSpillway {
 				return;
 			}
 			Point lower = this.samples.point(sample);
-			int ground = this.at(lower).groundY();
+			int ground = this.samples.ground(sample);
 			int extra = Math.max(0, ground - water);
 			double cost = before + 1 + 0.8 * extra * extra;
 			for (int d = 0; d < 4; d++) {
-				Point up = lower.neighbor(d);
-				if (!this.dry(up)) continue;
-				int crest = this.at(up).groundY();
+				int up = this.drySample(lower.neighbor(d));
+				if (up < 0) continue;
+				int crest = this.samples.ground(up);
 				int min = Math.max(water, crest - (crest == this.plane + 3 ? 3 : 2));
 				int max = Math.min(this.plane, Math.min(water + MAX_FALL, crest + 2));
 				for (int y = min; y <= max; y++) {
 					int drop = y - water;
 					if (drop >= 2 && crest - ground < drop - 1) continue;
-					this.remaining.offer(this.samples.find(up), y, cost);
+					this.remaining.offer(up, y, cost);
 				}
 			}
 		}
@@ -385,23 +386,28 @@ final class TarnSpillway {
 	}
 
 	private boolean dry(Point p) {
+		return this.drySample(p) >= 0;
+	}
+
+	/** Keep the stable row for all the grades of this neighbour, even across table growth. */
+	private int drySample(Point p) {
 		int sample = this.samples.find(p);
-		if (sample >= 0 && this.samples.has(sample, Samples.CHECKED)) return this.samples.has(sample, Samples.DRY);
-		if (sample < 0 && (this.domainExhausted || this.samples.size == MAX_SAMPLES)) return false;
-		if (this.samples.outside(p)) return false;
+		if (sample >= 0 && this.samples.has(sample, Samples.CHECKED)) return this.samples.has(sample, Samples.DRY) ? sample : -1;
+		if (sample < 0 && (this.domainExhausted || this.samples.size == MAX_SAMPLES)) return -1;
+		if (this.samples.outside(p)) return -1;
 		if (!this.course.corridor.includes(p.x, p.z)) {
 			if (sample >= 0) this.samples.mark(sample, Samples.CHECKED);
 			else if (this.samples.size < this.remainingSurveys) this.samples.markOutside(p);
-			return false;
+			return -1;
 		}
 		Site site = this.at(p);
 		if (sample < 0) sample = this.samples.find(p);
-		if (sample < 0) return false;
+		if (sample < 0) return -1;
 		boolean dry = site.eligible() && !site.wet() && site.lake() < 0
 			&& (site.stream() < 0 || this.bank(site)) && !this.occupied.test(p.key());
 		for (int d = 0; dry && d < 4; d++) dry = !this.occupied.test(p.neighbor(d).key());
 		this.samples.mark(sample, Samples.CHECKED | (dry ? Samples.DRY : 0));
-		return dry;
+		return dry ? sample : -1;
 	}
 
 	/** The surveyed wet shoreline is fed by the connected donor, with one dry opening at its water plane. */
@@ -664,6 +670,7 @@ final class TarnSpillway {
 		int x(int id) { return this.rows[id * STRIDE]; }
 		int z(int id) { return this.rows[id * STRIDE + 1]; }
 		int ground(int id) { return this.rows[id * STRIDE + 2]; }
+		int water(int id) { return this.rows[id * STRIDE + 3]; }
 		Point point(int id) { return new Point(this.x(id), this.z(id)); }
 		boolean has(int id, int flags) { return (this.rows[id * STRIDE + 6] & flags) != 0; }
 		void mark(int id, int flags) { this.rows[id * STRIDE + 6] |= flags; }
@@ -879,7 +886,11 @@ final class TarnSpillway {
 			page.cost[i] = cost;
 			page.estimate[i] = estimate;
 			this.entries++;
-			int at = this.size++;
+			this.siftUp(this.size++, id);
+			return id;
+		}
+
+		private void siftUp(int at, int id) {
 			while (at > 0) {
 				int parent = (at - 1) >>> 1, above = this.heap(parent);
 				if (this.compare(id, above) >= 0) break;
@@ -887,20 +898,20 @@ final class TarnSpillway {
 				at = parent;
 			}
 			this.heap(at, id);
-			return id;
 		}
 
 		int remove() {
 			int root = this.heap(0), last = this.heap(--this.size);
+			// The last row usually belongs near a leaf. Compare siblings on the way down
+			// and compare the displaced row only on the short climb back up.
 			int at = 0;
 			while (at < this.size / 2) {
 				int child = 2 * at + 1;
 				if (child + 1 < this.size && this.compare(this.heap(child), this.heap(child + 1)) > 0) child++;
-				if (this.compare(last, this.heap(child)) <= 0) break;
 				this.heap(at, this.heap(child));
 				at = child;
 			}
-			if (this.size > 0) this.heap(at, last);
+			if (this.size > 0) this.siftUp(at, last);
 			return root;
 		}
 	}

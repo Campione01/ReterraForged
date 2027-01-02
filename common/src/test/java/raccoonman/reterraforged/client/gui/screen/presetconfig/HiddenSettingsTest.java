@@ -59,10 +59,10 @@ class HiddenSettingsTest {
 		Preset preset = TestContexts.withRules(TestContexts.preset(), WorldRules.BIOME_MANAGEMENT);
 		var editor = new EditorStandIn(preset);
 		assertEquals(Map.of(NO_LABEL, List.of(RTFTranslationKeys.GUI_BUTTON_BIOME_DISTRIBUTION, RTFTranslationKeys.GUI_SLIDER_BIOME_OVERALL_SIZE,
-			RTFTranslationKeys.GUI_SLIDER_MOUNTAIN_BIOME_USAGE, RTFTranslationKeys.GUI_SLIDER_VOLCANO_BIOME_USAGE, RTFTranslationKeys.GUI_BUTTON_CUSTOM_BIOME_FEATURES)),
-			sections(new BiomeGroup(editor)));
+			RTFTranslationKeys.GUI_SLIDER_MOUNTAIN_BIOME_USAGE, RTFTranslationKeys.GUI_SLIDER_VOLCANO_BIOME_USAGE, RTFTranslationKeys.GUI_BUTTON_CUSTOM_BIOME_FEATURES,
+			RTFTranslationKeys.GUI_AUDIT_OPEN)), sections(new BiomeGroup(editor)));
 		preset.biomes().enabled = false;
-		assertEquals(Map.of(NO_LABEL, List.of(RTFTranslationKeys.GUI_BUTTON_BIOME_DISTRIBUTION, RTFTranslationKeys.GUI_BUTTON_CUSTOM_BIOME_FEATURES)),
+		assertEquals(Map.of(NO_LABEL, List.of(RTFTranslationKeys.GUI_BUTTON_BIOME_DISTRIBUTION, RTFTranslationKeys.GUI_BUTTON_CUSTOM_BIOME_FEATURES, RTFTranslationKeys.GUI_AUDIT_OPEN)),
 			sections(new BiomeGroup(editor)));
 	}
 
@@ -163,9 +163,8 @@ class HiddenSettingsTest {
 		var rows = EditorStandIn.rows(new SurfaceGroup(editor));
 		((Slider) EditorStandIn.row(rows, RTFTranslationKeys.GUI_SLIDER_STRATA_REGION_SIZE)).applyValue();
 		turn((CycleButton<?>) EditorStandIn.row(rows, RTFTranslationKeys.GUI_BUTTON_ORE_COMPATIBLE_STONE_ONLY));
-		assertEquals(List.of(Change.COMPUTATION, Change.COMPUTATION), editor.changes);
 		turn((CycleButton<?>) EditorStandIn.row(rows, RTFTranslationKeys.GUI_BUTTON_STRATA_DECORATOR));
-		assertEquals(Change.WORLD, editor.changes.getLast(), "whether they are laid does not matter to it");
+		assertEquals(List.of(Change.COMPUTATION, Change.COMPUTATION, Change.COMPUTATION), editor.changes, "FluvialInputFingerprint names all three");
 	}
 
 	@Test

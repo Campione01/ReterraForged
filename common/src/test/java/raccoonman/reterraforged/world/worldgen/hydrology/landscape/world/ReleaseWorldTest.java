@@ -127,7 +127,8 @@ class ReleaseWorldTest {
 	/** A drawn river in a rules 5 world. Compare its original columns to the ones served by each producer's file reader. */
 	@ParameterizedTest
 	@ValueSource(ints = { StoredFormFiles.RIVER_KINDS_PROD_ALGORITHM_VERSION, StoredFormFiles.POOL_LIPS_PROD_ALGORITHM_VERSION,
-		StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION, StoredFormFiles.FINER_RIVERS_PROD_ALGORITHM_VERSION })
+		StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION, StoredFormFiles.FINER_RIVERS_PROD_ALGORITHM_VERSION,
+		StoredFormFiles.OPEN_MOUTHS_PROD_ALGORITHM_VERSION, StoredFormFiles.SOFT_WATERS_PROD_ALGORITHM_VERSION })
 	void storedRiversKeepTheirPlacement(int producer) throws Exception {
 		var preset = TestContexts.withRules(preset(), WorldRules.EXTRA_AIR);
 		checkStoredRiver(producer, preset, preset);
@@ -158,6 +159,7 @@ class ReleaseWorldTest {
 		read.riverTable = read.riverSurface = read.valleySides = read.riverPlants = read.lakeEnds = true;
 		read.poolLips = producer >= StoredFormFiles.POOL_LIPS_PROD_ALGORITHM_VERSION;
 		read.bayGrass = read.shortRims = producer >= StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION;
+		read.softWaters = producer >= StoredFormFiles.SOFT_WATERS_PROD_ALGORITHM_VERSION;
 		var header = new StoredForm.Header(StoredFormFiles.STORED_FORM_VERSION, h.originX, h.originZ, h.spacing, h.width, h.height, identity.seaLevel(), read);
 		var form = new StoredForm(header, river.tiles, river.vectors);
 		var details = StoreLandmasses.details(0, form);

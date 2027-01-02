@@ -87,8 +87,7 @@ final class BranchCourse {
             bottom = Math.max(bottom, pz);
             double station = first + t * (last - first);
             double main = Planform.lerp(parent.width, station);
-            double limit = main >= 24 ? 1.0 / 3 : 0.6;
-            arm.baseWidth[i] = main * Math.min(share, limit);
+            arm.baseWidth[i] = main * Math.min(share, mostShare(main));
             arm.width[i] = width(station, px, pz, low, share, spread, compact);
             if (arm.width[i] >= main) return refuse(Refusal.MAIN_WIDTH);
             widest = Math.max(widest, arm.width[i]);
@@ -136,9 +135,11 @@ final class BranchCourse {
         return true;
     }
 
+    /** Share of a main river that its arm takes at most: more than half of one under 24 blocks, a third of a large one, no fewer blocks between. */
+    private static double mostShare(double main) { return Math.clamp(0.6 * 24 / main, 1.0 / 3, 0.6); }
+
     private double width(double station, double x, double z, double low, double share, double spread, boolean compact) {
-        double main = Planform.lerp(parent.width, station);
-        double limit = main >= 24 ? 1.0 / 3 : 0.6;
+        double main = Planform.lerp(parent.width, station), limit = mostShare(main);
         double local = share + spread * (compact ? 0.1 : 0.2) * ShoreCurve.noise(seed + 97, x, z, 44);
         return Math.max(6, main * Math.clamp(local, Math.min(low, limit), limit));
     }

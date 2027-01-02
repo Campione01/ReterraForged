@@ -37,7 +37,8 @@ final class SnapshotCodec {
 		Codec.intRange(1, Integer.MAX_VALUE).fieldOf("layerBlocks").forGetter(Snapshot.Caves::layerBlocks),
 		Codec.intRange(0, Snapshot.PER_MILLE).fieldOf("coveragePerMille").forGetter(Snapshot.Caves::coveragePerMille),
 		Codec.intRange(0, Snapshot.PER_MILLE).fieldOf("climateInfluencePerMille").forGetter(Snapshot.Caves::climateInfluencePerMille),
-		Codec.BOOL.fieldOf("layered").forGetter(Snapshot.Caves::layered)
+		Codec.BOOL.fieldOf("layered").forGetter(Snapshot.Caves::layered),
+		Codec.intRange(0, Integer.MAX_VALUE).optionalFieldOf("worldDepth", -1).forGetter(Snapshot.Caves::worldDepth)
 	).apply(instance, Snapshot.Caves::new));
 
 	static final Codec<Snapshot> CODEC = RecordCodecBuilder.<Packed>create(instance -> instance.group(

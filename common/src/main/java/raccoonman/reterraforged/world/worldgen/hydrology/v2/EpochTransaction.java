@@ -466,7 +466,10 @@ final class EpochTransaction implements Round6Contracts.Proposal {
     void stage(Round6Contracts.Stage next, int[] scratch) {
         stage = next;
         control.check();
-        if (!open || state.supply == null) return;
+        if (!open) return;
+        int stages = Round6Contracts.Stage.values().length;
+        PublicationProgress.report(control, PublicationProgress.Step.EPOCH, (key.epoch() - 1) * stages + next.ordinal(), key.age() * stages);
+        if (state.supply == null) return;
         switch (next) {
             case TRANSPORT -> incision = orderedLowering(oldLayers[0], scratch, false);
             case FLOW -> {

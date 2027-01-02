@@ -54,6 +54,11 @@ class CreekSidesTest {
     }
 
     @Test void surveyedBanksKeepTheDiagonalSealAtAThreeBlockFallWithoutFins() {
+        surveyedBanksKeepTheDiagonalSealAtAThreeBlockFallWithoutFins(false);
+        surveyedBanksKeepTheDiagonalSealAtAThreeBlockFallWithoutFins(true);
+    }
+
+    private static void surveyedBanksKeepTheDiagonalSealAtAThreeBlockFallWithoutFins(boolean moved) {
         int edge = 96, left = 400, north = AXIS - edge / 2, lip = left + edge / 2;
         var flat = GateFixtures.flatForm(0, null, 0, 0, "riverSurface", "1", "heldBetweenRivers", "1",
             "sideReach", "32", "waterSearch", "32");
@@ -64,6 +69,7 @@ class CreekSidesTest {
         table.types.type()[0] = RiverTypes.STEP_POOL;
         var form = new StoredForm(flat.header, flat.tiles, v).withRiverTable(table);
         form.header.read.valleySides = true;
+        form.header.read.softWaters = moved;
         var rows = new ArrayList<BlockFacts.Column>();
         var dirt = Round6Contracts.Material.COLLUVIAL_SLOPE;
         for (int x = left - 1; x <= left + edge; x++) {
@@ -231,13 +237,18 @@ class CreekSidesTest {
                 assertEquals(expected.fluvialFlags & Cell.BLUFF, c.fluvialFlags & Cell.BLUFF);
                 if (z == AXIS - 2) {
                     assertSame(BiomeType.TUNDRA, c.biome);
+                    assertTrue(Double.isNaN(point.water));
                     assertEquals(100, (int) (256 * c.height));
                 }
                 if (z == AXIS - 3) {
                     assertTrue(RiverBluffs.bank(point, c, land.levels().riverFaceCover));
                     assertEquals(100, (int) (256 * c.height));
                 }
-                if (z == AXIS + 2) assertEquals(91, (int) (256 * c.height));
+                if (z == AXIS - 1) assertEquals(LEVEL, (int) (256 * c.fluvialWaterLevel));
+                if (z == AXIS + 2) {
+                    assertTrue(Double.isNaN(point.water));
+                    assertEquals(91, (int) (256 * c.height));
+                }
             }
         }
     }
@@ -278,8 +289,14 @@ class CreekSidesTest {
     }
 
     @Test void bothBanksRiseToTheHillsideWithoutIsolatedColumns() {
+        bothBanksRiseToTheHillsideWithoutIsolatedColumns(false);
+        bothBanksRiseToTheHillsideWithoutIsolatedColumns(true);
+    }
+
+    private static void bothBanksRiseToTheHillsideWithoutIsolatedColumns(boolean moved) {
         for (int type : new int[]{RiverTypes.POOL_RIFFLE, RiverTypes.STEP_POOL}) {
             var form = drawn(4, type);
+            form.header.read.softWaters = moved;
             try (var active = reader(form, true); var off = reader(form, false)) {
                 var out = new BlockSample();
                 var ordinary = new BlockSample();
@@ -288,8 +305,9 @@ class CreekSidesTest {
                     double[] previous = new double[9];
                     for (int x = 400; x <= 480; x++) {
                         double lower = LEVEL;
+                        int first = firstDry(active, x - 100, side, out);
                         for (int d = 0; d <= 8; d++) {
-                            int z = AXIS + side * (2 + d);
+                            int z = AXIS + side * (first + d);
                             double ground = LEVEL + 7 + side * d * 0.125;
                             active.sampleForPlacement(x, z, ground, out);
                             assertTrue(out.creekSide());
@@ -324,13 +342,23 @@ class CreekSidesTest {
         }
     }
 
+    private static int firstDry(FluvialReader reader, int arc, int side, BlockSample scratch) {
+        return (int) Math.ceil(RiverEdges.atArc(reader, 0, arc, scratch).bank(side));
+    }
+
     @Test void aDeepCutMeetsTheValleyAndOnlyNarrowStreamsUseTheShortSlope() {
+        aDeepCutMeetsTheValleyAndOnlyNarrowStreamsUseTheShortSlope(false);
+        aDeepCutMeetsTheValleyAndOnlyNarrowStreamsUseTheShortSlope(true);
+    }
+
+    private static void aDeepCutMeetsTheValleyAndOnlyNarrowStreamsUseTheShortSlope(boolean moved) {
         for (int width : new int[]{4, 8}) {
             var form = drawn(width, RiverTypes.POOL_RIFFLE);
+            form.header.read.softWaters = moved;
             try (var active = reader(form, true); var off = reader(form, false)) {
                 var out = new BlockSample();
                 var old = new BlockSample();
-                int z = AXIS + width / 2;
+                int z = AXIS + firstDry(active, 344, 1, out);
                 off.sampleForPlacement(444, z, 98, old);
                 active.sampleForPlacement(444, z, 98, out, true);
                 assertEquals(old.height, out.height);
@@ -456,8 +484,40 @@ class CreekSidesTest {
         }
     }
 
+    @Test void aBorderRowUsesBothApronsAndForgetsThePreviousPlan() throws IOException {
+        var flat = GateFixtures.flatForm(0, null, 0, 0);
+        var h = flat.header;
+        var shifted = new StoredForm.Header(h.version, -512, -512, h.spacing, h.width, h.height, h.seaLevel, h.read);
+        var brook = List.of(new RillPlan.Column(-129, 0, 89, 90), new RillPlan.Column(-128, -1, 90, 91));
+        var out = new BlockSample();
+        try (var active = reader(new StoredForm(shifted, flat.tiles, flat.vectors), true)) {
+            for (boolean steps : new boolean[]{false, true}) {
+                var plan = RillPlan.readOrdered(brook.size(), true, steps, brook::get);
+                for (int x : new int[]{-129, -128}) {
+                    int z = x == -129 ? -1 : 0;
+                    active.sampleForPlacement(x, z, 99, out, false, plan);
+                    assertEquals(steps ? 91 : 92, out.height);
+                    assertNull(out.rillAt(plan, x, z));
+                    var exact = brook.get(x + 129);
+                    active.sampleForPlacement(x, exact.z(), 99, out, false, plan);
+                    assertEquals(exact, out.rillAt(plan, x, exact.z()));
+                }
+            }
+            active.sampleForPlacement(-128, 0, 99, out, false, RillPlan.EMPTY);
+            assertNull(out.rillAt(RillPlan.EMPTY, -129, 0));
+            assertEquals(99, out.height);
+        }
+    }
+
     @Test void theCutCannotTurnTurfIntoRockOrHideANaturallySteepBank() {
-        try (var active = reader(drawn(4, RiverTypes.POOL_RIFFLE), true)) {
+        theCutCannotTurnTurfIntoRockOrHideANaturallySteepBank(false);
+        theCutCannotTurnTurfIntoRockOrHideANaturallySteepBank(true);
+    }
+
+    private static void theCutCannotTurnTurfIntoRockOrHideANaturallySteepBank(boolean moved) {
+        var form = drawn(4, RiverTypes.POOL_RIFFLE);
+        form.header.read.softWaters = moved;
+        try (var active = reader(form, true)) {
             var island = new RealisticFluvialOverlay.Island(active, 0, 0, 1016, 1016);
             var overlay = new RealisticFluvialOverlay(List.of(island), 256);
             var water = new Cell();
@@ -476,7 +536,7 @@ class CreekSidesTest {
                 var side = new Cell();
                 side.height = 98 / 256F;
                 side.gradient = gradient;
-                overlay.compose(side, 440, AXIS + 2);
+                overlay.compose(side, 440, AXIS + firstDry(active, 340, 1, new BlockSample()));
                 assertTrue((side.fluvialFlags & Cell.CREEK_SIDE) != 0);
                 slope.visit(surroundings, side, 1, 1);
                 assertEquals(gradient, side.fluvialBankBaseGradient);
@@ -489,6 +549,11 @@ class CreekSidesTest {
     }
 
     @Test void aDryCreekBankStillSlopesInsideTheOuterLakeStencil() {
+        aDryCreekBankStillSlopesInsideTheOuterLakeStencil(false);
+        aDryCreekBankStillSlopesInsideTheOuterLakeStencil(true);
+    }
+
+    private static void aDryCreekBankStillSlopesInsideTheOuterLakeStencil(boolean moved) {
         var flat = GateFixtures.flatForm(0, new int[]{40, 40, 50, 60}, 80, 96,
             "riverSurface", "1", "heldBetweenRivers", "1", "lakeEnds", "1");
         var line = new GateFixtures.Drawn().at(413, 320, 90, 4).to(413, 480, 90, 4, 8);
@@ -498,9 +563,11 @@ class CreekSidesTest {
         java.util.Arrays.fill(table.bankLeft, (byte) RiverTable.BANK_AS_GROUND);
         java.util.Arrays.fill(table.bankRight, (byte) RiverTable.BANK_AS_GROUND);
         var form = new StoredForm(flat.header, flat.tiles, v).withRiverTable(table);
+        form.header.read.softWaters = moved;
         try (var r = reader(form, true)) {
             var out = new BlockSample();
-            for (int x : new int[]{411, 415}) {
+            for (int side : new int[]{1, -1}) {
+                int x = 413 - side * firstDry(r, 80, side, out);
                 r.sampleForPlacement(x, AXIS, 99, out);
                 assertTrue(out.creekSide());
                 assertEquals(91, out.height);

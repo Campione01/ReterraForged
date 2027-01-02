@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import raccoonman.reterraforged.data.worldgen.preset.settings.TerrainSettings;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.Populators;
+import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainDetail;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.TerrainPopulator;
 import raccoonman.reterraforged.world.worldgen.noise.domain.Domain;
 import raccoonman.reterraforged.world.worldgen.noise.domain.Domains;
@@ -35,6 +36,21 @@ class CensusNoiseBatchTest {
     @BeforeAll
     static void bootstrap() {
         TestContexts.bootstrapMinecraft();
+    }
+
+    @Test
+    void cachedPointAndBatchShareTheSeedAndEveryRawPosition() {
+        var source = new White(1.0F);
+        var cache = new Cache2d.Cached(source);
+        float[] x = {-0.0F, -0.0F}, z = {0, 0}, out = new float[2];
+        assertEquals(source.compute(x[0], 0, 1), cache.compute(x[0], 0, 1));
+        assertEquals(source.compute(x[0], 0, 2), cache.compute(x[0], 0, 2));
+        batch.eval(cache, x, z, 3, 2, out);
+        assertEquals(source.compute(x[0], 0, 3), out[0]);
+        assertEquals(source.compute(x[1], 0, 3), out[1]);
+        assertEquals(source.compute(x[1], 0, 2), cache.compute(x[1], 0, 2));
+        batch.eval(new Cache2d.Cached(source), x, z, 1, 2, out);
+        assertEquals(source.compute(x[0], 0, 1), out[0]);
     }
 
     @Test
@@ -159,6 +175,40 @@ class CensusNoiseBatchTest {
     }
 
     @Test
+    void shapeSurvivesOnlyTheSameRecipeAndTheCompactedPositions() {
+        var settings = new TerrainSettings.Terrain(1, 1, 1, 1);
+        var detail = TerrainDetail.of(true, 5, 1);
+        Noise ground = Noises.constant(0.25F);
+        var plateau = Populators.makePlateau(new Seed(42), ground, settings, 1);
+        var mountain = Populators.makeMountainChain(new Seed(35), ground, settings, 1, 1, true, false, 0.65F, detail);
+        for (var recipe : List.of(plateau, mountain)) {
+            Noise shape = RepeatedNoise.shapes(recipe.weirdness())[0];
+            Noise shifted = Noises.warpPerlin(shape, 9, 15, 1, 7);
+            Noise height = Noises.add(shifted, recipe.height());
+            Noise other = Noises.add(shifted, Noises.shiftSeed(shape, 7));
+            Noise curve = Noises.threshold(Noises.perlin(2, 7, 1), recipe.weirdness(), other, 0.5F);
+            float[] values = new float[SIZE], spare = new float[SIZE];
+            for (int i = 0; i < SIZE; i++) {
+                x[i] = (i & 15) - 8;
+                z[i] = (i >> 4) + 15;
+            }
+            batch.recipe(height, recipe.erosion(), curve, true);
+            batch.eval(height, x, z, 0, SIZE, values);
+            int ordinary = 0;
+            for (int i = 0; i < SIZE; i++) {
+                if (i % 3 == 0) continue;
+                batch.compact(i, ordinary);
+                x[ordinary] = x[i];
+                z[ordinary++] = z[i];
+            }
+            batch.shapes(recipe.erosion(), curve, x, z, ordinary, values, spare);
+            for (int i = 0; i < ordinary; i++) {
+                assertEquals(Float.floatToRawIntBits(curve.compute(x[i], z[i], 0)), Float.floatToRawIntBits(spare[i]));
+            }
+        }
+    }
+
+    @Test
     void onlyNodesWithoutAMemoryAreRepeated() {
         var settings = new TerrainSettings.Terrain(1, 1, 1, 1);
         var ground = Noises.constant(0.25F);
@@ -189,6 +239,54 @@ class CensusNoiseBatchTest {
         for (int round = 0; round < 400; round++) {
             this.layout();
             this.compare(recipe, recipe, 0, "round " + round);
+        }
+    }
+
+    @Test
+    void onlyTheStretchOfThisPeriodCanAddOctaves() {
+        var stretched = TerrainDetail.of(true, 4, 1);
+        assertEquals(Noises.perlin(7, 250, 3), stretched.perlin(7, 250, 1));
+        assertEquals(Noises.perlin(7, 1000, 3), TerrainDetail.of(true, 1, 4).perlin(7, 1000, 1));
+        assertEquals(Noises.perlin(7, 16, 3), stretched.perlin(7, 16, 3));
+        assertEquals(Noises.perlin(7, 250, 1), TerrainDetail.of(true, 2, 0.5F).perlin(7, 250, 1));
+        var large = TerrainDetail.of(true, 64, 1);
+        assertEquals(Noises.perlin(7, 250, 5), large.perlin(7, 250, 1));
+        assertEquals(Noises.perlin(7, 250, 8), large.perlin(7, 250, 6));
+    }
+
+    @Test
+    void stretchedMountainsKeepTheNativeMemoAndShareTheirBatch() {
+        for (int global : new int[] {4, 8, 32}) {
+            int passes = global == 4 ? 2 : global == 8 ? 3 : 4;
+            var settings = TestContexts.preset().terrain().mountains;
+            settings.horizontalScale = global == 4 ? 1.0F : 2.0F;
+            var detail = TerrainDetail.of(true, global, settings.horizontalScale);
+            var ground = Noises.constant(0.25F);
+            var seed = new Seed(42);
+            var mountains = new ArrayList<>(List.of(Populators.mountainProfiles(seed, ground, settings, 1, true, false, 0.65F, detail)));
+            mountains.add(Populators.makeMountainChain(seed, ground, settings, 1, 1, true, false, 0.65F, detail));
+            n = SIZE;
+            for (int i = 0; i < n; i++) {
+                x[i] = (-2092 + i % 16) / (float) global;
+                z[i] = (3856 + i / 16) / (float) global;
+            }
+            for (var recipe : mountains) {
+                var cached = (Cache2d) ((Multiply) recipe.height()).input1();
+                Noise surface = cached.noise();
+                var erosion = (Erosion) ((Warp) surface).input();
+                assertEquals(passes, erosion.octaves());
+                var memo = (ErosionInputCache) erosion.input();
+                if (recipe == mountains.getFirst()) {
+                    var ridge = (ShiftSeed) ((Multiply) ((Warp) memo.source()).input()).input1();
+                    // The 4x face stops at 80 blocks. The 8x face with a doubled period stops at 58.
+                    assertEquals(global == 4 ? 5 : global == 8 ? 7 : 8, ((PerlinRidge) ridge.input()).octaves());
+                }
+                float[] out = compare(recipe.height(), recipe.height().mapAll(noise -> noise), 0, recipe.type().getName());
+                for (int i = n - 1; i >= 0; i--) {
+                    assertEquals(Float.floatToRawIntBits(out[i]), Float.floatToRawIntBits(recipe.height().compute(x[i], z[i], 0)));
+                }
+                assertEquals(passes, memo.threadStencils(2).length);
+            }
         }
     }
 
@@ -232,7 +330,7 @@ class CensusNoiseBatchTest {
         }
     }
 
-    private void compare(Noise batched, Noise pointwise, int seed, String name) {
+    private float[] compare(Noise batched, Noise pointwise, int seed, String name) {
         var out = new float[SIZE];
         batch.begin(x, z, n);
         batch.eval(batched, x, z, seed, n, out);
@@ -241,6 +339,7 @@ class CensusNoiseBatchTest {
             assertEquals(Float.floatToRawIntBits(expected), Float.floatToRawIntBits(out[i]),
                 name + " lane " + i + " of " + n + " at " + x[i] + ", " + z[i] + ": " + expected + " and " + out[i]);
         }
+        return out;
     }
 
     private static List<Noise> recipes(int seed) {

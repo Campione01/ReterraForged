@@ -22,6 +22,7 @@ import raccoonman.reterraforged.world.worldgen.noise.module.AffineWork;
 import raccoonman.reterraforged.world.worldgen.noise.module.LaneMath;
 import raccoonman.reterraforged.world.worldgen.noise.module.Line;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
+import raccoonman.reterraforged.world.worldgen.noise.module.NoiseGraph;
 import raccoonman.reterraforged.world.worldgen.noise.module.NoiseRange;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noises;
 import raccoonman.reterraforged.world.worldgen.noise.module.Perlin2;
@@ -39,11 +40,13 @@ public class AdvancedContinentGenerator extends AbstractContinent implements Sim
     private final boolean recordContinentCell;
     
     private final boolean continuousCoast;
+    private final int rules;
     private WarpSource coastWarp;
 
     public AdvancedContinentGenerator(Seed seed, GeneratorContext context) {
         super(seed, context);
         WorldSettings settings = context.preset.world();
+        this.rules = context.preset.rulesVersion();
         this.continuousCoast = IslandGenerationPolicy.isEnhanced(context.preset.island());
         this.recordContinentCell = context.preset.rivers().hydrologyMode == HydrologyMode.REALISTIC;
         int tectonicScale = settings.continent.continentScale * 4;
@@ -561,8 +564,10 @@ public class AdvancedContinentGenerator extends AbstractContinent implements Sim
             continent.continentNoiseLacunarity, continent.continentNoiseGain);
         Noise z = Noises.perlin2(seed.next(), warpScale, continent.continentNoiseOctaves,
             continent.continentNoiseLacunarity, continent.continentNoiseGain);
-        Domain domain = Domains.domain(x, z, Noises.constant(strength));
-        if (this.recordContinentCell && x instanceof Perlin2 px && z instanceof Perlin2 pz) {
+        Noise axisX = NoiseGraph.bind(x, this.rules, 1.0F);
+        Noise axisZ = NoiseGraph.bind(z, this.rules, 1.0F);
+        Domain domain = Domains.domain(axisX, axisZ, Noises.constant(strength));
+        if (this.recordContinentCell && axisX == x && axisZ == z && x instanceof Perlin2 px && z instanceof Perlin2 pz) {
             coastWarp = new WarpSource(domain, px, pz, strength);
         }
         return domain;

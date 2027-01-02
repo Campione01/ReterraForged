@@ -8,17 +8,22 @@ import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
 
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.lwjgl.glfw.GLFW;
 
 import net.minecraft.client.gui.screens.Screen;
@@ -27,11 +32,13 @@ import net.minecraft.network.chat.contents.TranslatableContents;
 import raccoonman.reterraforged.client.data.RTFTranslationKeys;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.PresetExitGuard.Choice;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.PresetListPage.PresetEntry;
+import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialBundle;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialComputation;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialDraft;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialPreviewCoordinator;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialPreviewState;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialResult;
+import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialEstimateMemoryTest;
@@ -45,6 +52,8 @@ class PresetExitFlowTest {
 	private static final Path FILE = DIRECTORY.resolve("Mine.json");
 	private static final Path COPY = DIRECTORY.resolve("Default (1).json");
 
+	@TempDir
+	Path datapacks;
 	private FakePresetStorage storage;
 	private TestScreen screen;
 	private PresetEntry entry;
@@ -249,21 +258,15 @@ class PresetExitFlowTest {
 		assertEquals(this.onDisk, this.storage.text(FILE), "the old file is kept");
 		assertTrue(this.entry.isDirty(), "the edits are still unsaved");
 		assertSame(this.entry, this.screen.editedEntry());
-		// Create World shows itself once the reload that Done started is over; the editor comes back over it.
+		// Create World has shown itself after the reload, before Done saves.
+		assertEquals(List.of("editor"), this.screen.shown, "the editor comes back over it");
 		this.screen.shown.clear();
-		this.screen.legacyApplied(null);
-		assertEquals(List.of("editor"), this.screen.shown, "the editor comes back after the packs are applied");
-		this.screen.shown.clear();
-		this.screen.legacyApplied(new IllegalStateException("reload refused"));
-		assertTrue(this.screen.shown.isEmpty(), "a failed reload keeps the game's own answer");
 
 		this.storage.readOnly = false;
 		this.screen.donePressed();
 		assertEquals(PresetFiles.text(PresetEntry.encode(this.entry.getPreset())), this.storage.text(FILE), "Done again saves");
 		assertNull(this.screen.publicationStatus(), "and the reason goes");
 		assertEquals(List.of("parent"), this.screen.shown);
-		this.screen.legacyApplied(null);
-		assertEquals(List.of("parent"), this.screen.shown, "a saved Done leaves the editor closed after the reload");
 	}
 
 	@Test
@@ -280,20 +283,197 @@ class PresetExitFlowTest {
 	}
 
 	@Test
-	void aFailedLegacyDoneStaysInTheEditorAndSavesNothing() throws IOException {
+	void aDoneWhoseDatapackCannotBeWrittenStaysInTheEditorAndSavesNothing() throws IOException {
 		this.edit();
-		this.screen.applyFailure = new IOException("There is not enough space on the disk");
+		this.screen.writeFailure = new IOException("There is not enough space on the disk");
 		this.screen.donePressed();
-		assertEquals(List.of("apply: There is not enough space on the disk"), this.screen.failures, "the player is told why");
+		assertEquals(List.of("apply: Datapack export failed: There is not enough space on the disk"), this.screen.failures, "the player is told why");
 		assertTrue(this.storage.operations.isEmpty(), "nothing is written: " + this.storage.operations);
 		assertEquals(this.onDisk, this.storage.text(FILE), "the old file is kept");
 		assertTrue(this.entry.isDirty(), "the edits are still unsaved");
 		assertTrue(this.screen.shown.isEmpty(), "the editor stays");
 
-		this.screen.applyFailure = null;
+		this.screen.writeFailure = null;
 		this.screen.donePressed();
 		assertEquals(PresetFiles.text(PresetEntry.encode(this.entry.getPreset())), this.storage.text(FILE), "Done again, once the datapack is written");
 		assertEquals(List.of("parent"), this.screen.shown);
+	}
+
+	/** The pack of a computed world lies in the creation folder; now the rivers are off, and Create World refuses the new pack. */
+	@Test
+	void theOldPackStaysUntilCreateWorldHasLoadedTheNewOne() throws IOException {
+		Path pack = this.datapacks.resolve(RealisticPublication.PACK_FILE);
+		Files.writeString(pack, "prepared");
+		List<String> selection = List.of("vanilla", RealisticPublication.PACK_ID, "file/other.zip");
+		this.screen.selection.addAll(selection);
+		this.screen.loadsLater = true;
+		this.edit();
+		this.screen.donePressed();
+		var host = this.screen.host;
+		assertTrue(host.forced, "a pack that was selected is loaded again");
+		assertEquals(2, this.packFiles(), "the old one is kept beside the new one");
+		assertTrue(this.screen.shown.isEmpty(), "the editor waits");
+		assertTrue(this.storage.operations.isEmpty(), "and saves nothing yet: " + this.storage.operations);
+
+		this.screen.donePressed();
+		assertSame(host, this.screen.host, "Done twice publishes once");
+		this.screen.onClose();
+		assertFalse(this.screen.shouldCloseOnEsc());
+		assertNull(this.screen.dialog, "nor can the editor be left now");
+		assertTrue(this.screen.shown.isEmpty());
+
+		host.completion.accept(new IllegalStateException("a biome is missing"));
+		assertEquals("prepared", Files.readString(pack), "the computed world is back");
+		assertEquals(selection, this.screen.selection);
+		assertEquals(1, this.packFiles());
+		assertEquals(List.of("apply: a biome is missing"), this.screen.failures);
+		assertNotNull(this.screen.publicationStatus());
+		assertEquals(this.onDisk, this.storage.text(FILE), "the edit is not saved");
+		assertTrue(this.entry.isDirty());
+		assertTrue(this.screen.shown.isEmpty(), "and the editor stays");
+
+		this.screen.donePressed();
+		this.screen.host.completion.accept(null);
+		assertEquals(Set.of("pack.mcmeta", "data/reterraforged/presets/preset.json"), RealisticPublicationTest.entries(pack), "the new pack without a computed world");
+		assertEquals(1, this.packFiles());
+		assertNull(this.screen.host.seed, "the seed box keeps what the player wrote");
+		assertEquals(PresetFiles.text(PresetEntry.encode(this.entry.getPreset())), this.storage.text(FILE));
+		assertEquals(List.of("parent"), this.screen.shown);
+	}
+
+	@Test
+	void doneDoesNothingWhileAComputationRuns() {
+		var coordinator = this.screen.fluvialCoordinator();
+		coordinator.updateDraft(true, new FluvialDraft(42L, "input", "settings", 0, 0));
+		assertTrue(coordinator.start((draft, progress) -> new FluvialComputation.Job() {
+			@Override public CompletableFuture<FluvialResult> completion() { return new CompletableFuture<>(); }
+			@Override public void cancel() {}
+		}));
+		this.screen.donePressed();
+		assertNull(this.screen.host);
+		assertTrue(this.screen.shown.isEmpty());
+	}
+
+	@Test
+	void nothingNewStartsWhileDoneWritesAndAnOrdinaryRunCanStillBeCancelled() {
+		this.compute();
+		var coordinator = this.screen.fluvialCoordinator();
+		var button = new EditorHydrology(this.screen).action();
+		assertTrue(button.active().getAsBoolean(), "Recalculate");
+
+		this.screen.loadsLater = true;
+		this.screen.donePressed();
+		assertTrue(this.screen.publication().busy());
+		assertFalse(button.active().getAsBoolean(), "grey while Done writes");
+		button.onPress().onPress(null);
+		assertFalse(coordinator.start((draft, progress) -> fail("a run beside Done")));
+		assertFalse(coordinator.refuse("BALANCED", FluvialEstimateMemoryTest.forecastRefusal()));
+		assertEquals(FluvialPreviewState.READY, coordinator.state());
+		this.screen.choose(other());
+		assertNull(this.screen.dialog, "nor does another preset open");
+		assertSame(this.entry, this.screen.editedEntry());
+
+		this.screen.host.completion.accept(new IllegalStateException("a biome is missing"));
+		assertTrue(button.active().getAsBoolean());
+		assertTrue(coordinator.start((draft, progress) -> job(new CompletableFuture<>())));
+		assertTrue(button.active().getAsBoolean(), "Cancel");
+		button.onPress().onPress(null);
+		assertEquals(FluvialPreviewState.CANCELLING, coordinator.state());
+	}
+
+	/** The rivers of the edited preset, for the one seed that the result of the tests has. */
+	private void compute() {
+		this.screen.setFluvialDraftSource((preset, seed) -> new FluvialDraft(seed, "input", "settings", 0, 0));
+		this.screen.editedPreset().rivers().hydrologyMode = HydrologyMode.REALISTIC;
+		var coordinator = this.screen.fluvialCoordinator();
+		coordinator.updateDraft(true, this.screen.fluvialDraft(this.screen.editedPreset(), this.screen.seed()));
+		var result = RealisticPublicationTest.result(FluvialBundle.File.ofBytes("binding.bin", new byte[] { 1 }));
+		assertTrue(coordinator.start((draft, progress) -> job(CompletableFuture.completedFuture(result))));
+		coordinator.frameShown(false, result.identity().contentHash());
+		coordinator.frameShown(true, result.identity().contentHash());
+		assertEquals(FluvialPreviewState.READY, coordinator.state());
+	}
+
+	/** Create World has a computed world for its seed; in the editor another one is computed, and its datapack is refused. */
+	@Test
+	void createWorldKeepsItsSeedUntilTheDatapackOfAnotherOneIsLoaded() throws IOException {
+		long before = 42L, computed = RealisticPublicationTest.SEED;
+		Path pack = this.datapacks.resolve(RealisticPublication.PACK_FILE);
+		Files.writeString(pack, "for 42");
+		try (var session = new PresetEditorSession(new FluvialPreviewCoordinator(Runnable::run, () -> 0L), () -> null)) {
+			this.open(session, before);
+			assertEquals(before, this.screen.seed());
+			this.screen.setSeed(computed);
+			this.compute();
+			assertEquals(List.of(), this.screen.givenSeeds, "typing and computing give Create World nothing");
+			this.screen.loadsLater = true;
+			this.screen.donePressed();
+			assertEquals(List.of(), this.screen.givenSeeds);
+			this.screen.host.completion.accept(new IllegalStateException("a biome is missing"));
+			assertEquals("for 42", Files.readString(pack));
+			assertEquals(computed, this.screen.seed(), "the editor goes on with its own");
+			this.screen.onClose();
+			this.screen.takeDialog().choose().accept(Choice.DISCARD);
+			assertEquals(List.of("parent"), this.screen.shown);
+			assertEquals(List.of(), this.screen.givenSeeds, "pack and seed of Create World still belong together");
+
+			this.open(session, before);
+			assertEquals(computed, this.screen.seed(), "the result that waits for this seed can be used");
+			this.screen.setFluvialDraftSource((preset, seed) -> new FluvialDraft(seed, "input", "settings", 0, 0));
+			assertNotNull(this.screen.exportableResult(this.entry.getPreset(), this.screen.seed()));
+			this.screen.onClose();
+			this.open(session, 7L);
+			assertEquals(7L, this.screen.seed(), "a seed typed in Create World afterwards counts");
+			this.screen.onClose();
+			this.open(session, before);
+			assertEquals(before, this.screen.seed(), "and ends what was remembered");
+
+			this.screen.setSeed(computed);
+			this.compute();
+			this.screen.donePressed();
+			assertEquals(List.of(computed), this.screen.givenSeeds, "with the loaded datapack");
+			assertEquals(List.of("parent"), this.screen.shown);
+			this.open(session, computed);
+			assertEquals(computed, this.screen.seed());
+			assertNull(session.unappliedSeed);
+		}
+	}
+
+	private void open(PresetEditorSession session, long createWorldSeed) {
+		this.screen = new TestScreen(new PresetFiles(() -> DIRECTORY, this.storage), session);
+		this.screen.takeSeed(createWorldSeed);
+		this.entry = new PresetEntry(Component.literal("Mine"), TestContexts.preset(), false, (button) -> {});
+		this.entry.setFile(FILE, FileTime.fromMillis(0L));
+		this.screen.edit(this.entry);
+	}
+
+	@Test
+	void withoutComputedRiversOnlyASeedThatWasChangedInTheEditorReachesCreateWorld() {
+		this.screen.donePressed();
+		assertEquals(List.of("parent"), this.screen.shown);
+		assertEquals(List.of(), this.screen.givenSeeds, "an empty seed box, or words in it, stay");
+
+		this.screen = new TestScreen(new PresetFiles(() -> DIRECTORY, this.storage));
+		this.screen.edit(this.entry);
+		this.screen.loadsLater = true;
+		this.screen.setSeed(5L);
+		this.screen.donePressed();
+		assertEquals(List.of(), this.screen.givenSeeds);
+		this.screen.host.completion.accept(null);
+		assertEquals(List.of(5L), this.screen.givenSeeds, "the world is the one the previews showed");
+	}
+
+	private static FluvialComputation.Job job(CompletableFuture<FluvialResult> completion) {
+		return new FluvialComputation.Job() {
+			@Override public CompletableFuture<FluvialResult> completion() { return completion; }
+			@Override public void cancel() {}
+		};
+	}
+
+	private long packFiles() throws IOException {
+		try (var files = Files.list(this.datapacks)) {
+			return files.count();
+		}
 	}
 
 	@Test
@@ -429,13 +609,21 @@ class PresetExitFlowTest {
 		assertFalse(this.entry.differsFromSaved(this.entry.getPreset().copy()), "a copy has the same codec form");
 	}
 
-	private static final class TestScreen extends PresetConfigScreen {
+	private final class TestScreen extends PresetConfigScreen {
 		final List<Object> shown = new ArrayList<>();
 		final List<String> failures = new ArrayList<>();
-		IOException applyFailure;
+		final List<String> selection = new ArrayList<>();
+		final List<Long> givenSeeds = new ArrayList<>();
+		IOException writeFailure;
+		boolean loadsLater;
 		PresetEntry applied;
+		RealisticPublicationTest.FakeHost host;
 		PresetExitScreen.Request dialog;
 		boolean reshownAsResize;
+
+		{
+			this.takeSeed(RealisticPublicationTest.SEED);
+		}
 
 		TestScreen(PresetFiles files) {
 			super(new FluvialPreviewCoordinator(Runnable::run, () -> 0L), Runnable::run, Runnable::run, null, files);
@@ -480,17 +668,44 @@ class PresetExitFlowTest {
 		}
 
 		@Override
-		void reportApplyFailure(PresetEntry entry, Exception failure) {
-			this.failures.add("apply: " + failure.getMessage());
+		void writeCreateWorldSeed(long seed) {
+			this.givenSeeds.add(seed);
 		}
 
+		// Create World with a real datapack folder. What stands in the pack is not part of this test.
 		@Override
-		public void applyPreset(PresetEntry preset) throws IOException {
-			// The legacy Done applies its datapack and closes; the datapack itself is not part of this test.
-			if (this.applyFailure != null) {
-				throw this.applyFailure;
-			}
-			this.applied = preset;
+		RealisticPublication.Host publicationHost(PresetEntry entry, Preset frozen) {
+			this.applied = entry;
+			this.host = new RealisticPublicationTest.FakeHost(PresetExitFlowTest.this.datapacks, this.selection) {
+				@Override
+				public void writePresetDatapack(Path directory) throws IOException {
+					if (TestScreen.this.writeFailure != null) throw TestScreen.this.writeFailure;
+					super.writePresetDatapack(directory);
+				}
+
+				@Override
+				public void apply(boolean forceReload, Consumer<Throwable> completion) {
+					super.apply(forceReload, completion);
+					if (!TestScreen.this.loadsLater) completion.accept(null);
+				}
+
+				@Override
+				public void showFailure(String message, boolean notReady) {
+					TestScreen.this.failures.add("apply: " + message);
+				}
+
+				@Override
+				public void writeSeed(long seed) {
+					super.writeSeed(seed);
+					TestScreen.this.applySeed(seed);
+				}
+
+				@Override
+				public void close() {
+					TestScreen.this.commitAndClose(entry, frozen);
+				}
+			};
+			return this.host;
 		}
 	}
 }

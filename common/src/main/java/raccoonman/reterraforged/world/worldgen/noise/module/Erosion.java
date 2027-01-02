@@ -14,7 +14,7 @@ public record Erosion(Noise input, int seed, int octaves, float strength, float 
 	public static final MapCodec<Erosion> CODEC = RecordCodecBuilder.mapCodec(instance -> instance.group(
 		Noise.HOLDER_HELPER_CODEC.fieldOf("input").forGetter(Erosion::input),
 		Codec.INT.fieldOf("seed").forGetter(Erosion::seed),
-		Codec.INT.fieldOf("octaves").forGetter(Erosion::octaves),
+		OctaveCount.FIELD.forGetter(Erosion::octaves),
 		Codec.FLOAT.fieldOf("strength").forGetter(Erosion::strength),
 		Codec.FLOAT.fieldOf("grid_size").forGetter(Erosion::gridSize),
 		Codec.FLOAT.fieldOf("amplitude").forGetter(Erosion::amplitude),
@@ -29,13 +29,12 @@ public record Erosion(Noise input, int seed, int octaves, float strength, float 
 
 	@Override
 	public float compute(float x, float z, int seed) {
-		// The input memo stays on this thread for the initial read and every stencil read.
 		ErosionInputCache memo = this.input instanceof ErosionInputCache cached ? cached : null;
-		ErosionInputCache.State inputState = memo == null ? null : memo.threadState();
-		float value = this.computeInput(inputState, x, z, seed);
-		float[] heights = this.cache.get();
-		Stencil[] stencils = memo != null && this.cache instanceof Heights && this.octaves == 2
-			&& heights != null && heights.length == 25 ? memo.threadStencils() : null;
+		boolean rolling = memo != null && this.cache instanceof Heights && this.octaves >= 2 && this.octaves <= 4;
+		ErosionInputCache.State inputState = memo == null || rolling ? null : memo.threadState();
+		float value = rolling ? memo.source().compute(x, z, seed) : this.computeInput(inputState, x, z, seed);
+		float[] heights = rolling ? null : this.cache.get();
+		Stencil[] stencils = rolling ? memo.threadStencils(this.octaves) : null;
 		float erosion = this.getErosionValue(x, z, heights, inputState, stencils);
 		return NoiseUtil.lerp(erosion, value, this.blendMode.blend(value, erosion, this.strength));
 	}
@@ -52,7 +51,8 @@ public record Erosion(Noise input, int seed, int octaves, float strength, float 
 
 	@Override
 	public Noise mapAll(Visitor visitor) {
-		return new Erosion(this.input.mapAll(visitor), this.seed, this.octaves, this.strength, this.gridSize, this.amplitude, this.lacunarity, this.distanceFallOff, this.blendMode);
+		Noise mapped = visitor instanceof NoiseGraph graph ? graph.erosionInput(this) : this.input.mapAll(visitor);
+		return new Erosion(mapped, this.seed, this.octaves, this.strength, this.gridSize, this.amplitude, this.lacunarity, this.distanceFallOff, this.blendMode);
 	}
 
 	@Override
@@ -90,16 +90,9 @@ public record Erosion(Noise input, int seed, int octaves, float strength, float 
 	private float getSingleErosionValue(float x, float y, float gridSize, float[] cache, ErosionInputCache.State inputState, Stencil stencil) {
 		int pix = NoiseUtil.floor(x / gridSize);
 		int piy = NoiseUtil.floor(y / gridSize);
-		long center = 0;
-		long definition = 0;
-		int segment = 0;
 		if (stencil != null) {
-			center = ((long) pix << 32) | Integer.toUnsignedLong(piy);
-			definition = ((long) this.seed << 32) | Integer.toUnsignedLong(Float.floatToRawIntBits(gridSize));
-			if (stencil.valid && stencil.center == center && stencil.definition == definition) {
-				return stencil.distance(x, y, gridSize);
-			}
-			stencil.valid = false;
+			stencil.window.align(pix, piy, gridSize, this.seed, ((ErosionInputCache) this.input).source(), stencil.endpoints);
+			return stencil.distance(x, y, gridSize);
 		}
 		Arrays.fill(cache, -1.0F);
 		float minHeight2 = Float.MAX_VALUE;
@@ -128,22 +121,11 @@ public record Erosion(Noise input, int seed, int octaves, float strength, float 
 						}
 					}
 				}
-				if (stencil != null) {
-					stencil.endpoints[segment++] = ax;
-					stencil.endpoints[segment++] = ay;
-					stencil.endpoints[segment++] = bx;
-					stencil.endpoints[segment++] = by;
-				}
 				float height2 = sd(x, y, ax, ay, bx, by);
 				if (height2 < minHeight2) {
 					minHeight2 = height2;
 				}
 			}
-		}
-		if (stencil != null) {
-			stencil.center = center;
-			stencil.definition = definition;
-			stencil.valid = true;
 		}
 		return NoiseUtil.clamp(sqrt(minHeight2) / gridSize, 0.0F, 1.0F);
 	}
@@ -192,9 +174,7 @@ public record Erosion(Noise input, int seed, int octaves, float strength, float 
 	// Preserve their order and compute the original point-to-segment distances at the requested point.
 	static final class Stencil {
 		private final float[] endpoints = new float[9 * 4];
-		private long center;
-		private long definition;
-		private boolean valid;
+		private final RollingErosion window = new RollingErosion();
 
 		private float distance(float x, float y, float gridSize) {
 			float minHeight2 = Float.MAX_VALUE;

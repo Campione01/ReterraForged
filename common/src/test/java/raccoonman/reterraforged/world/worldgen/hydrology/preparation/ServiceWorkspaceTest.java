@@ -121,7 +121,7 @@ class ServiceWorkspaceTest {
 			assertTrue(cost.composeOnly() <= volume.compositionRequests());
 			assertTrue(cost.exactTileMiss() <= volume.exactTileRequests());
 		}
-		assertEquals(List.of("SHORE", "FINAL"), phases);
+		assertEquals(List.of("FINAL"), phases);
 
 		// Mutation: the old overload receives the same grid and elevations but
 		// no sampling handoff. One band suffices to detect independent reads.

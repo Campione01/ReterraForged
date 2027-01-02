@@ -66,8 +66,34 @@ public final class WorldRules {
 	public static final int BANK_SOIL_DEPTH = 7;
 	/** The gravel at the head of a bar in mid-channel reaches into its sand as a tongue. */
 	public static final int BAR_FRONT = 7;
+	/** The turf behind a beach breaks up where the biomes are not managed. */
+	public static final int BEACH_TURF = 8;
+	/** A point and its tile share the beach transition and keep stony shore at the foot of a cliff. */
+	public static final int COASTAL_COLUMNS = 9;
+	/** Noise with extreme settings keeps its lattice up to the border of the world. */
+	public static final int WIDE_LATTICES = 9;
+	/** The biomes of the caves lie in uneven cells and beds, and the upper ones reach farther down in a deep world. */
+	public static final int CAVE_BORDERS = 9;
+	/** {@link TerrainSettings#stratovolcano} applies. */
+	public static final int STRATOVOLCANOES = 9;
+	/** Terrain that is stretched gets finer folds of its own. */
+	public static final int SUB_OCTAVE_DETAIL = 9;
+	/** A village tries another house where one would stand in the air. */
+	public static final int FIT_VILLAGE_SLOPE = 9;
+	/** {@link RiverSettings#waterfalls} applies. */
+	public static final int WATERFALLS = 9;
+	/** {@link Preset#glaciers()} applies. */
+	public static final int GLACIERS = 9;
+	/** The current of a river carries swimmers and mobs along. */
+	public static final int FLOW_PUSHES_SWIMMERS = 9;
+	/** A few single flecks show the current instead of pairs of them. */
+	public static final int QUIET_FLOW_PARTICLES = 9;
+	/** A bank profile uses the supplied centre column and the tile's whole-block shoulder lift. */
+	public static final int BANK_PROFILES = 9;
+	/** Young rock and cinders cover the floor around a live lava lake. */
+	public static final int CRATER_FLOOR = 10;
 	/** What a new world gets. A rule with a higher number applies in no world. */
-	public static final int CURRENT = BAR_FRONT;
+	public static final int CURRENT = CRATER_FLOOR;
 	/** Refuses the world of a later version in words the log can show: the game itself only says that a data pack failed to load. */
 	static final Codec<Integer> CODEC = Codec.INT.validate(number -> {
 		if (number > CURRENT) {

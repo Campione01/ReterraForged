@@ -19,6 +19,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.DoubleSupplier;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.function.ObjLongConsumer;
@@ -316,7 +317,7 @@ public final class FluvialPreparationService {
 	 */
 	public Optional<FullModePreparationEstimate.Preflight> estimateFullMode(FluvialPreparationRequest request,
 		BooleanSupplier cancelled, @Nullable Consumer<String> primary) throws FluvialPreparationRefusedException {
-		return estimate(request, cancelled, primary, false).map(EditorEstimate::time);
+		return estimate(request, cancelled, primary, false, () -> 0).map(EditorEstimate::time);
 	}
 
 	public record EditorEstimate(@Nullable FullModePreparationEstimate.Preflight time,
@@ -336,12 +337,19 @@ public final class FluvialPreparationService {
 	 * The next matching Start on this service consumes the estimate once, even for a new frozen request object. */
 	public Optional<EditorEstimate> estimateEditorAdmission(FluvialPreparationRequest request,
 		BooleanSupplier cancelled, @Nullable Consumer<String> primary) throws FluvialPreparationRefusedException {
+		return estimateEditorAdmission(request, cancelled, primary, () -> 0);
+	}
+
+	/** Read the share of processors used by other programs once, after island discovery. */
+	public Optional<EditorEstimate> estimateEditorAdmission(FluvialPreparationRequest request,
+		BooleanSupplier cancelled, @Nullable Consumer<String> primary, DoubleSupplier otherPrograms) throws FluvialPreparationRefusedException {
 		this.nextStart.set(null);
-		return estimate(request, cancelled, primary, true);
+		return estimate(request, cancelled, primary, true, otherPrograms);
 	}
 
 	private Optional<EditorEstimate> estimate(FluvialPreparationRequest request,
-		BooleanSupplier cancelled, @Nullable Consumer<String> primary, boolean includeMemoryOptions) throws FluvialPreparationRefusedException {
+		BooleanSupplier cancelled, @Nullable Consumer<String> primary, boolean includeMemoryOptions,
+		DoubleSupplier otherPrograms) throws FluvialPreparationRefusedException {
 		Objects.requireNonNull(request);
 		Objects.requireNonNull(cancelled);
 		Preset preset = request.preset();
@@ -363,13 +371,12 @@ public final class FluvialPreparationService {
 			LatticeSampler.checkCancelled(stopping);
 			if (primary != null) primary.accept(start.discovery().plans().getFirst().descriptor().id().value());
 			var plans = start.discovery().plans();
-			FullModePreparationEstimate.Preflight dispatch = null;
+			FullModePreparationEstimate.EditorForecast forecast = null;
 			if (plans.stream().anyMatch(plan -> !plan.profile().isFast())) {
 				int budget = count == 1 ? 0 : request.options().timeBudgetSeconds();
-				var estimates = schedule(request, plans, settings.quality).stream()
-					.map(FullModePreparationEstimate.Schedule::estimate).toList();
-				dispatch = FullModePreparationEstimate.dispatch(estimates, this.workers, settings.quality, budget);
-				plans = plans.subList(0, dispatch.islands().size());
+				forecast = FullModePreparationEstimate.forecast(schedule(request, plans, settings.quality),
+					settings.quality, budget, otherPrograms.getAsDouble(), Runtime.getRuntime().availableProcessors());
+				plans = plans.subList(0, forecast.time().islands().size());
 			} else if (!includeMemoryOptions) {
 				return Optional.empty();
 			}
@@ -377,10 +384,14 @@ public final class FluvialPreparationService {
 			if (request.origin() == Origin.EDITOR) {
 				memory = admission(context, start.preparation(), plans, null, null, stopping, includeMemoryOptions);
 				LatticeSampler.checkCancelled(stopping);
-				if (includeMemoryOptions) this.nextStart.set(new EstimateTicket(AdmissionKey.of(request, plans), memory));
+				if (includeMemoryOptions) {
+					var timing = forecast != null && forecast.underLoad()
+						? new StartTiming(AdmissionKey.of(request, start.discovery().plans()), forecast.schedules()) : null;
+					this.nextStart.set(new EstimateTicket(AdmissionKey.of(request, plans), memory, timing));
+				}
 			}
 			var advice = memory == null || memory.selected().fits() ? null : FluvialPreparationRefusedException.editorRefusal(memory);
-			return Optional.of(new EditorEstimate(dispatch, advice, memory));
+			return Optional.of(new EditorEstimate(forecast == null ? null : forecast.time(), advice, memory));
 		} finally {
 			context.close();
 		}
@@ -398,7 +409,10 @@ public final class FluvialPreparationService {
 		}
 	}
 
-	private record EstimateTicket(AdmissionKey key, EditorMemory memory) {}
+	// Memory applies only to the predicted cold prefix. The clock follows the full ordered
+	// discovery even when Start restores a member and the cold set changes.
+	private record StartTiming(AdmissionKey discovery, List<FullModePreparationEstimate.Schedule> schedules) {}
+	private record EstimateTicket(AdmissionKey key, EditorMemory memory, @Nullable StartTiming timing) {}
 
 	record StartWindow(LandmassPreparation.Plan primary, BooleanSupplier expired) {}
 
@@ -625,12 +639,15 @@ public final class FluvialPreparationService {
 				run.step(Stage.DOMAIN, 1.0);
 				run.step(Stage.LATTICE, 0.0);
 				var planned = spawnFirst ? List.of(plans.getFirst()) : plans;
+				boolean binding = request.origin() == Origin.EDITOR;
 				tracker.planned(planned.stream().map(LandmassPreparation.Plan::coverageLattice).toList());
 				if (planned.stream().anyMatch(plan -> !plan.profile().isFast())) {
-					tracker.fullMode(schedule(request, planned, settings.quality), timeBudgetSeconds);
+					var timing = binding && ticket != null ? ticket.timing : null;
+					var schedules = timing != null && timing.discovery.equals(AdmissionKey.of(request, planned))
+						? timing.schedules : schedule(request, planned, settings.quality);
+					tracker.fullMode(schedules, timeBudgetSeconds);
 				}
 				run.step(Stage.LATTICE, 1.0);
-				boolean binding = request.origin() == Origin.EDITOR;
 				boolean fixed = settings.worldPolicy == FluvialWorldPolicy.PRECOMPUTED_SET_ONLY && !profile.isFast();
 				var verifiedMembers = new LinkedHashMap<LandmassPreparation.Plan, FluvialPreparationResult>();
 				if (binding) {
@@ -846,10 +863,12 @@ public final class FluvialPreparationService {
 		var geometryKeys = new ArrayList<ArtifactKey>();
 		var geometries = computed.geometryArtifacts();
 		var workers = run.workers(scheduler);
-		try (var writes = new GeometryWrites(staging, request.worldSeed(), descriptor.presetFingerprint(), geometries, workers)) {
+		try (var writes = new GeometryWrites(staging, request.worldSeed(), descriptor.presetFingerprint(), geometries, workers,
+				() -> run.step(Stage.SERIALIZING, SolveSteps.RASTER_WRITTEN))) {
 			files = StoredFormWriter.write(staging, request.worldSeed(), request.inputFingerprint(), request.settingsFingerprint(),
 				descriptor.id().value(), computed.unitsPerNormalized(), provenance, solved, workers, run.cancelled, plan.profile(),
 				leases.observer("write"), writes);
+			run.step(Stage.SERIALIZING, SolveSteps.FORM_WRITTEN);
 			rills = computed.rills() == null ? null
 				: RillPlanArtifact.write(staging, descriptor.id().value(), files.storedFormHash(), computed.rills(), leases.observer("rill-write"));
 			for (int i = 0; i < geometries.size(); i++) {

@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import java.nio.file.Path;
 import java.util.List;
 
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -12,6 +13,7 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.ContinentType;
 import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Presets;
+import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.hydrology.FluvialInputFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.manifest.WorldFluvialManifest;
@@ -21,6 +23,11 @@ import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPrep
 
 /** The preset screen's notice: the number of islands a READY result left to RTF's own terrain because they were too large. */
 class TooLargeIslandsNoticeTest {
+	@BeforeAll
+	static void bootstrap() {
+		TestContexts.bootstrapMinecraft();
+	}
+
 	@Test
 	void theNoticeCountsTheTooLargeIslandsOfTheDrawnResultOnly(@TempDir Path scratch) {
 		Preset preset = Presets.makeRTFDefault();

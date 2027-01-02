@@ -83,14 +83,53 @@ class PublicationPointLeaseTest {
         return state;
     }
 
-    // Each BlockSample can retain its own RiverSill, so both samples reserve a reference and a 16-byte-aligned
-    // object with a header, a reader reference, five ints and two doubles, even before the first crest.
-    private static final long SILL = 8 + ((16 + 8 + 5 * Integer.BYTES + 2 * Double.BYTES + 15) & ~15L);
-    // Four windows each hold two rows of segment ids and six bounds per segment.
-    private static final long WINDOWS = AdaptiveLeaves.arrayBytes(4L * 8) + 4 * (208
-        + 2 * AdaptiveLeaves.arrayBytes(32L * Integer.BYTES) + AdaptiveLeaves.arrayBytes(32L * 6 * Double.BYTES));
-    private static final long SAMPLE = 480 + 2 * AdaptiveLeaves.arrayBytes(4L * Double.BYTES)
-        + AdaptiveLeaves.arrayBytes(32L * Integer.BYTES) + WINDOWS + SILL;
+    // The fields of an object: a header of 16 and eight for each reference, double and long, rounded up to eight.
+    private static long object(int wide, int ints, int bytes) {
+        return (16 + 8L * wide + 4L * ints + bytes + 7) & ~7L;
+    }
+
+    // Each sample can keep a crest: its reader, flight and riffle, three doubles, five ints, one mark.
+    private static final long SILL = object(3 + 3, 5, 1);
+    // The rubble of one stretch of river: ten references and five ints, then six numbers, a core and two rows for twelve stones.
+    private static final long RUBBLE = object(10, 5, 0) + 6 * AdaptiveLeaves.arrayBytes(12L * Double.BYTES) + AdaptiveLeaves.arrayBytes(12)
+        + 2 * AdaptiveLeaves.arrayBytes(12L * Integer.BYTES);
+    // The flight of a crest: six references, eight doubles and four ints, then six joints, five tips and lengths, the rubble of two stretches.
+    private static final long FLIGHT = object(6 + 8, 4, 0) + AdaptiveLeaves.arrayBytes(6L * Double.BYTES)
+        + 2 * AdaptiveLeaves.arrayBytes(5L * Double.BYTES) + 2 * RUBBLE;
+    // The riffle beside it: a reader, nine doubles, eight ints and four marks.
+    private static final long RIFFLE = object(1 + 9, 8, 4);
+    // The unevenness of a bed: four fields of four corners.
+    private static final long RELIEF = object(4, 0, 0) + 4 * object(4, 4, 0);
+    // One tip of a river: three references and two ints, then 33 doubles for either bank.
+    private static final long TIP = object(3, 2, 0) + 2 * AdaptiveLeaves.arrayBytes(33L * Double.BYTES);
+    // The end of a pool: six references, a long, a double, five ints and two bytes, nine strengths, two fields of a wave, and a turn for
+    // either bank with its reader, seven doubles and four numbers.
+    private static final long POOL = object(6 + 2, 5, 2) + AdaptiveLeaves.arrayBytes(9L * Short.BYTES) + 2 * object(4, 4, 0) + 2 * object(1 + 7, 4, 0);
+    // A section: ten references, 18 doubles, a long, three ints and a vote.
+    private static final long BANKS = object(10 + 18 + 1, 3, 1);
+    // A section with its two choices of a river, three references, nine doubles, two ints and three marks each, with what it makes for a
+    // bed and two tips, and the two sections it lends out, each with two tips of its own.
+    private static final long SECTION = BANKS + 2 * object(3 + 9, 2, 3) + RELIEF + 2 * TIP + POOL + 2 * (BANKS + 2 * TIP);
+    // The squares of a choice: 144 for itself, 32 segments with four doubles each, four squares, and in each of them two lists of
+    // segments, a number and three doubles for each of its 64 columns.
+    private static final long INDEX = 144 + AdaptiveLeaves.arrayBytes(32L * Integer.BYTES) + AdaptiveLeaves.arrayBytes(4L * 32 * Double.BYTES)
+        + AdaptiveLeaves.arrayBytes(4L * 8) + 4 * (128 + 2 * AdaptiveLeaves.arrayBytes(32L * Integer.BYTES)
+        + AdaptiveLeaves.arrayBytes(64L * Integer.BYTES) + AdaptiveLeaves.arrayBytes(3L * 64 * Double.BYTES));
+    // Two live sections and one index of choices. Each window starts with two index arrays, the square bound and seven chord plus three
+    // projection doubles.
+    private static final long WINDOWS = 2 * SECTION + INDEX + AdaptiveLeaves.arrayBytes(4L * 8) + 4 * (344
+        + 2 * AdaptiveLeaves.arrayBytes(32L * Integer.BYTES) + AdaptiveLeaves.arrayBytes(32L * Float.BYTES)
+        + AdaptiveLeaves.arrayBytes(32L * (7 + 3) * Double.BYTES));
+    // The outline of a lake: nine references, twelve doubles, three ints and six marks, two pages of 32 by 32 squares with a key and a
+    // share each, the weights of a column, and 16 squares with six references, a double, six ints, one mark and 512 numbers for their
+    // lists.
+    private static final long OUTLINE = object(9 + 12, 3, 6) + 4 * AdaptiveLeaves.arrayBytes(32L * 32 * Integer.BYTES)
+        + 2 * AdaptiveLeaves.arrayBytes(4L * Double.BYTES) + AdaptiveLeaves.arrayBytes(16L * 8)
+        + 16 * (object(6 + 1, 6, 1) + AdaptiveLeaves.arrayBytes(512L * Integer.BYTES));
+    // Body, fan work, delta neighbours, cubic weights, segment buffer, windows, crest, point ring and the outline of a lake.
+    static final long SAMPLE = object(28 + 44 + 2, 35, 12 + 2 + 2) + 1_152 + AdaptiveLeaves.arrayBytes(9L * Integer.BYTES)
+        + 2 * AdaptiveLeaves.arrayBytes(4L * Double.BYTES) + AdaptiveLeaves.arrayBytes(32L * Integer.BYTES)
+        + WINDOWS + SILL + FLIGHT + RIFFLE + 4_048 + OUTLINE;
     static final long INITIAL_POINT_BYTES = 144 + 2 * SAMPLE + 80 + 5 * AdaptiveLeaves.arrayBytes(8L * 8)
         + 128 + 2 * AdaptiveLeaves.arrayBytes(8L * 8);
 
@@ -193,7 +232,7 @@ class PublicationPointLeaseTest {
         }
     }
 
-    private static final class Account implements BlockCompositionAssembly.Lease, AdaptiveLakeShore.OwnedBase {
+    private static final class Account implements BlockCompositionAssembly.Lease, OwnedBase {
         final String deny;
         final Part valley = new Part(), index = new Part(), detail = new Part(), reader = new Part();
         final Map<String, Part> parts = Map.of("profile-valley", valley, "point-index", index,

@@ -273,9 +273,34 @@ class PreparationProgressTrackerTest {
 			progress.finish();
 			rows.forRows(8, (from, to) -> {});
 		}
-		assertEquals(List.of(0.0, 0.24, 0.74, 1.0), probe.events.stream().map(FluvialPreparationProgress::stageProgress).toList());
+		assertEquals(List.of(0.0, NativeCensusProgress.CONTROLS, 0.24, 0.74, 1.0), probe.events.stream().map(FluvialPreparationProgress::stageProgress).toList());
 		assertTrue(probe.events.stream().allMatch(e -> e.stage() == Stage.CENSUS && e.estimatedRemainingMillis() > 0));
 		assertTrue(probe.last().totalProgress() > probe.events.getFirst().totalProgress());
+	}
+
+	@Test
+	void everyRoundOverTheControlGridMakesAStepBeforeTheFirstBand() {
+		var lattice = new PreparationLattice(-128, -128, 16, 33, 33, true);
+		var probe = new Probe(2);
+		probe.plan(lattice);
+		probe.tracker.fullMode(List.of(owner()), 0);
+		var control = new SolveControlAdapter(() -> false, probe.tracker::update);
+		var progress = new NativeCensusProgress(SharedRowBatches.factory(control, null), control, lattice);
+		progress.begin();
+		int rounds = 40;
+		try (var rows = new RowParallel(2, progress, control)) {
+			for (int i = 0; i < rounds; i++) {
+				if (i % 2 == 0) rows.forTasks(2, task -> {});
+				else rows.forLanes(2, 2, (lane, task) -> {});
+			}
+			rows.forRows(8, (from, to) -> {});
+		}
+		assertEquals(1 + rounds + 1, probe.events.size());
+		for (int i = 1; i < probe.events.size(); i++) {
+			assertTrue(probe.events.get(i).stageProgress() > probe.events.get(i - 1).stageProgress(), "round " + i);
+			assertTrue(probe.events.get(i).totalProgress() > probe.events.get(i - 1).totalProgress(), "round " + i);
+		}
+		assertEquals(NativeCensusProgress.CONTROLS, probe.last().stageProgress());
 	}
 
 	@Test

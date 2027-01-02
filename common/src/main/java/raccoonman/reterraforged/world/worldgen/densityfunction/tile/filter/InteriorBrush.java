@@ -8,19 +8,19 @@ final class InteriorBrush {
 	static final int REFRESH = 32;
 	private static final int SHIFT = 3, STEP = 1 << SHIFT;
 	private static final int WHOLE = REACH * WIDTH + REACH;
-	private static final int FULL = 1, STILL = 2, RAMP = 4;
+	private static final int FULL = 1, STILL = 2, RAMP = 4, SLOPE = 5, ABOVE = 8;
 	private final int side, blocks;
 	private final float start, end;
 	private final Modifier range;
 	private final PackedErosion.Brush whole;
 	private final float[] height, erosion, strength, lower;
-	private final boolean[] masked;
+	private final byte[] masked;
 	private final byte[] kind;
 	private final float[] heaviest = new float[WIDTH * WIDTH];
 	private final float w0, w1, w2, w4, w5, w8, w9, w10, w13;
 
 	InteriorBrush(int side, PackedErosion.Brush[] shapes, float start, float end, Modifier range,
-			float[] height, float[] erosion, float[] strength, boolean[] masked) {
+			float[] height, float[] erosion, float[] strength, byte[] masked) {
 		this.side = side;
 		this.blocks = Math.ceilDiv(side, STEP);
 		this.start = start;
@@ -47,23 +47,29 @@ final class InteriorBrush {
 		for (int block = 0; block < lower.length; block++) {
 			int x = (block % blocks) << SHIFT, z = (block / blocks) << SHIFT;
 			float low = Float.POSITIVE_INFINITY;
-			boolean full = true, still = true;
+			boolean full = true, still = true, above = false;
 			for (int row = z; row < Math.min(side, z + STEP); row++) {
 				for (int i = row * side + x, stop = row * side + Math.min(side, x + STEP); i < stop; i++) {
 					float h = height[i], s = strength[i];
 					low = Math.min(low, h);
 					if (!(s >= 0 && s <= 1)) low = Float.NaN;
 					full &= s == 1;
-					still &= masked[i] || h < start && Float.floatToRawIntBits(s) >= 0;
+					above |= h > end;
+					still &= masked[i] != 0 || h < start && Float.floatToRawIntBits(s) >= 0;
 				}
 			}
 			lower[block] = low;
-			kind[block] = (byte) (still ? STILL : full ? FULL : FULL | STILL);
+			kind[block] = (byte) ((still ? STILL : full ? FULL : FULL | STILL) | (above ? ABOVE : 0));
 		}
 	}
 
 	void invalidate(int i) {
 		lower[(i / side >> SHIFT) * blocks + (i % side >> SHIFT)] = Float.NaN;
+	}
+
+	// A deposit is the only way a valid block can rise past the top of the ramp.
+	void aboveRamp(int i) {
+		kind[(i / side >> SHIFT) * blocks + (i % side >> SHIFT)] |= ABOVE;
 	}
 
 	/** Charge each block once, even for a clipped brush. Normal deposits can only raise the bound's margin. */
@@ -79,12 +85,15 @@ final class InteriorBrush {
 		lower[d] = nd;
 		float left = Math.min(Math.min(na, nb), Math.min(nc, nd));
 		if (shape != WHOLE || !(left > 0) || Float.floatToRawIntBits(amount) < 0) return 0;
-		int mode = kind[a] | kind[b] | kind[c] | kind[d];
-		return mode == STILL || left > end ? mode : RAMP;
+		int flags = kind[a] | kind[b] | kind[c] | kind[d];
+		int mode = flags & (FULL | STILL);
+		if (mode == STILL || left > end) return mode;
+		return left > start && (flags & ABOVE) == 0 ? SLOPE : RAMP;
 	}
 
 	float apply(int center, int mode, float amount, float sediment) {
 		if (mode == RAMP) return ramp(center, amount, sediment);
+		if (mode == SLOPE) return slope(center, amount, sediment);
 		float d0 = amount * w0, d1 = amount * w1, d2 = amount * w2;
 		float d4 = amount * w4, d5 = amount * w5, d8 = amount * w8;
 		float d9 = amount * w9, d10 = amount * w10, d13 = amount * w13;
@@ -165,7 +174,28 @@ final class InteriorBrush {
 		e[i + 6] -= rightA;
 	}
 
-	// Inside the ramp every tap needs its current height. Use the whole brush's normalized weights in order.
+	// All taps are between the two knees. Walk contiguous rows without looking
+	// up offsets or testing either knee. Keep the float division and tap order.
+	private float slope(int center, float amount, float sediment) {
+		float[] weights = whole.weights(), h = height, e = erosion, s = strength;
+		float span = end - start;
+		int k = 0;
+		for (int row = -REACH; row <= REACH; row++) {
+			int reach = Math.abs(row) == REACH ? REACH - 1 : REACH;
+			int first = center + row * side - reach;
+			for (int i = first, stop = first + 2 * reach; i <= stop; i++) {
+				float old = h[i];
+				float share = amount * weights[k++];
+				float change = ((old - start) / span * s[i]) * share;
+				h[i] = old - change;
+				e[i] -= change;
+				sediment += share;
+			}
+		}
+		return sediment;
+	}
+
+	// A brush crossing a knee needs the individual modifier at every tap.
 	private float ramp(int center, float amount, float sediment) {
 		int[] offsets = whole.offsets();
 		float[] weights = whole.weights(), h = height, e = erosion, s = strength;

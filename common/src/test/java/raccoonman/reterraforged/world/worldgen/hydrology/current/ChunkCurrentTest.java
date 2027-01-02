@@ -70,8 +70,18 @@ class ChunkCurrentTest {
 
 	@Test
 	void aRiverCarriesABoatButNeverWorksAgainstItsPlayer() {
-		assertEquals(0.008, CurrentHooks.push(EAST, 0, 0, 0, 0), 1e-9);
-		assertEquals(0.005, CurrentHooks.push(EAST, 0.06, 0, 0, 0), 1e-9);
+		for (int step = 1; step <= 7; step++) {
+			double strength = step / 7.0;
+			byte flow = ChunkCurrent.pack(1, 0, strength);
+			double speed = 0;
+			for (int tick = 1; tick <= 100; tick++) {
+				speed *= 0.9F; // Boat.floatBoat, then no paddle input, then the push at Boat.move.
+				speed += CurrentHooks.push(flow, speed, 0, 0, 0);
+				if (tick == 40 || tick == 100) assertEquals(1.6 * strength, speed * 20, 0.05 * 1.6 * strength, "step " + step);
+			}
+		}
+		assertEquals(0.010, CurrentHooks.push(EAST, 0, 0, 0, 0), 1e-9);
+		assertEquals(0.005, CurrentHooks.push(EAST, 0.075, 0, 1, 0), 1e-9);
 		assertEquals(0, CurrentHooks.push(EAST, 0.1, 0, 1, 0), "a boat faster than the river is not slowed");
 		assertEquals(0, CurrentHooks.push(EAST, 0, 0, -1, 0), "paddling upstream is as in the game");
 		assertEquals(0, CurrentHooks.push((byte) 0, 0, 0, 0, 0));

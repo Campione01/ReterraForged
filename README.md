@@ -2,15 +2,17 @@
 
 ![ReTerraForged](neoforge/src/main/resources/logo.png)
 
-Terrain generation for Minecraft 1.21.1 on NeoForge. The source also includes a Fabric module, but 0.0.13.1 is neither built nor tested for Fabric.
+Terrain generation for Minecraft 1.21.1 on NeoForge. The source also includes a Fabric module, but 0.0.15 is neither built nor tested for Fabric.
 
-## 0.0.13.1
+## 0.0.15
 
-- Some large rivers ended in a round pool instead of reaching the sea. In newly computed landmasses, most of those close to the sea now run into it through low ground.
-- Less work and memory while you explore: with The Twilight Forest installed, a chunk without its structures is no longer checked block by block, and the game no longer computes faraway landmasses for maps a cartographer might sell later.
-- With "Idle generation" off, only landmasses in front of you are computed as you move.
-- The editor's river layers show rivers, not terrain height. Hover over the map to read what is there.
-- Existing chunks and computed landmasses do not change. A world created with 0.0.13.1 cannot be opened with 0.0.13, and neither can an older world once 0.0.13.1 has computed a new landmass in it.
+- New worlds with Realistic Hydrology: waterfalls, some of them more than 30 blocks tall, with plunge pools and boulders below; rare glaciers in cold and temperate mountains; currents that carry swimmers downstream; fewer flow particles.
+- New worlds, with or without Realistic Hydrology: large stratovolcanoes with gullies, old lava flows and, if active, a lava lake that rivers and lakes stay out of; finer detail where terrain is stretched horizontally; uneven foothills; cave biomes with curved borders; village houses that would overhang a slope are swapped for others.
+- Newly computed landmasses, in full mode and Quick Hydrology: rivers widen and narrow with their bends and bars, have shoals and pools, and drop over gravel where they run gently. Lakes follow the ground and fill up to the natural gap in their rim. Large rivers near the coast reach the sea; rivers that end inland grow narrower and shallower.
+- The preset editor shows the 2D and 3D maps side by side, has an "Atlas" layer, and "Check Biomes…" on the "Biomes" tab looks for every biome of every mod and gives the reason when one cannot appear.
+- With RoadWeaver, planning roads far away computes much less terrain.
+- Fixes: a world that could not be opened after a crash while exploring, a crash with presets from the time of 0.0.6, and coasts where the order of generation changed a block.
+- Existing worlds keep their terrain and their computed landmasses. Do not open a world in 0.0.13.1 again once 0.0.15 has opened it; back it up first.
 
 ## 0.0.13
 

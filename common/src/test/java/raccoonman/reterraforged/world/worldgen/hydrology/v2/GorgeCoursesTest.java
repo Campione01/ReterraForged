@@ -457,6 +457,22 @@ class GorgeCoursesTest {
         var solved = new ErosionSolver.Result();
         solved.state = state;
         solved.routing = flow;
+        // A separate brook drains west to the border. Its hollow supplies enough
+        // of the spring's water to gather, but too little to start by area alone.
+        int west = 10 * GRID.width, spring = west + 28;
+        if (!quick) {
+            for (int x = 1; x <= 36; x++) {
+                int node = west + x;
+                GorgeTrace.direct(GRID, flow, node, node - 1);
+                for (int dz = -2; dz <= 2; dz++) {
+                    int i = node + dz * GRID.width;
+                    state.z0[i] = state.z[i] = x >= 28 && x <= 30 ? 125 : 130;
+                }
+                state.z[node] = 120 + x / 8f;
+            }
+            runoff[spring] = (float) (280_000 / GRID.cellArea());
+            runoff[west + 24] = (float) (390_000 / GRID.cellArea());
+        }
         try (var rows = new RowParallel(2)) {
             flow.buildStack(state, rows);
             flow.accumulateArea(state, rows);
@@ -498,8 +514,14 @@ class GorgeCoursesTest {
                         checkNarrowFloor(state, p, flow, mid);
                     }
                     assertSame(rule, state.floorRule);
+                    ChannelStarts.configure(channels, 1, null, null);
                     ChannelStarts.prepare(input, state, flow);
                     var mask = state.starts;
+                    assertFalse(mask.drawn(spring));
+                    SourceGround.lift(input, state, flow);
+                    assertTrue(mask.drawn(spring));
+                    float raised = state.z[spring];
+                    assertTrue(raised > heights[spring]);
                     var before = new java.util.BitSet();
                     for (int i = 0; i < n; i++) if (mask.drawn(i)) before.set(i);
                     var kindLand = new RiverKinds.Land(flow, null, null, null, null);
@@ -511,6 +533,8 @@ class GorgeCoursesTest {
                     assertFalse(drawn.streams.isEmpty());
                     for (var stream : drawn.streams) if (stream.nodes.length != 0) assertNotNull(stream.kinds);
                     assertSame(mask, state.starts);
+                    assertTrue(mask.drawn(spring), "the west spring was lost when the gorge moved");
+                    assertEquals(raised, state.z[spring]);
                     int added = 0, removed = 0, eligible = 0;
                     for (int i = 0; i < n; i++) {
                         if (mask.drawn(i)) eligible++;

@@ -1,14 +1,22 @@
 package raccoonman.reterraforged.client.gui.screen.presetconfig;
 
 import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
+import java.util.Arrays;
 import java.util.UUID;
 
 import raccoonman.reterraforged.RTFCommon;
 
 public final class DatapackZipPublication {
+    /** The end record of a zip without entries. */
+    private static final byte[] EMPTY_ZIP = Arrays.copyOf(new byte[] { 'P', 'K', 5, 6 }, 22);
+
     private DatapackZipPublication() {
     }
 
@@ -17,6 +25,10 @@ public final class DatapackZipPublication {
     }
 
     public static Installation install(Path stagedZip, Path output) throws IOException {
+        return install(stagedZip, output, Opener.FILE);
+    }
+
+    static Installation install(Path stagedZip, Path output, Opener opener) throws IOException {
         Path normalizedStaged = stagedZip.toAbsolutePath().normalize();
         Path normalizedOutput = output.toAbsolutePath().normalize();
         if (normalizedStaged.equals(normalizedOutput)) {
@@ -35,15 +47,25 @@ public final class DatapackZipPublication {
                     Files.copy(previous, backup);
                 }
             }
-            moveReplacing(normalizedStaged, normalizedOutput);
+            replace(normalizedStaged, normalizedOutput, opener);
             return new Installation(normalizedOutput, backup, hadPrevious);
+        } catch (HalfWritten failure) {
+            try {
+                overwrite(backup, normalizedOutput, opener);
+                deleteIfExists(backup);
+            } catch (IOException restoreFailure) {
+                // The backup is the last whole copy, so it stays.
+                failure.addSuppressed(restoreFailure);
+            }
+            throw failure;
         } catch (IOException failure) {
             deleteIfExists(backup);
             throw failure;
         }
     }
 
-    public static void commit(Installation installation) throws IOException {
+    /** The new zip is the one that counts from now on. A backup that cannot be deleted is only logged; the game takes no file for a pack that does not end in .zip. */
+    public static void commit(Installation installation) {
         installation.commit();
     }
 
@@ -59,8 +81,57 @@ public final class DatapackZipPublication {
         }
     }
 
-    private static void moveReplacing(Path source, Path target) throws IOException {
-        Files.move(source, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+    // After a load that failed the game leaves the zip open until the garbage collector finds it (WorldLoader.load closes nothing when a
+    // registry cannot be read). Windows replaces or deletes no open file, but it can be written to.
+    private static void replace(Path source, Path target, Opener opener) throws IOException {
+        try {
+            Files.move(source, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (AtomicMoveNotSupportedException unsupported) {
+            throw unsupported;
+        } catch (FileSystemException refused) {
+            try {
+                overwrite(source, target, opener);
+            } catch (HalfWritten failure) {
+                failure.addSuppressed(refused);
+                throw failure;
+            } catch (IOException failure) {
+                refused.addSuppressed(failure);
+                throw refused;
+            }
+            deleteIfExists(source);
+        }
+    }
+
+    /** Leaves the target as it was unless it throws {@link HalfWritten}. Does not make a new file. */
+    private static void overwrite(Path source, Path target, Opener opener) throws IOException {
+        var in = Files.newInputStream(source);
+        OutputStream out;
+        try {
+            out = opener.open(target);
+        } catch (IOException refused) {
+            in.close();
+            throw refused;
+        }
+        // The target is empty from here on. What it holds can still be lost when it is closed.
+        try (in; out) {
+            in.transferTo(out);
+        } catch (IOException failure) {
+            throw new HalfWritten(failure);
+        }
+    }
+
+    /** Opens a file that is there and empties it. */
+    @FunctionalInterface
+    interface Opener {
+        Opener FILE = target -> Files.newOutputStream(target, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING);
+
+        OutputStream open(Path target) throws IOException;
+    }
+
+    private static final class HalfWritten extends IOException {
+        HalfWritten(IOException cause) {
+            super(cause.getMessage(), cause);
+        }
     }
 
     public static final class Installation {
@@ -90,13 +161,13 @@ public final class DatapackZipPublication {
             return this.hadPrevious;
         }
 
-        private synchronized void commit() throws IOException {
+        private synchronized void commit() {
             if (this.state == State.COMMITTED) {
                 return;
             }
             requireInstalled();
-            Files.deleteIfExists(this.backup);
             this.state = State.COMMITTED;
+            deleteIfExists(this.backup);
         }
 
         private synchronized void rollback() throws IOException {
@@ -108,10 +179,14 @@ public final class DatapackZipPublication {
                 if (!Files.exists(this.backup)) {
                     throw new IOException("Previous datapack backup is missing: " + this.backup);
                 }
-                moveReplacing(this.backup, this.output);
+                replace(this.backup, this.output, Opener.FILE);
             } else {
-                Files.deleteIfExists(this.output);
-                Files.deleteIfExists(this.backup);
+                try {
+                    Files.deleteIfExists(this.output);
+                } catch (FileSystemException open) {
+                    // Create World copies the folder into the world, which switches on every pack that it does not know. An empty zip is none.
+                    Files.write(this.output, EMPTY_ZIP, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING);
+                }
             }
             this.state = State.ROLLED_BACK;
         }

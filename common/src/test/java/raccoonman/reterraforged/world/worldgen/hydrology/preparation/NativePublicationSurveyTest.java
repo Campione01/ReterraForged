@@ -38,6 +38,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.ExactProfileAssembly
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.LiveSolveControl;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RelictMouthTest;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.PackedBlockFactsTest;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.PublicationProgress.Step;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts.Material;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts.WetKind;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts;
@@ -98,29 +99,6 @@ class NativePublicationSurveyTest {
 		assertTrue(log.contains("FINAL SAFETY first 0 100 31 0"));
 	}
 
-	@Test void shoreSeedsShareExactTilesAndOnlyOrderedReadsRaiseWorkerFailures() {
-		var generated = new AtomicInteger();
-		try (var rows = new RowParallel(2);
-		     var scan = new NativePublicationSurvey(SIZE, 256, SOURCE, box -> true, rows, SolveControl.NONE,
-				ignored -> true, 8192, () -> (page, check) -> {
-					generated.incrementAndGet();
-					if (page.x == -1) throw new IllegalArgumentException("late tile");
-					for (int i = 0; i < page.values.length; i++) page.values[i] = raw(i % SIZE.size(), i / SIZE.size());
-				}, (x, z) -> 11)) {
-			var shore = scan.shoreline();
-			shore.seed(0, 0, 63);
-			shore.seed(2, 1, 63);
-			shore.seed(-1, 2, 63);
-			shore.renderSeeds();
-			assertEquals(2, generated.get());
-			assertEquals(-0.0, shore.height(0, 0));
-			assertEquals(256.0 * raw(1, 3), shore.height(1, 3));
-			assertTrue(Double.isNaN(shore.height(9, 0)));
-			assertEquals(11, shore.height(64, 1));
-			assertThrows(IllegalArgumentException.class, () -> shore.height(-1, 2));
-		}
-	}
-
 	@Test
 	void publicationProgressCountsOnlyFinishedTileBatchesOnTheCoordinator() {
 		var events = new ArrayList<Double>();
@@ -128,7 +106,7 @@ class NativePublicationSurveyTest {
 		var owner = Thread.currentThread();
 		var control = new SolveControlAdapter(() -> false, (stage, fraction) -> {
 			assertSame(owner, Thread.currentThread());
-			if (fraction > 0.82 && fraction <= 0.91) assertEquals((820 + 90 * finished.get() / 8) / 1000.0, fraction);
+			if (fraction > SolveSteps.JOINED && fraction <= SolveSteps.begins(Step.MEASURE)) assertEquals(generated(finished.get()), fraction);
 			events.add(fraction);
 		}).controlled(new PreparationWork() {
 			@Override public boolean reportNativeProgress() { return true; }
@@ -146,11 +124,13 @@ class NativePublicationSurveyTest {
 			scan.stage("MEASURE");
 		}
 		assertEquals(8, finished.get());
-		assertTrue(events.contains(0.865));
-		assertEquals(0.91, events.getLast());
+		assertTrue(events.contains(generated(4)));
+		assertEquals(SolveSteps.begins(Step.MEASURE), events.getLast());
 		control.finishSolve();
 		assertEquals(1.0, events.getLast());
 	}
+
+	private static double generated(int ofEight) { return SolveSteps.of(Step.GENERATE).at(ofEight, 8) / 1000.0; }
 
 	@Test
 	void batchedProgressFollowsConsumedCandidatesAndDoesNotRestartOnReplay() {
@@ -193,9 +173,9 @@ class NativePublicationSurveyTest {
 				if (stage.equals("MEASURE")) scan.stage("RESOLVE");
 			}
 			scan.stage("COMPOSE");
-			assertEquals(java.util.List.of(.5, .75, .820, .856, .892, .910, .913, .960), events);
+			assertEquals(java.util.List.of(.5, .75, .773, .780, .787, .791, .838, .861), events);
 			double[] visible = events.stream().skip(2).mapToDouble(FullModeProgress::publicationFraction).toArray();
-			assertArrayEquals(new double[]{.3664, .49312, .61984, .6832, .69376, .8592}, visible, 1e-12);
+			assertArrayEquals(new double[]{.20096, .2256, .25024, .26432, .42976, .51072}, visible, 1e-12);
 		}
 	}
 

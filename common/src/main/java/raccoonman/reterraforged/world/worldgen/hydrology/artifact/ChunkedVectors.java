@@ -46,7 +46,9 @@ public final class ChunkedVectors {
             || id.algorithm() == StoredFormFiles.RIVER_KINDS_PROD_ALGORITHM_VERSION
             || id.algorithm() == StoredFormFiles.POOL_LIPS_PROD_ALGORITHM_VERSION
             || id.algorithm() == StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION
-            || id.algorithm() == StoredFormFiles.FINER_RIVERS_PROD_ALGORITHM_VERSION;
+            || id.algorithm() == StoredFormFiles.FINER_RIVERS_PROD_ALGORITHM_VERSION
+            || id.algorithm() == StoredFormFiles.OPEN_MOUTHS_PROD_ALGORITHM_VERSION
+            || id.algorithm() == StoredFormFiles.SOFT_WATERS_PROD_ALGORITHM_VERSION;
         if (id.algorithm() != StoredFormFiles.PROD_ALGORITHM_VERSION && !(reading && released))
             throw new UnsupportedArtifactVersionException("Chunked vectors", "algorithm", id.algorithm(),
                 StoredFormFiles.PROD_ALGORITHM_VERSION);

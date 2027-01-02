@@ -61,6 +61,17 @@ class PreviewPanTest {
 	}
 
 	@Test
+	void aPictureCentredOnAWholeBlockCanStandAPixelAsideAfterAZoom() {
+		int width = 1280, before = 2304, after = 512;
+		var lens = PreviewPan.Lens.map(after, width, width);
+		var under = PreviewPan.under(PreviewPan.Lens.map(before, width, width), 0, 0, PreviewPan.Offset.NONE, 1.0D, 0.0D, 0.0D);
+		double viewX = under.x() - lens.blocksX(1.0D, 0.0D, 0.0D);
+		assertEquals(1.4D, viewX, 1.0E-9D);
+		var offset = PreviewPan.anchoredOffset(lens, viewX, 0.0D, lens, (int) Math.round(viewX), 0, under);
+		assertEquals("-1 0", offset.pixelX() + " " + offset.pixelY(), "what lies on the picture has to move with it");
+	}
+
+	@Test
 	void theIsometricFrameFollowsTheMouseInBothProjections() {
 		int tile = PreviewScale.ISOMETRIC_SAMPLE_RESOLUTION;
 		var unfitted = new FitIslandView.Projection(WIDTH, HEIGHT, PreviewScale.isometricHalfWidth(WIDTH, tile), PreviewScale.isometricHalfHeight(WIDTH, tile));

@@ -61,7 +61,7 @@ public final class SurfaceMaterial {
 
     /** Material consumes the final accepted integer columns and has no height or water write path. */
     public static List<BlockFacts.Column> finish(StoredForm form, ErosionState state, List<BlockFacts.Column> exactRows,
-                                                 AdaptiveLakeShore.OwnedBase base, Round6Contracts.Quantizer quantizer,
+                                                 OwnedBase base, Round6Contracts.Quantizer quantizer,
                                                  SolveControl control) {
         return finish(form, state, exactRows, base, quantizer, control, null);
     }
@@ -69,7 +69,7 @@ public final class SurfaceMaterial {
     /** Observe the inputs already read by dressing. Only the subsequent final
      * surface includes promotions and placement columns from the hybrid merge. */
     public static List<BlockFacts.Column> finish(StoredForm form, ErosionState state, List<BlockFacts.Column> exactRows,
-            AdaptiveLakeShore.OwnedBase base, Round6Contracts.Quantizer quantizer, SolveControl control,
+            OwnedBase base, Round6Contracts.Quantizer quantizer, SolveControl control,
             BlockCompositionAssembly.MaterialWitness witness) {
         if (exactRows.isEmpty()) return List.of();
         Lease lease = Lease.of(base);
@@ -205,14 +205,14 @@ public final class SurfaceMaterial {
     }
 
     static void contacts(Lookup lookup, FluvialReader reader,
-            AdaptiveLakeShore.OwnedBase base, Round6Contracts.Quantizer quantizer, BlockSample adjacent,
+            OwnedBase base, Round6Contracts.Quantizer quantizer, BlockSample adjacent,
             int x, int z, int[] cardinal) {
         contacts(lookup, reader, base, quantizer, adjacent, x, z, cardinal, null, 0);
     }
 
     /** With the samples of a dry batch computed ahead, or null. The candidate number then has no meaning. */
     static void contacts(Lookup lookup, FluvialReader reader,
-            AdaptiveLakeShore.OwnedBase base, Round6Contracts.Quantizer quantizer, BlockSample adjacent,
+            OwnedBase base, Round6Contracts.Quantizer quantizer, BlockSample adjacent,
             int x, int z, int[] cardinal, DryAhead ahead, int candidate) {
         for (int side = 0; side < 4; side++) {
             cardinal[side] = neighbor(lookup, reader, base, quantizer, adjacent, x, z, side, ahead, candidate);
@@ -226,7 +226,7 @@ public final class SurfaceMaterial {
     }
 
     private static int neighbor(Lookup lookup, FluvialReader reader,
-                                AdaptiveLakeShore.OwnedBase base,
+                                OwnedBase base,
                                 Round6Contracts.Quantizer quantizer, BlockSample sample, int x, int z, int side,
                                 DryAhead ahead, int candidate) {
         long nx = (long) x + SIDE_X[side], nz = (long) z + SIDE_Z[side];

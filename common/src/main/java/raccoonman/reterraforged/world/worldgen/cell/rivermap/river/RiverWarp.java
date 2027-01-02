@@ -2,6 +2,7 @@ package raccoonman.reterraforged.world.worldgen.cell.rivermap.river;
 
 import java.util.Random;
 
+import raccoonman.reterraforged.data.worldgen.preset.settings.WorldRules;
 import raccoonman.reterraforged.world.worldgen.noise.NoiseUtil;
 import raccoonman.reterraforged.world.worldgen.noise.module.Simplex2;
 import raccoonman.reterraforged.world.worldgen.util.PosUtil;
@@ -29,6 +30,28 @@ public class RiverWarp {
     public RiverWarp createChild(float lower, float upper, float factor, Random random) {
         return new RiverWarp(random.nextInt(), lower, upper, this.frequency * factor, this.scale * factor);
     }
+
+    // An imported continent can put an endpoint outside the world. Network only asks for 0 <= t <= 1.
+    RiverWarp bind(int rules, float length) {
+        float turns = 8.0F * (length * 4.0E-4F);
+        if (rules < WorldRules.WIDE_LATTICES || !NoiseUtil.needsWidePhase(NoiseUtil.PI2 * turns + 4)) return this;
+        return new LongWave(this);
+    }
+
+    private static final class LongWave extends RiverWarp {
+        LongWave(RiverWarp warp) {
+            super(warp.seed, warp.lower, warp.upper, warp.frequency, warp.scale);
+        }
+
+        @Override
+        float sine(float angle) {
+            return NoiseUtil.wideSin(angle, 1);
+        }
+    }
+
+    float sine(float angle) {
+        return NoiseUtil.sin(angle);
+    }
     
     public boolean test(float t) {
         return this != RiverWarp.NONE && t >= 0.0F && t <= 1.0F;
@@ -47,8 +70,8 @@ public class RiverWarp {
         float wiggleFreq = 8.0f * factor;
         float wiggleDist = NoiseUtil.clamp(alpha2 * 25.0F * factor, 2.0F, 45.0F);
         float rads = noise + t * 6.2831855F * wiggleFreq;
-        dx += NoiseUtil.cos(rads) * river.normX * wiggleDist;
-        dz += NoiseUtil.sin(rads) * river.normZ * wiggleDist;
+        dx += sine(rads + 1.5708F) * river.normX * wiggleDist;
+        dz += sine(rads) * river.normZ * wiggleDist;
         return PosUtil.packf(dx, dz);
     }
     

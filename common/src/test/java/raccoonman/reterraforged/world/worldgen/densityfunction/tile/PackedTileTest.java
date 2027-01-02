@@ -26,8 +26,11 @@ import raccoonman.reterraforged.concurrent.SimpleResource;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
+import raccoonman.reterraforged.world.worldgen.cell.biome.type.BiomeType;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.Terrain;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
+import raccoonman.reterraforged.world.worldgen.cell.terrain.ConeTerrain;
 import raccoonman.reterraforged.world.worldgen.densityfunction.CellSampler;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.RealisticFluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan;
@@ -57,6 +60,82 @@ class PackedTileTest {
 		// Three of the sampler's fields depend on it, and it reads more of the cell.
 		preset.fakeWaterBiomes().enableFakeWaterBiomes = true;
 		context = GeneratorContext.makeCached(preset, TestContexts.noise(preset), 42, TestContexts.TILE_SIZE, TestContexts.BATCH_COUNT, true);
+	}
+
+	@Test
+	void rowScratchCountsTileWideIndicesAndBothTrailingWords() {
+		// 33 full words, 4 biome bits, 10 fake-water and growth bits, 28 flags.
+		// At eight chunks, 16,384 terrains and 49,152 facts plus null need 14 and 16 bits.
+		assertEquals(8 * (328 + 32 * (33 * 32 + 4 + 10 + 28 + 14 + 3 * 16)) + 16, PackedTile.rowScratchBytes(8));
+		assertEquals(328 + 32 * (33 * 32 + 4 + 10 + 28 + 8 + 3 * 10) + 16, PackedTile.rowScratchBytes(1));
+		assertEquals(16 * (328 + 32 * (33 * 32 + 4 + 10 + 28 + 16 + 3 * 18)) + 16, PackedTile.rowScratchBytes(16));
+	}
+
+	@Test
+	void fullWidthNumbersAndLateFactIndicesFitTheSameRow() throws Exception {
+		Cell[] cells = new Cell[256];
+		for (int i = 0; i < cells.length; i++) {
+			Cell c = cells[i] = new Cell();
+			for (Field field : CELL_FIELDS) {
+				if (field.getType() == float.class) field.setFloat(c, i == 0 ? 0f : -0f);
+				if (field.getType() == int.class) field.setInt(c, i == 0 ? 0 : Integer.MIN_VALUE);
+			}
+			if (i == 0) continue;
+			c.continentEdgeBeforeBay = -1f;
+			c.terrain = TERRAINS[i % TERRAINS.length];
+			c.biome = BiomeType.ALPINE;
+			c.fluvialFlags = Byte.MIN_VALUE;
+			c.fluvialGrowth = Byte.MIN_VALUE;
+			c.fluvialReach = Short.MIN_VALUE;
+			c.fluvialRill = new RillPlan.Column(i & 15, i >> 4, 60, 61);
+			c.fluvialBlock = new BlockFacts.Column(i & 15, i >> 4, 70, Round6Contracts.NO_Y,
+				Round6Contracts.WetKind.DRY, Round6Contracts.Material.TALUS, 2, 1, false, Round6Contracts.NO_KEY, null, List.of(), List.of(), false, true);
+			c.fluvialLakeLandBiome = biomes[i & 1];
+		}
+		Tile tile = new Tile(0, 0, 0, 0, Size.blocks(0, 0), Size.chunks(0, 0),
+			new SimpleResource<>(cells, all -> {}), new SimpleResource<>(new Tile.Chunk[1], all -> {}));
+		// Packing closes the source tile and resets its cells.
+		Cell[] expected = new Cell[cells.length];
+		tile.iterate((cell, x, z) -> (expected[z * 16 + x] = new Cell()).copyFrom(cell));
+		try (Tile packed = PackedTile.of(tile)) {
+			for (int i = 0; i < expected.length; i++) {
+				assertSameValues(expected[i], packed.lookup(i & 15, i >> 4), "column " + i);
+			}
+		}
+	}
+
+	@Test
+	void aPackedFlankKeepsTheVentAndTheLocalTreelineInItsFormationSample() {
+		Cell[] cells = new Cell[BLOCKS.arraySize()];
+		Arrays.setAll(cells, i -> new Cell());
+		var palette = new ConeTerrain.Palette(73, 800);
+		var rebuilt = new ConeTerrain.Palette(73, 800);
+		for (int i = 0; i < cells.length; i++) {
+			cells[i].terrain = (i % 2 == 0 ? palette : rebuilt).at(.36F, .5F, 0, ConeTerrain.Surface.ASH);
+			cells[i].temperature = i % 2 == 0 ? -.3F : .3F;
+			if (i % 4 == 2) cells[i].fluvialLandform = FluvialLandform.GLACIER;
+		}
+		assertNotSame(cells[0].terrain, cells[1].terrain);
+		assertEquals(cells[0].terrain, cells[1].terrain);
+		assertEquals(cells[0].terrain.hashCode(), cells[1].terrain.hashCode());
+		Tile open = new Tile(TILE_X, TILE_Z, FACTOR, BORDER, BLOCKS, CHUNKS, new SimpleResource<>(cells, all -> { }),
+			new SimpleResource<>(new Tile.Chunk[CHUNKS.arraySize()], chunks -> { }));
+		Tile packed = PackedTile.of(open);
+		try {
+			var field = CellSampler.Field.FORMATION;
+			var map = context.generator.getHeightmap();
+			int z = packed.getBlockZ();
+			Terrain first = packed.lookup(packed.getBlockX(), z).terrain;
+			Cell into = new Cell();
+			for (int x = packed.getBlockX(); x < packed.getBlockX() + 4; x++) {
+				into.fluvialLandform = 1;
+				Cell sample = packed.getChunkReader(x >> 4, z >> 4).sample(field, x, z, into);
+				assertSame(first, sample.terrain);
+				assertEquals(field.read(packed.lookup(x, z), map), field.read(sample, map));
+			}
+		} finally {
+			packed.close();
+		}
 	}
 
 	@Test

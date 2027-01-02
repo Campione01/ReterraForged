@@ -5,9 +5,21 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ValleySidesTest {
+    @Test void thePlungeWearsOneBankFartherBackButLeavesAQuietShelfAlone() {
+        double left = FallLip.bench(false, 57, 102, 5, 20, 32);
+        double right = FallLip.bench(true, 57, 102, 5, 20, 32);
+        assertEquals(14, left + right, 1e-9);
+        assertNotEquals(left, right);
+        assertEquals(5, FallLip.bench(true, 57, 102, 5, 2, 32));
+    }
+
     private static final int AXIS = 400;
 
     private static FluvialReader valley(boolean sides, int rock, int type) {
+        return valley(sides, rock, type, RiverPieces.softWaters());
+    }
+
+    private static FluvialReader valley(boolean sides, int rock, int type, boolean moving) {
         var plain = GateFixtures.flatForm(rock, null, 0, 0, "bendAsymmetry", "1", "cliffBands", "1");
         var line = new GateFixtures.Drawn().at(100, AXIS, 90, 10).to(900, AXIS, 90, 10, 8);
         var v = GateFixtures.drawnVectors(plain, line);
@@ -21,6 +33,7 @@ class ValleySidesTest {
             new int[]{0}, new byte[]{(byte) type}, new byte[]{-1});
         var form = new StoredForm(plain.header, plain.tiles, v).withRiverTable(table);
         form.header.read.valleySides = sides;
+        form.header.read.softWaters = moving;
         return new FluvialReader(form);
     }
 
@@ -51,11 +64,228 @@ class ValleySidesTest {
         }
     }
 
+    @Test void theHollowOfAHeadRunsOnAcrossWornGround() {
+        int line = AXIS + 4;
+        for (int producer : new int[]{34, StoredForm.WATERFALLS_PRODUCER}) {
+            var form = head(false);
+            var worn = head(true);
+            form.header.read.forProducer(producer);
+            worn.header.read.forProducer(producer);
+            try (var plain = new FluvialReader(form); var marked = new FluvialReader(worn)) {
+                double standing = Math.abs(read(marked, 104, line, 110).height - read(marked, 104, line - 1, 110).height);
+                if (producer < StoredForm.WATERFALLS_PRODUCER) {
+                    // A stored landmass keeps its wall.
+                    assertTrue(standing >= 3, standing + " blocks across the line");
+                    continue;
+                }
+                assertTrue(standing < 3, standing + " blocks across the line");
+                for (int z = AXIS - 20; z <= AXIS + 24; z++) for (int x = 80; x <= 130; x++) {
+                    var a = read(plain, x, z, 110);
+                    var b = read(marked, x, z, 110);
+                    assertEquals(a.water, b.water);
+                    // Only the low rim right beside the water still asks for the mark.
+                    assertEquals(a.height, b.height, 1, x + "," + z);
+                }
+            }
+        }
+    }
+
+    @Test void theHollowOfAHeadNeedsNoWriteMarkBesideTheRiver() {
+        for (int producer : new int[]{34, StoredForm.WATERFALLS_PRODUCER}) {
+            var marked = markedHead(false, 3);
+            var alone = markedHead(true, 3);
+            marked.header.read.forProducer(producer);
+            alone.header.read.forProducer(producer);
+            try (var whole = new FluvialReader(marked); var narrow = new FluvialReader(alone)) {
+                // Nine blocks from the source, square to the river. The nodes there carry no mark.
+                double side = read(narrow, AXIS - 6, AXIS + 6, 99).height;
+                if (producer < StoredForm.WATERFALLS_PRODUCER) {
+                    assertEquals(99, side, "a stored landmass keeps its square");
+                    continue;
+                }
+                assertTrue(side <= 96, "nine blocks beside the source the ground stands at " + side);
+                for (int dz = -10; dz <= 10; dz++) for (int dx = -10; dx <= 10; dx++) {
+                    if (dx * dx + dz * dz > 100) continue;
+                    var a = read(whole, AXIS + dx, AXIS + dz, 99);
+                    var b = read(narrow, AXIS + dx, AXIS + dz, 99);
+                    assertEquals(a.water, b.water);
+                    assertEquals(a.height, b.height, 1, dx + "," + dz);
+                }
+                // Farther off the ground outside the mark is not touched.
+                for (int d = 25; d <= 60; d += 5) {
+                    assertEquals(99, read(narrow, AXIS - d, AXIS, 99).height);
+                    assertEquals(99, read(narrow, AXIS, AXIS - d, 99).height);
+                }
+            }
+        }
+    }
+
+    @Test void aSpringInAMeadowLiesInAShallowHollowWithoutAWall() {
+        try (var r = new FluvialReader(spring(100, AXIS))) {
+            // The water stands at 90, the meadow two and a half blocks higher.
+            assertTrue(read(r, 95, AXIS, 92.6).height < 92, "five blocks behind the source: " + read(r, 95, AXIS, 92.6).height);
+            for (int[] way : new int[][]{{-1, 0}, {0, -1}, {0, 1}, {-1, 1}, {-1, -1}}) {
+                double before = Double.NaN;
+                for (int d = 0; d <= 26; d++) {
+                    var out = read(r, 100 + d * way[0], AXIS + d * way[1], 92.6);
+                    if (!Double.isNaN(out.water)) continue;
+                    double top = Math.floor(out.height);
+                    if (!Double.isNaN(before)) assertTrue(Math.abs(top - before) <= 1, "a step from " + before + " to " + top + ", " + d + " blocks off");
+                    before = top;
+                }
+                assertEquals(92, before);
+            }
+        }
+    }
+
+    @Test void theWallBehindASpringIsAsHighAsItsSlopeMakesIt() {
+        try (var r = new FluvialReader(spring(100, AXIS))) {
+            double last = 0;
+            for (double slope : new double[]{0.1, 0.3, 0.6, 0.9}) {
+                double floor = read(r, 95, AXIS, 91 + 5 * slope).height;
+                assertTrue(floor < 92, "five blocks behind the source the ground stands at " + floor + " on a slope of " + slope);
+                double steepest = 0;
+                for (int d = 5; d <= 24; d++) {
+                    double rise = read(r, 98 - d, AXIS, 91 + (d + 2) * slope).height - read(r, 100 - d, AXIS, 91 + d * slope).height;
+                    steepest = Math.max(steepest, rise / 2);
+                }
+                assertTrue(steepest > last, slope + ": " + steepest + " after " + last);
+                if (slope <= 0.1) assertTrue(steepest < 0.5, "a wall on nearly flat ground: " + steepest);
+                if (slope >= 0.6) assertTrue(steepest > 1, "no wall on a slope: " + steepest);
+                last = steepest;
+            }
+        }
+    }
+
+    @Test void springsAreOfManySizesAndLongerDownTheValley() {
+        double least = 99, most = 0;
+        int allDown = 0, allBehind = 0;
+        for (int i = 0; i < 16; i++) {
+            int x = 100 + 7 * i, z = AXIS + 3 * i;
+            var form = spring(x, z);
+            try (var with = new FluvialReader(form)) {
+                int behind = 0, down = 0;
+                for (int d = 2; d <= 40; d++) {
+                    form.header.read.headHollows = false;
+                    double a = read(with, x - d, z, 98).height, b = read(with, x + d, z + 6, 98).height;
+                    form.header.read.headHollows = true;
+                    if (a - read(with, x - d, z, 98).height > .25) behind = d;
+                    if (b - read(with, x + d, z + 6, 98).height > .25) down = d;
+                }
+                // The ground gives way unevenly, so one hollow alone need not be the longer one down the valley.
+                allDown += down;
+                allBehind += behind;
+                least = Math.min(least, behind);
+                most = Math.max(most, behind);
+            }
+        }
+        assertTrue(allDown > 1.25 * allBehind, "down the valley " + allDown + ", behind the sources " + allBehind);
+        assertTrue(most >= least + 4, "all springs are alike: " + least + " to " + most);
+        assertTrue(least >= 6 && most <= 17, least + " to " + most);
+    }
+
+    /** A brook of new land that begins 1.5 wide with its water at 90 and runs to the east. */
+    private static StoredForm spring(int x, int z) {
+        var plain = GateFixtures.flatForm(0, null, 0, 0, "bendAsymmetry", "1", "cliffBands", "1");
+        var line = new GateFixtures.Drawn().at(x, z, 90, 1.5).to(900, z, 90, 3, 8);
+        var v = GateFixtures.drawnVectors(plain, line);
+        var form = new StoredForm(plain.header, plain.tiles, v).withRiverTable(RiverTable.neutral(v, 1));
+        form.header.read.forProducer(StoredForm.WATERFALLS_PRODUCER);
+        form.header.read.valleySides = form.header.read.headHollows = true;
+        return form;
+    }
+
+    @Test void theSideOfABrookNeedsNoWriteMarkEither() {
+        for (int producer : new int[]{34, StoredForm.WATERFALLS_PRODUCER}) {
+            var marked = markedHead(false, 14);
+            var alone = markedHead(true, 14);
+            marked.header.read.forProducer(producer);
+            alone.header.read.forProducer(producer);
+            try (var whole = new FluvialReader(marked); var narrow = new FluvialReader(alone)) {
+                double most = 0;
+                String where = "";
+                // Rows square to the river where it is 6 to 11 wide.
+                for (int along = 120; along <= 230; along++) for (int off = -36; off <= 36; off++) {
+                    int x = AXIS + along + off, z = AXIS + along - off;
+                    var a = read(whole, x, z, 112);
+                    var b = read(narrow, x, z, 112);
+                    assertEquals(a.water, b.water);
+                    assertTrue(b.height <= 112);
+                    if (Math.abs(a.height - b.height) > most) {
+                        most = Math.abs(a.height - b.height);
+                        where = x + "," + z + ": " + a.height + " and " + b.height;
+                    }
+                }
+                if (producer < StoredForm.WATERFALLS_PRODUCER) assertTrue(most > 3, "a stored landmass keeps its walls, " + where);
+                else assertTrue(most <= 1, where);
+            }
+        }
+    }
+
+    @Test void aSideOfLessThanABlockChangesNothingOutsideTheMark() {
+        var before = markedHead(true, 14);
+        var after = markedHead(true, 14);
+        before.header.read.forProducer(34);
+        after.header.read.forProducer(StoredForm.WATERFALLS_PRODUCER);
+        try (var old = new FluvialReader(before); var now = new FluvialReader(after)) {
+            // A meadow hardly above the water. No side of it is worth a block.
+            for (double base = 90.5; base < 93.5; base += .4) {
+                for (int along = 60; along <= 230; along += 3) for (int off = -24; off <= 24; off++) {
+                    int x = AXIS + along + off, z = AXIS + along - off;
+                    int i = (int) Math.floor(x / GateFixtures.FLAT_SPACING + .5), j = (int) Math.floor(z / GateFixtures.FLAT_SPACING + .5);
+                    if (i == j) continue;
+                    var a = read(old, x, z, base);
+                    var b = read(now, x, z, base);
+                    String where = x + "," + z + " over " + base;
+                    assertEquals(a.water, b.water, where);
+                    assertTrue(b.height <= a.height, where + ": from " + a.height + " to " + b.height);
+                    // The old toe beside the water may already have taken part of what the side takes.
+                    if (b.sideCut < 1) assertEquals(a.height, b.height, where);
+                }
+            }
+        }
+    }
+
+    /** A river that starts on a plain and runs along the diagonal of the lattice, as at 20280 / 16296 of seed 42. */
+    private static StoredForm markedHead(boolean courseOnly, double width) {
+        var plain = GateFixtures.flatForm(0, null, 0, 0, "bendAsymmetry", "1", "cliffBands", "1");
+        int n = GateFixtures.FLAT_N, node = (int) (AXIS / GateFixtures.FLAT_SPACING);
+        byte[] flags = new byte[n * n], marks = new byte[n * n];
+        float[] surface = new float[n * n];
+        java.util.Arrays.fill(flags, (byte) StoredForm.OWNED);
+        java.util.Arrays.fill(surface, 300);
+        if (courseOnly) for (int i = node; i < node + 40; i++) marks[i * n + i] = StoredForm.WRITE_SUPPORT;
+        else java.util.Arrays.fill(marks, (byte) StoredForm.WRITE_SUPPORT);
+        var tiles = StoredForm.buildTiles(plain.header, new float[n * n], surface, flags, new short[n * n], new byte[n * n], null, marks);
+        var line = new GateFixtures.Drawn().at(AXIS, AXIS, 90, 1.5).to(AXIS + 312, AXIS + 312, 90, width, 8);
+        var v = GateFixtures.drawnVectors(plain, line);
+        var form = new StoredForm(plain.header, tiles, v).withRiverTable(RiverTable.neutral(v, 1));
+        form.header.read.valleySides = form.header.read.headHollows = form.header.read.confinedTerrainWrites = true;
+        return form;
+    }
+
+    /** A source on a slope. All nodes on one side of it, from 8 blocks on, have been worn down. */
+    private static StoredForm head(boolean worn) {
+        var plain = GateFixtures.flatForm(0, null, 0, 0, "bendAsymmetry", "1", "cliffBands", "1");
+        if (worn) {
+            for (var tile : plain.tiles) for (int i = 0; i < tile.flags.length; i++) {
+                int row = tile.tz * StoredForm.TILE + i / StoredForm.EDGE - StoredForm.APRON_LO;
+                if (row * GateFixtures.FLAT_SPACING >= AXIS + 8) tile.flags[i] |= StoredForm.WALL;
+            }
+        }
+        var line = new GateFixtures.Drawn().at(100, AXIS, 90, 1.5).to(900, AXIS, 90, 3, 8);
+        var v = GateFixtures.drawnVectors(plain, line);
+        var form = new StoredForm(plain.header, plain.tiles, v).withRiverTable(RiverTable.neutral(v, 1));
+        form.header.read.valleySides = form.header.read.headHollows = true;
+        return form;
+    }
+
     @Test void wallsChangeSidesAlongAStraightCourseAndObeyTurns() {
         assertTrue(ValleySides.exposure(0.4, 100, 42, true) > 0.9);
         assertTrue(ValleySides.exposure(-0.4, 100, 42, true) < -0.9);
-        try (var active = valley(true, 0, RiverTypes.POOL_RIFFLE);
-             var off = valley(false, 0, RiverTypes.POOL_RIFFLE)) {
+        for (boolean moving : new boolean[]{false, true}) try (
+                var active = valley(true, 0, RiverTypes.POOL_RIFFLE, moving);
+                var off = valley(false, 0, RiverTypes.POOL_RIFFLE, moving)) {
             double lowest = 0, highest = 0;
             for (int x = 200; x <= 800; x += 8) {
                 double left = read(active, x, AXIS - 17, 126).height;
@@ -69,7 +299,11 @@ class ValleySidesTest {
             double u = 12 / RiverSection.sideReach(active.rp, 10);
             double retained = (1 - u) * (1 - u) * (1 + u);
             assertTrue(lowest / retained < -4 && highest / retained > 4);
-            for (int z : new int[]{AXIS, AXIS + 4, AXIS + 32}) {
+            // The outermost wet column used to be four blocks from the axis.
+            int lastWet = moving ? (int) Math.ceil(RiverEdges.atArc(off, 0, 340, new BlockSample()).right()) - 1 : 4;
+            assertEquals(90, read(off, 440, AXIS + lastWet, 126).water);
+            assertTrue(Double.isNaN(read(off, 440, AXIS + lastWet + 1, 126).water));
+            for (int z : new int[]{AXIS, AXIS + lastWet, AXIS + 32}) {
                 var old = read(off, 440, z, 126);
                 var now = read(active, 440, z, 126);
                 assertEquals(old.water, now.water);
@@ -187,6 +421,33 @@ class ValleySidesTest {
             }
         }
         assertTrue(marked > 0);
+    }
+
+    @Test void theGroovesOfOneBankAreNotThoseOfTheOther() {
+        // One number drew both banks before. The right one keeps it, the left one has its own now.
+        for (int side : new int[]{1, -1}) {
+            int before = 0, after = 0, same = 0;
+            for (int x = 150; x < 850; x++) {
+                boolean old = groove(x, side, false), now = groove(x, side, true);
+                if (old) before++;
+                if (now) after++;
+                if (old && now) same++;
+            }
+            String found = "side " + side + ": " + before + " rows before, " + after + " now, " + same + " in both";
+            assertTrue(before > 20 && after > 20, found);
+            if (side > 0) assertTrue(same == before && same == after, found);
+            else assertTrue(same < before / 2, found);
+        }
+    }
+
+    private static boolean groove(int x, int side, boolean fresh) {
+        try (var reader = valley(true, 0, RiverTypes.POOL_RIFFLE)) {
+            reader.rp.gradedFills = fresh;
+            for (int d = 15; d <= 26; d++) {
+                if ((read(reader, x, AXIS + side * d, 125).columnClass & ColumnClass.GULLY) != 0) return true;
+            }
+            return false;
+        }
     }
 
     @Test void onlyHardShelvesWithTwoBlocksOfRoomKeepTheirTurf() {

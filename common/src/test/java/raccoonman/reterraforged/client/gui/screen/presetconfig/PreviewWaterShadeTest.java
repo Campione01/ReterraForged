@@ -11,11 +11,13 @@ import org.junit.jupiter.api.Test;
 
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.RealisticFluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelVectors;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.FilterMark;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ReadParameters;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.TileSource;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.WaterFootprint;
+import raccoonman.reterraforged.world.worldgen.surface.fluvial.LakeDivideTest;
 
 /**
  * Love's item 4: the preview drew every channel a pixel touched in full water colour, so at the usual zoom the small streams
@@ -30,6 +32,17 @@ class PreviewWaterShadeTest {
 	private static final float[] WIDTHS = { 1.0F, 6.0F, 30.0F };
 	private static final float[] ROWS = { -40.0F, 20.0F, 100.0F };
 	private static final int LAKE_I0 = 30, LAKE_J0 = 7, LAKE_SIDE = 6;
+
+	@Test
+	void theSingleBlockWaterTintAlsoUsesIncomingTerrainAtJoinedTips() {
+		try (var reader = new FluvialReader(LakeDivideTest.shore(63))) {
+			var island = new RealisticFluvialOverlay.Island(reader, -32, -32, 31, 31);
+			var shade = new PreviewWaterShade(List.of(island), () -> {}, cost -> {},
+				(x, z, level) -> FilterMark.Divide.on(z == 5 ? 99.75 : 100.25, level));
+			assertEquals(1.0F, shade.shade(1, 0, 5, 0, 5));
+			assertEquals(0.0F, shade.shade(1, 0, 14, 0, 14));
+		}
+	}
 
 	@Test
 	void theStrengthRuleFadesNarrowChannelsAndWidensBigOnes() {

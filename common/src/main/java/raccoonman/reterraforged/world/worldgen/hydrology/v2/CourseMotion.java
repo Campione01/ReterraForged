@@ -11,12 +11,13 @@ import static raccoonman.reterraforged.world.worldgen.hydrology.v2.CourseLine.*;
 
 /** A window owns its swept ground and its abandoned loops until its rounded course passes both banks and the other arms. */
 final class CourseMotion {
-    record Trace(CourseLog log, int[] swept, List<Planform.Cutoff> cuts, double[] widths, float[] left, float[] right,
-                 double[] bankArc) {
-        Trace(CourseLog log, int[] swept, List<Planform.Cutoff> cuts, double[] widths, float[] left, float[] right) {
-            this(log, swept, cuts, widths, left, right, null);
-        }
-    }
+    /**
+     * What a drawn course leaves for the stages after it.
+     *
+     * @param left  blocks of free ground beside the left bank at every drawn station up to the mouth
+     * @param right the same beside the right bank
+     */
+    record Trace(CourseLog log, int[] swept, List<Planform.Cutoff> cuts, double[] widths, float[] left, float[] right) {}
 
     Trace trace() {
         int[] swept = new int[land.swept.size];
@@ -24,7 +25,7 @@ final class CourseMotion {
         for (int key : land.swept.keys) if (key != 0) swept[q++] = key - 1;
         float[] left = new float[result.line[X].length], right = new float[left.length];
         for (int i = 0; i < left.length; i++) spare(i, station[i], left, right);
-        return new Trace(land.log, swept, result.cutoffs, result.relictWidths, left, right, bankArc);
+        return new Trace(land.log, swept, result.cutoffs, result.relictWidths, left, right);
     }
 
     private void spare(int i, int q, float[] left, float[] right) {

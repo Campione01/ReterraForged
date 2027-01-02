@@ -66,6 +66,18 @@ public final class RillPlanner {
 	@FunctionalInterface
 	public interface Survey {
 		Site at(int x, int z);
+
+		/** A negative answer rules out a wet river contact. The column may still be a path or a bank. */
+		default boolean mayHaveRiver(int x, int z) { return true; }
+
+		/** The same exclusions and water contacts, with the filtered terrain as the dry base. */
+		default Survey onGround(HydrologyInput.WornGround.Lane ground) {
+			return (x, z) -> {
+				Site site = this.at(x, z);
+				if (!site.eligible || site.wet()) return site;
+				return new Site((int) Math.floor(ground.height(x, z)), Site.NO_WATER, site.lake, site.stream, true);
+			};
+		}
 	}
 
 	/** Solid top and baseline water top in blocks. Negative lake and stream indexes denote absence. */
@@ -105,7 +117,7 @@ public final class RillPlanner {
 		int fromLake, int toLake, int toStream, int maximumDrop) {
 	}
 
-	/** Active area is geographic owned area in square blocks. Survey counts are calls into the supplied snapshot. */
+	/** Active area is geographic owned area in square blocks. A deferred river probe still counts as one survey. */
 	public record Metrics(int eligibleSources, int fittedSources, int requiredOutlets, int fittedOutlets,
 		int candidateChains, int fittedChains, int visibleOutlets, int visibleChains, double activeSampleArea,
 		int surveyedColumns, int searchStates, int cutBlocks, int maximumCut, boolean budgetExhausted) {
@@ -718,6 +730,7 @@ public final class RillPlanner {
 				ordinary = this.columns.size() - before;
 				if (this.overflow) this.endSearch();
 				else this.completeLakes(missing);
+				int branchStart = this.columns.size();
 				// A lake-only network or land too small for even one branch needs no branch search.
 				if (creeks && heads > 0 && CreekBranches.limit(land, this.input.spacing) >= CreekBranches.MIN) {
 					this.searchGrant(SOURCE_SEARCH);
@@ -729,6 +742,19 @@ public final class RillPlanner {
 					this.maximumCut = Math.max(this.maximumCut, branches.deepest);
 					this.budgetExhausted |= branches.refused.containsKey(CreekBranches.Refusal.BUDGET)
 						|| branches.refused.containsKey(CreekBranches.Refusal.SURVEY);
+					this.endSearch();
+				}
+				// The complete widths and all confluences are known. The two lake passes
+				// (before sources and, on older courses, before branches) own their levels.
+				var ground = this.input.wornGround;
+				if (creeks && ground != null && (ordinary != 0 || this.columns.size() > branchStart)) {
+					long scratch = BrookGrade.bytes(this.columns.size());
+					long fixed = this.coarseBytes + this.detailBytes + this.columnBytes + scratch;
+					long lane = addExact(ground.laneBytes(), RillLanes.POINT_BYTES);
+					int workers = BrookGrade.workers(this.lanes, fixed, lane);
+					this.searchGrant(addExact(scratch, multiplyExact(workers, lane)));
+					BrookGrade.fit(this.columns, before, before + ordinary, branchStart, this.survey, this.input.control,
+						this.input.blockBase, ground, this.lanes, workers);
 					this.endSearch();
 				}
 			}
@@ -995,14 +1021,17 @@ public final class RillPlanner {
 			for (int from = 0, routes; from < count; from += routes) {
 				int first = from;
 				routes = Math.min(this.window(), count - first);
-				this.ahead(routes, i -> this.work[first + i], Planner::fitTarn);
+				// Distance order is shortest first. Start the longer searches first on workers,
+				// then take the same window back in the original order for budgets and ownership.
+				int last = first + routes - 1;
+				this.ahead(routes, i -> this.work[last - i], Planner::fitTarn);
 				for (int i = 0; i < routes; i++) {
 					this.input.control.check();
 					if (this.spent()) {
 						if (this.overflowReport != null) this.overflowReport.untried = count - first - i;
 						return;
 					}
-					if (!this.taken(i)) {
+					if (!this.taken(routes - 1 - i)) {
 						this.searchGrant(TarnSpillway.searchBytes(this.input.spacing));
 						this.fitTarn(this.work[first + i]);
 					}
@@ -1845,7 +1874,7 @@ public final class RillPlanner {
 			int x0 = (int) Math.floor(end.anchor.x), z0 = (int) Math.floor(end.anchor.z);
 			for (int x = x0 - end.radius; x <= x0 + end.radius && !this.stopped; x++) {
 				for (int z = z0 - end.radius; z <= z0 + end.radius; z++) {
-					if (!end.near(x, z) || !end.matches(this.sample(x, z))) continue;
+					if (!end.near(x, z) || !end.matches(this.sample(x, z, end.lake < 0))) continue;
 					this.receiverFound = true;
 					Cell cell = this.cell(x, z);
 					if (cell.projection.station < this.route.guide.length - end.radius - 2) continue;
@@ -1998,8 +2027,9 @@ public final class RillPlanner {
 		}
 
 		private Site springBank(Cell source, int direction) {
-			int id = this.samples.id(key(source.x + DX[direction], source.z + DZ[direction]));
-			Site bank = id < 0 ? null : this.samples.sites[id];
+			int x = source.x + DX[direction], z = source.z + DZ[direction];
+			int id = this.samples.id(key(x, z));
+			Site bank = id < 0 ? null : this.site(id, x, z);
 			return bank != null && bank.eligible && !bank.wet() ? bank : source.site;
 		}
 
@@ -2023,23 +2053,35 @@ public final class RillPlanner {
 				id = samples.count - 1;
 			}
 			Cell cell = samples.cells[id];
-			if (cell == null) samples.cells[id] = cell = new Cell(x, z, samples.sites[id], route.guide.project(x, z), id);
+			if (cell == null) samples.cells[id] = cell = new Cell(x, z, this.site(id, x, z), route.guide.project(x, z), id);
 			return cell;
 		}
 
 		private Site sample(int x, int z) {
+			return this.sample(x, z, false);
+		}
+
+		private Site sample(int x, int z, boolean riverOnly) {
 			long key = key(x, z);
 			int old = samples.id(key);
-			if (old >= 0) return samples.sites[old];
+			if (old >= 0) return riverOnly && samples.sites[old] == null ? UNAVAILABLE : this.site(old, x, z);
 			if (this.stopped || this.samples.count >= MAX_ROUTE_SURVEYS || this.planner.surveyedColumns >= MAX_DOMAIN_SURVEYS) {
 				this.stop();
 				return UNAVAILABLE;
 			}
 			this.planner.surveyedColumns++;
+			// Keep the original ordinal and both budgets. Only the receiver search can reject a dry
+			// position sight unseen. A later route, bank or spring question needs its real ground.
+			int id = this.samples.count;
+			this.samples.put(key, null);
+			if (riverOnly && !this.planner.survey.mayHaveRiver(x, z)) return UNAVAILABLE;
+			return this.site(id, x, z);
+		}
+
+		private Site site(int id, int x, int z) {
+			if (this.samples.sites[id] != null) return this.samples.sites[id];
 			Site site = this.planner.survey.at(x, z);
-			if (site == null) site = UNAVAILABLE;
-			this.samples.put(key, site);
-			return site;
+			return this.samples.sites[id] = site == null ? UNAVAILABLE : site;
 		}
 
 		private void stop() {

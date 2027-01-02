@@ -7,11 +7,13 @@ import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Objects;
 
 import net.minecraft.world.level.biome.Biome;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.biome.type.BiomeType;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.Terrain;
+import raccoonman.reterraforged.world.worldgen.cell.terrain.ConeTerrain;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.fakewater.FakeWaterBiomeTarget;
 import raccoonman.reterraforged.world.worldgen.densityfunction.CellSampler;
 import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan;
@@ -207,7 +209,10 @@ final class PackedTile extends Tile {
 				scratch.terrainRegionId = decimal(row, head, column, TERRAIN_REGION_ID);
 				scratch.terrainRegionCenterX = decimal(row, head, column, TERRAIN_REGION_CENTER_X);
 				scratch.terrainRegionCenterZ = decimal(row, head, column, TERRAIN_REGION_CENTER_Z);
-				scratch.fluvialWetland = (value(row, head, column, FLUVIAL_FLAGS) & WETLAND) != 0;
+				int flags = value(row, head, column, FLUVIAL_FLAGS);
+				scratch.fluvialWetland = (flags & WETLAND) != 0;
+				scratch.fluvialLandform = (byte) (flags >> LANDFORM_SHIFT);
+				if (scratch.terrain instanceof ConeTerrain) scratch.temperature = decimal(row, head, column, TEMPERATURE);
 			}
 			case WARMTH -> scratch.regionTemperature = decimal(row, head, column, REGION_TEMPERATURE);
 			// These three work out the fake water biome from height and terrain first.
@@ -324,6 +329,19 @@ final class PackedTile extends Tile {
 		return name == null ? 0 : name.ordinal() + 1;
 	}
 
+	static int rowScratchBytes(int chunks) {
+		// Both dictionaries span the whole tile. Terrain starts at zero, facts reserve zero for null.
+		long columns = (long) chunks * chunks * COLUMNS;
+		int terrain = Long.SIZE - Long.numberOfLeadingZeros(columns - 1);
+		int fact = Long.SIZE - Long.numberOfLeadingZeros(3 * columns);
+		int biome = Integer.SIZE - Integer.numberOfLeadingZeros(BIOMES.length);
+		int fakeWater = GROWTH_SHIFT + Byte.SIZE;
+		int flags = SURFACE_SHIFT + Byte.SIZE;
+		int columnBits = (VALUES - 7) * Integer.SIZE + terrain + 3 * fact + biome + fakeWater + flags;
+		// Each 256-column chunk ends on a word boundary. Keep both trailing words written by endRow.
+		return chunks * (HEAD_BYTES + columnBits * (COLUMNS / Byte.SIZE)) + 2 * Long.BYTES;
+	}
+
 	/** Builds one row of chunks after the other. */
 	private static final class Packer {
 		final List<Terrain> terrains = new ArrayList<>();
@@ -343,8 +361,7 @@ final class PackedTile extends Tile {
 
 		Packer(int chunks) {
 			this.chunks = chunks;
-			// Room for the case that nothing gets smaller, and for the bytes after the last bits that value() reads with them.
-			this.row = new byte[chunks * (HEAD_BYTES + VALUES * COLUMNS * Integer.BYTES) + 2 * Long.BYTES];
+			this.row = new byte[rowScratchBytes(chunks)];
 		}
 
 		void take(int column, Cell cell) {
@@ -397,9 +414,9 @@ final class PackedTile extends Tile {
 
 		/** Null is a terrain like any other. */
 		private int terrain(Terrain terrain) {
-			if (this.terrain >= 0 && this.terrains.get(this.terrain) == terrain) return this.terrain;
+			if (this.terrain >= 0 && Objects.equals(this.terrains.get(this.terrain), terrain)) return this.terrain;
 			for (int i = 0; i < this.terrains.size(); i++) {
-				if (this.terrains.get(i) == terrain) return this.terrain = i;
+				if (Objects.equals(this.terrains.get(i), terrain)) return this.terrain = i;
 			}
 			this.terrains.add(terrain);
 			return this.terrain = this.terrains.size() - 1;

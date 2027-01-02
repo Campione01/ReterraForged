@@ -10,6 +10,32 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class RiverCoastTest {
     @Test
+    void theTileSeesTheSamePlumeAndWaterMarginAcrossCellCornersAndOwners() {
+        var flat = GateFixtures.flatForm(0, null, 0, 0, "riverSurface", "1");
+        double sea = flat.header.seaLevel;
+        var v = GateFixtures.drawnVectors(flat, new GateFixtures.Drawn().at(100, 400, sea, 24).to(400, 400, sea, 24, 10));
+        var form = new StoredForm(flat.header, flat.tiles, v).withRiverTable(RiverTable.neutral(v, 1));
+        var delta = new DeltaColumns.Builder();
+        delta.put(-1, -1, DeltaColumns.encode(DeltaColumns.OPEN, -3), 0);
+        delta.put(15, 0, DeltaColumns.encode(DeltaColumns.ARM, -1), 11);
+        delta.put(16, 16, DeltaColumns.encode(DeltaColumns.ARM, -1), 12);
+        delta.put(415, 400, DeltaColumns.encode(DeltaColumns.LAND, -2), 0);
+        var tile = new TileChannels(1);
+        try (var water = new FluvialReader(form.withDeltas(delta.from(400, 400).build(), form.tiles));
+             var plain = new FluvialReader(form)) {
+            for (var reader : new FluvialReader[]{water, plain, water}) {
+                for (int origin : new int[]{-16, 0, 16, 400}) {
+                    for (int i = 0; i < 256; i++) {
+                        int x = origin + i % 16, z = origin + i / 16;
+                        assertEquals(RiverCoast.wide(reader, x, z), (tile.coast(i, reader, x, z, false) & RiverCoast.WIDE_WATER) != 0);
+                        assertEquals(RiverCoast.zone(reader, x, z), tile.coast(i, reader, x, z, true));
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     void seaLevelAloneCannotTurnAnInlandPlainIntoAMouth() {
         var flat = GateFixtures.flatForm(0, null, 0, 0, "riverSurface", "1");
         double sea = flat.header.seaLevel;

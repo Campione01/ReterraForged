@@ -83,9 +83,8 @@ class FullModeWorkspaceTest {
 			var value = FullModeWorkspace.bound(graph, lattice, 4321, 0, layout, 1L << 20, false, false);
 			assertEquals(resident + 4321, value.first());
 			assertEquals(value.flow().working(), value.working());
-			// The two ends of the frame are in tile -1 and 64 after shore expansion.
 			// The coast keeps the masks of 64 tiles, here of 32 blocks, for the courses of the rivers.
-			long light = HybridPublication.workspaceBytes(Math.ceilDiv(66 * 66, 64)) + 21_376;
+			long light = HybridPublication.workspaceBytes() + 21_376;
 			long body = Integer.MAX_VALUE - 44L * graph.leaves() - 60;
 			long consumed = PublicationColumns.storageBound(graph.owned());
 			long merge = PublicationColumns.mergeBound(graph.owned(), body);
@@ -151,8 +150,7 @@ class FullModeWorkspaceTest {
 			var ordinary = FullModeWorkspace.project(input, grown, limits, demand, fixed);
 			long exact = Math.min(limits.columnLimit(), Math.ceilDiv(2L * demand.active(), 3));
 			long added = Math.min(exact, limits.columnLimit() - exact);
-			int words = HybridPublication.ShoreGrid.enclosing(NativeAdaptiveDrainage.frame(grown, limits), 8, 128).words();
-			long extra = HybridPublication.workspaceBytes(words) + 283_648 + PublicationColumns.storageBound(exact)
+			long extra = HybridPublication.workspaceBytes() + 283_648 + PublicationColumns.storageBound(exact)
 				+ PublicationColumns.mergeBound(exact + added, 71 * exact + 47 * added);
 			long pages = 3073 + Math.min(exact, Math.ceilDiv(demand.active(), 1024L));
 			assertEquals(extra + pages * BlockCompositionAssembly.Lease.array(8L * 256),

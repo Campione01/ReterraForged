@@ -12,11 +12,13 @@ import net.minecraft.core.HolderGetter;
 import raccoonman.reterraforged.data.worldgen.preset.PresetNoiseData;
 import raccoonman.reterraforged.data.worldgen.preset.PresetTerrainTypeNoise;
 import raccoonman.reterraforged.data.worldgen.preset.settings.TerrainSettings;
+import raccoonman.reterraforged.data.worldgen.preset.settings.WorldRules;
 import raccoonman.reterraforged.world.worldgen.cell.CellPopulator;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.RegionConfig;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.Populators;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.Terrain;
+import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainDetail;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.RegionalMountainPopulator;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.RegionalMountainPopulator.Region;
@@ -35,32 +37,46 @@ public class TerrainProvider {
 	 * @param volcanoes where the volcanoes stand, {@code WorldRules.CENTRED_VOLCANOES}, or null in a world without that rule
 	 */
     public static List<CellPopulator> generateTerrain(Seed seed, TerrainSettings settings, RegionConfig config, Levels levels, HolderGetter<Noise> noiseLookup, boolean scaledMixtures, @Nullable VolcanoPopulator.Placement volcanoes) {
+        return generateTerrain(seed, settings, config, levels, noiseLookup, scaledMixtures, volcanoes, false);
+    }
+
+    public static List<CellPopulator> generateTerrain(Seed seed, TerrainSettings settings, RegionConfig config, Levels levels,
+            HolderGetter<Noise> noiseLookup, boolean scaledMixtures, @Nullable VolcanoPopulator.Placement volcanoes, boolean detail) {
+        return generateTerrain(seed, settings, config, levels, noiseLookup, scaledMixtures, volcanoes, detail, WorldRules.ORIGINAL);
+    }
+
+    public static List<CellPopulator> generateTerrain(Seed seed, TerrainSettings settings, RegionConfig config, Levels levels,
+            HolderGetter<Noise> noiseLookup, boolean scaledMixtures, @Nullable VolcanoPopulator.Placement volcanoes,
+            boolean detail, int rules) {
     	TerrainSettings.General general = settings.general;
     	float verticalScale = general.globalVerticalScale;
     	boolean fancyMountains = general.fancyMountains;
     	boolean legacyMountainScaling = general.legacyMountainScaling;
     	Seed terrainSeed = seed.offset(general.terrainSeedOffset);
+        float global = general.globalHorizontalScale;
+        var hills = TerrainDetail.of(detail, global, settings.hills.horizontalScale);
+        var badlands = TerrainDetail.of(detail, global, settings.badlands.horizontalScale);
     	
     	Noise ground = PresetNoiseData.getNoise(noiseLookup, PresetTerrainTypeNoise.GROUND);
     	
     	List<TerrainPopulator> mixable = new ArrayList<>();
-    	mixable.add(Populators.makeSteppe(terrainSeed, ground, settings.steppe));
-    	mixable.add(Populators.makePlains(terrainSeed, ground, settings.plains, verticalScale));
-        mixable.add(Populators.makeDales(terrainSeed, ground, settings.dales));
-        mixable.add(Populators.makeHills1(terrainSeed, ground, settings.hills, verticalScale));
-        mixable.add(Populators.makeHills2(terrainSeed, ground, settings.hills, verticalScale));
-        mixable.add(Populators.makeTorridonian(terrainSeed, ground, settings.torridonian));
+        mixable.add(Populators.makeSteppe(terrainSeed, ground, settings.steppe, TerrainDetail.of(detail, global, settings.steppe.horizontalScale)));
+        mixable.add(Populators.makePlains(terrainSeed, ground, settings.plains, verticalScale, TerrainDetail.of(detail, global, settings.plains.horizontalScale)));
+        mixable.add(Populators.makeDales(terrainSeed, ground, settings.dales, TerrainDetail.of(detail, global, settings.dales.horizontalScale)));
+        mixable.add(Populators.makeHills1(terrainSeed, ground, settings.hills, verticalScale, hills));
+        mixable.add(Populators.makeHills2(terrainSeed, ground, settings.hills, verticalScale, hills));
+        mixable.add(Populators.makeTorridonian(terrainSeed, ground, settings.torridonian, TerrainDetail.of(detail, global, settings.torridonian.horizontalScale)));
         mixable.add(Populators.makePlateau(terrainSeed, ground, settings.plateau, verticalScale));
-        mixable.add(Populators.makeBadlands(terrainSeed, ground, settings.badlands));
+        mixable.add(Populators.makeBadlands(terrainSeed, ground, settings.badlands, badlands));
     	mixable = mixable.stream().filter((populator) -> {
     		return populator.weight() > 0.0F;
     	}).toList();
         
         List<CellPopulator> unmixable = new ArrayList<>();
-        unmixable.add(Populators.makeBadlands(terrainSeed, ground, settings.badlands));
+        unmixable.add(Populators.makeBadlands(terrainSeed, ground, settings.badlands, badlands));
 		Collections.addAll(unmixable, Populators.mountainProfiles(terrainSeed, ground, settings.mountains, verticalScale,
-			fancyMountains, legacyMountainScaling, 0.65F));
-        unmixable.add(new VolcanoPopulator(terrainSeed, config, levels, settings.volcano, volcanoes));
+			fancyMountains, legacyMountainScaling, 0.65F, TerrainDetail.of(detail, global, settings.mountains.horizontalScale)));
+        unmixable.add(VolcanoPopulator.make(terrainSeed, config, levels, settings.volcano, volcanoes, detail, rules));
 
         List<TerrainPopulator> mixed = combine(mixable, (t1, t2) -> {
 			return combine(t1, t2, terrainSeed, levels, config.scale() / 2, scaledMixtures);
@@ -75,14 +91,20 @@ public class TerrainProvider {
     
 	/** Additional profiles use an independent seed. The original recipes still set weights and shuffle order. */
 	public static List<Region> mountainRegions(List<CellPopulator> recipes, Seed seed, TerrainSettings settings, Noise ground) {
+		return mountainRegions(recipes, seed, settings, ground, false);
+	}
+
+	public static List<Region> mountainRegions(List<CellPopulator> recipes, Seed seed, TerrainSettings settings, Noise ground, boolean detail) {
 		var general = settings.general;
 		float variation = Math.clamp(general.regionalMountainVariation, 0.0F, 1.0F);
 		if (!general.extendedRelief || variation == 0.0F) return List.of();
 		var extra = seed.offset(general.terrainSeedOffset + 713);
+		// Regional variation alone must not turn on new detail.
+		var bands = TerrainDetail.of(detail, general.globalHorizontalScale, settings.mountains.horizontalScale);
 		var low = Populators.mountainProfiles(extra, ground, RegionalMountainPopulator.profile(settings.mountains, -variation),
-			general.globalVerticalScale, general.fancyMountains, general.legacyMountainScaling, 0.65F + 0.20F * variation);
+			general.globalVerticalScale, general.fancyMountains, general.legacyMountainScaling, 0.65F + 0.20F * variation, bands);
 		var high = Populators.mountainProfiles(extra, ground, RegionalMountainPopulator.profile(settings.mountains, variation),
-			general.globalVerticalScale, general.fancyMountains, general.legacyMountainScaling, 0.65F - 0.25F * variation);
+			general.globalVerticalScale, general.fancyMountains, general.legacyMountainScaling, 0.65F - 0.25F * variation, bands);
 		var regions = new ArrayList<Region>(low.length);
 		for (var node : recipes) {
 			if (node instanceof TerrainPopulator center) {

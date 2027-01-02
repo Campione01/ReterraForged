@@ -24,15 +24,15 @@ class PublicationHandoverTest {
         var form = HydrologySolver.solveForPublication(published.input);
         assertEquals(whole.result.contentHash, form.result.contentHash);
         var packed = List.of("pack columns");
-        assertEquals(Map.of("network", List.of(), "belt planing", List.of(), "stored form", List.of(), "shore", packed, "finish", packed), kept.missing);
+        assertEquals(Map.of("network", List.of(), "belt planing", List.of(), "stored form", List.of(), "packed", packed, "finish", packed), kept.missing);
         var routes = List.of("flow work");
         var layout = List.of("flow work", "flow routes", "last drop");
         var written = List.of("flow work", "flow routes", "last drop", "pack columns");
         var settled = List.of("flow work", "flow routes", "last drop", "runoff", "layers", "pack columns");
-        assertEquals(Map.of("network", routes, "belt planing", routes, "stored form", layout, "shore", written, "finish", settled), published.missing);
+        assertEquals(Map.of("network", routes, "belt planing", routes, "stored form", layout, "packed", written, "finish", settled), published.missing);
         // What a step no longer holds has left the ledger with it.
         for (String step : kept.layers.keySet()) assertTrue(published.layers.get(step) < kept.layers.get(step), step);
-        assertTrue(published.layers.get("finish") + 4L * form.state.lattice.size < published.layers.get("shore"), "the opening cover and layers");
+        assertTrue(published.layers.get("finish") + 4L * form.state.lattice.size < published.layers.get("packed"), "the opening cover and layers");
         assertNull(form.solve.routing.stack);
         assertArrayEquals(whole.solve.routing.receiver, form.solve.routing.receiver);
         assertArrayEquals(whole.solve.routing.area, form.solve.routing.area);
@@ -48,7 +48,7 @@ class PublicationHandoverTest {
     @Test void nothingOfTheGraphIsLeftForTheSurvey() {
         var graph = new TreeMap<String, WeakReference<Object>>();
         var run = new DriverLoanTest.Preparation(false, 16, false) {
-            @Override void atShore() {
+            @Override void atPack() {
                 graph.put("flow", new WeakReference<>(flow));
                 graph.put("columns", new WeakReference<>(flow.data));
                 graph.put("layout", new WeakReference<>(flow.mesh));
@@ -144,7 +144,7 @@ class PublicationHandoverTest {
             if (fraction == 0 && (stage.equals("network") || stage.equals("belt planing") || stage.equals("stored form"))) look(stage);
         }
 
-        @Override void atShore() { look("shore"); }
+        @Override void atPack() { look("packed"); }
 
         @Override BlockFacts finish() {
             look("finish");

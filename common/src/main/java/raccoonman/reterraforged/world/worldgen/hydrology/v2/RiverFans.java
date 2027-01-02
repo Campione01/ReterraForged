@@ -157,6 +157,7 @@ public final class RiverFans {
         if (solved.upliftTouched != null) {
             for (int i = report.next(0); i >= 0; i = report.next(i + 1)) solved.upliftTouched[i] = true;
         }
+        PublicationProgress.report(in.control, PublicationProgress.Step.FANS, 1, 2);
         ErosionSolver.routeAfterBelt(solved, p, in, pitCheck);
     }
 

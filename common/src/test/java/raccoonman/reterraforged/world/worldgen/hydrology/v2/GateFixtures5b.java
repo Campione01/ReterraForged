@@ -1083,8 +1083,8 @@ final class GateFixtures5b {
     }
 
     /**
-     * The keep margin where a re-flooded lake has more than lakeMaxArms arms and is trimmed: a plus-shaped lake (centre 3 x 3,
-     * four arms 3 wide and 11 long, 141 nodes at spacing 12: larger than starFillMaxArea, under the shallow-lake area), level
+     * The keep margin where a re-flooded lake has more than lakeMaxArms arms and is trimmed: a plus-shaped lake (centre 5 x 5,
+     * four arms 5 wide and 11 long, 245 nodes at spacing 12: larger than starFillMaxArea, under the shallow-lake area), level
      * 150, its deepest node 7.6 deep, arms 3 deep, the west arm 2 deep. Its outlet at the east end is cut by 0.1, so the
      * update re-floods it at 149.9 (deepest 7.5, under lakeMinDepth 8, over 8 less 10 %) and trims its shallowest arm. With
      * margin 0.1 the trimmed lake stays a lake (centre and east tip lake, west tip filled); with margin 0 it is filled whole.
@@ -1097,6 +1097,8 @@ final class GateFixtures5b {
         int[] lakeNodes = new int[2];
         int n = 41;
         int c0 = 20;
+        // Each arm has 7 rows of 5 beyond half the radius, enough to count in the trim.
+        int radius = 13;
         for (int c = 0; c < 2; c++) {
             ErosionParameters p = ErosionParameters.builder().set("lakeKeepMargin", Double.toString(margins[c])).build();
             Lattice lat = new Lattice(n, n, 12.0);
@@ -1111,26 +1113,27 @@ final class GateFixtures5b {
             boolean[] plus = new boolean[lat.size];
             for (int z = 0; z < n; z++) {
                 for (int x = 0; x < n; x++) {
-                    boolean centre = Math.abs(x - c0) <= 1 && Math.abs(z - c0) <= 1;
-                    boolean armX = Math.abs(z - c0) <= 1 && x >= c0 - 12 && x <= c0 + 12;
-                    boolean armZ = Math.abs(x - c0) <= 1 && z >= c0 - 12 && z <= c0 + 12;
+                    boolean centre = Math.abs(x - c0) <= 2 && Math.abs(z - c0) <= 2;
+                    boolean armX = Math.abs(z - c0) <= 2 && Math.abs(x - c0) <= radius;
+                    boolean armZ = Math.abs(x - c0) <= 2 && Math.abs(z - c0) <= radius;
                     if (!centre && !armX && !armZ) continue;
                     int i = z * n + x;
                     plus[i] = true;
-                    z0[i] = centre ? 146f : x < c0 - 1 ? 148f : 147f;
+                    z0[i] = centre ? 146f : x < c0 - 2 ? 148f : 147f;
                 }
             }
             z0[c0 * n + c0] = 142.4f;
-            int outlet = c0 * n + c0 + 13;
+            int exitX = c0 + radius + 1;
+            int outlet = c0 * n + exitX;
             z0[outlet] = 149.95f;
-            for (int x = c0 + 14; x < n; x++) z0[c0 * n + x] = 140f - (x - c0 - 14);
+            for (int x = exitX + 1; x < n; x++) z0[c0 * n + x] = 140f - (x - exitX - 1);
             ErosionState st = new ErosionState(lat, z0, land, k, rain, 63.0);
             int id = st.addLake(150f, outlet);
             for (int i = 0; i < lat.size; i++) {
                 if (!plus[i]) continue;
                 st.flags[i] |= NodeFlags.LAKE;
                 st.lakeId.set(i, id);
-                st.z[i] = 150f + (Math.abs(i % n - (c0 + 13)) + Math.abs(i / n - c0)) * 1e-4f;
+                st.z[i] = 150f + (Math.abs(i % n - exitX) + Math.abs(i / n - c0)) * 1e-4f;
             }
             st.flags[outlet] |= NodeFlags.LAKE_OUTLET;
             st.initSlopeLimits(p);
@@ -1138,10 +1141,10 @@ final class GateFixtures5b {
             new LakeEvolution(lat).update(st, p);
             for (int i = 0; i < lat.size; i++) if (plus[i] && (st.flags[i] & NodeFlags.LAKE) != 0) lakeNodes[c]++;
             centreLake[c] = (st.flags[c0 * n + c0] & NodeFlags.LAKE) != 0;
-            eastLake[c] = (st.flags[c0 * n + c0 + 12] & NodeFlags.LAKE) != 0;
-            westFilled[c] = (st.flags[c0 * n + c0 - 12] & NodeFlags.FILLED) != 0;
+            eastLake[c] = (st.flags[c0 * n + c0 + radius] & NodeFlags.LAKE) != 0;
+            westFilled[c] = (st.flags[c0 * n + c0 - radius] & NodeFlags.FILLED) != 0;
         }
-        boolean ok = centreLake[0] && eastLake[0] && westFilled[0] && lakeNodes[0] > 0 && lakeNodes[0] < 141
+        boolean ok = centreLake[0] && eastLake[0] && westFilled[0] && lakeNodes[0] > 0 && lakeNodes[0] < 245
             && !centreLake[1] && lakeNodes[1] == 0;
         report("5b lake keep margin, star lake: a re-flooded lake with 4 arms 7.5 deep (lakeMinDepth 8) is trimmed to 3 and kept by margin 0.1; margin 0 fills it",
             ok, String.format(java.util.Locale.ROOT, "margin 0.1: %d lake nodes, centre lake %b, east tip lake %b, west tip filled %b; margin 0: %d lake nodes, centre lake %b",

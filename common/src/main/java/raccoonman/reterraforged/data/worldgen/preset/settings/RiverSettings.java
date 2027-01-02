@@ -28,10 +28,16 @@ public class RiverSettings {
 	public static final Codec<RiverSettings> CODEC = RecordCodecBuilder.create(instance -> instance.group(
 		BASE_CODEC.forGetter(settings -> settings),
 		HYDROLOGY_MODE.forGetter((o) -> o.hydrologyMode),
-		RILLS_ENABLED.forGetter((o) -> o.rillsEnabled)
-	).apply(instance, (settings, mode, rillsEnabled) -> {
+		RILLS_ENABLED.forGetter((o) -> o.rillsEnabled),
+		WaterfallSettings.FIELD.forGetter(o -> o.waterfalls),
+		PresetCodecs.offByDefault("flowPushesSwimmers").forGetter(o -> o.flowPushesSwimmers),
+		PresetCodecs.offByDefault("quietFlowParticles").forGetter(o -> o.quietFlowParticles)
+	).apply(instance, (settings, mode, rillsEnabled, waterfalls, flowPushesSwimmers, quietFlowParticles) -> {
 		settings.hydrologyMode = mode;
 		settings.rillsEnabled = rillsEnabled;
+		settings.waterfalls = waterfalls;
+		settings.flowPushesSwimmers = flowPushesSwimmers;
+		settings.quietFlowParticles = quietFlowParticles;
 		return settings;
 	}));
 	
@@ -43,6 +49,9 @@ public class RiverSettings {
     public Wetland wetlands;
     public HydrologyMode hydrologyMode;
     public boolean rillsEnabled = true;
+    public WaterfallSettings waterfalls = new WaterfallSettings();
+    public boolean flowPushesSwimmers;
+    public boolean quietFlowParticles;
     
     public RiverSettings(int seedOffset, int riverCount, River mainRivers, River branchRivers, Lake lakes, Wetland wetlands) {
         this(seedOffset, riverCount, mainRivers, branchRivers, lakes, wetlands, HydrologyMode.FLAT);
@@ -61,6 +70,9 @@ public class RiverSettings {
     public RiverSettings copy() {
         var copy = new RiverSettings(this.seedOffset, this.riverCount, this.mainRivers.copy(), this.branchRivers.copy(), this.lakes.copy(), this.wetlands.copy(), this.hydrologyMode);
         copy.rillsEnabled = this.rillsEnabled;
+        copy.waterfalls = this.waterfalls.copy();
+        copy.flowPushesSwimmers = this.flowPushesSwimmers;
+        copy.quietFlowParticles = this.quietFlowParticles;
         return copy;
     }
 

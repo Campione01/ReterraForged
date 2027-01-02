@@ -47,8 +47,146 @@ import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
+import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.RealisticFluvialOverlay;
+import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockSample;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.LakeShoreTest;
+import raccoonman.reterraforged.world.worldgen.surface.fluvial.LakeDivideTest;
 
 class FluvialStructureFootprintTest {
+	/** A view compiled before the footprint or scratch methods existed. */
+	private static final class OldView implements FluvialOverlay {
+		private final FluvialOverlay owner;
+		private int marks, compositions;
+
+		OldView(FluvialReader reader) {
+			var island = new RealisticFluvialOverlay.Island(reader, -32, -32, 31, 31);
+			this.owner = new RealisticFluvialOverlay(List.of(island), 256);
+		}
+
+		@Override public boolean owns(float x, float z) {
+			return this.owner.owns(x, z);
+		}
+
+		@Override public void mark(Cell cell, float x, float z) {
+			this.marks++;
+			this.owner.mark(cell, x, z);
+		}
+
+		@Override public boolean compose(Cell cell, float x, float z) {
+			this.compositions++;
+			return this.owner.compose(cell, x, z);
+		}
+	}
+
+	@Test
+	void anOldViewRejectsTheFloodedNotchAndOnlyMarksDistantRoads() {
+		TestContexts.bootstrapMinecraft();
+		try (var reader = new FluvialReader(LakeDivideTest.shore(63))) {
+			var view = new OldView(reader);
+			var cell = new Cell();
+			var scratch = view.newScratch();
+			assertFalse(FluvialStructureFootprint.overlaps(view, new BoundingBox(-8, 100, -12, 0, 101, -12),
+				cell, scratch, false, (c, x, z) -> { throw new AssertionError("distant road read terrain"); }));
+			assertEquals(9, view.marks);
+			assertEquals(0, view.compositions);
+			assertTrue(FluvialStructureFootprint.overlaps(view, new BoundingBox(-8, 100, 5, 0, 101, 5),
+				cell, scratch, false, (c, x, z) -> c.height = (x == 0 ? 100F : 101F) / 256));
+			assertEquals(FluvialLandform.LAKE, cell.fluvialLandform);
+			assertEquals(100F / 256, cell.fluvialWaterLevel);
+		}
+	}
+
+	@Test
+	void anOldViewDecidesTheTipOnIncomingGround() {
+		TestContexts.bootstrapMinecraft();
+		try (var reader = new FluvialReader(LakeDivideTest.shore(63))) {
+			var view = new OldView(reader);
+			var cell = new Cell();
+			var tip = new BoundingBox(0, 100, 5, 0, 101, 5);
+			for (float height : new float[]{100.25F, 100}) {
+				assertEquals(height == 100, FluvialStructureFootprint.overlaps(view, tip, cell, view.newScratch(),
+					false, (c, x, z) -> c.height = height / 256));
+			}
+			assertEquals(2, view.compositions);
+		}
+	}
+
+	@Test
+	void theCertificateOfTheOlderShoreSearchHasNoWordOverTheGround() {
+		TestContexts.bootstrapMinecraft();
+		try (var reader = new FluvialReader(LakeShoreTest.certifiedNotch())) {
+			var island = new RealisticFluvialOverlay.Island(reader, -32, -32, 31, 31);
+			var lake = new RealisticFluvialOverlay(List.of(island), 256);
+			var cell = new Cell();
+			var scratch = lake.newScratch();
+			var placed = new BlockSample();
+			for (float height : new float[]{101, 99.75F}) {
+				reader.sampleForPlacement(0, 5, height, placed, false, RillPlan.EMPTY);
+				assertEquals(height < 100, Double.isFinite(placed.water));
+				assertEquals(height < 100, FluvialStructureFootprint.overlaps(lake, new BoundingBox(-8, 100, 5, 0, 101, 5),
+					cell, scratch, false, (c, x, z) -> c.height = (x == 0 ? height : 101F) / 256));
+			}
+		}
+	}
+
+	@Test
+	void aRoadFollowsTheGroundWhereItAdvancesAndWhereItHoldsTheLakeBack() {
+		TestContexts.bootstrapMinecraft();
+		try (var reader = new FluvialReader(LakeShoreTest.movingShore())) {
+			var island = new RealisticFluvialOverlay.Island(reader, 0, 0, 1151, 1151);
+			var lake = new RealisticFluvialOverlay(List.of(island), 256);
+			var cell = new Cell();
+			var scratch = lake.newScratch();
+			var placed = new BlockSample();
+			int advanced = 0, retreated = 0, unasked = 0;
+			for (int z = 552; z <= 588; z++) {
+				for (int x = 192; x < 448; x++) {
+					// The lattice alone would end the lake at 569.
+					float ground = (float) (105.375 + 0.1 * (z - 569 - 5 * Math.sin(x / 17.0)));
+					reader.sampleForPlacement(x, z, ground, placed, false, RillPlan.EMPTY);
+					boolean wet = placed.landform == BlockSample.LAKE;
+					boolean[] asked = {false};
+					boolean veto = FluvialStructureFootprint.overlaps(lake, new BoundingBox(x, 100, z, x, 101, z),
+						cell, scratch, false, (c, bx, bz) -> {
+							asked[0] = true;
+							c.height = ground / 256;
+						});
+					assertEquals(wet, veto, x + "," + z);
+					if (wet && z > 571) advanced++;
+					if (!wet && z < 567) retreated++;
+					if (!asked[0]) unasked++;
+				}
+			}
+			assertTrue(advanced > 50 && retreated > 50 && unasked > 50, advanced + " / " + retreated + " / " + unasked);
+		}
+	}
+
+	@Test
+	void aRoadMayEndOnTheHighDivideButNotOnTheLakeAtEqualHeight() {
+		TestContexts.bootstrapMinecraft();
+		try (var reader = new FluvialReader(LakeDivideTest.shore(63))) {
+			var island = new RealisticFluvialOverlay.Island(reader, -32, -32, 31, 31);
+			var lake = new RealisticFluvialOverlay(List.of(island), 256);
+			var road = new BoundingBox(-8, 100, 4, 0, 101, 5);
+			Cell sample = new Cell();
+			var scratch = lake.newScratch();
+			assertFalse(FluvialStructureFootprint.overlaps(lake, road, sample, scratch, false, (c, x, z) -> c.height = 101F / 256));
+			var tip = new BoundingBox(-8, 100, 5, 0, 101, 5);
+			for (float height : new float[]{100, 100.25F}) {
+				var reads = new java.util.ArrayList<BlockPos>();
+				boolean wet = FluvialStructureFootprint.overlaps(lake, tip, sample, scratch, false, (cell, x, z) -> {
+					assertTrue(x >= -1, "a road clear of the shore never asks for terrain, but did at " + x);
+					reads.add(new BlockPos((int) x, 0, (int) z));
+					cell.height = (x == 0 ? height : 101F) / 256;
+				});
+				assertEquals(height == 100, wet);
+				assertTrue(reads.contains(new BlockPos(0, 0, 5)));
+			}
+		}
+	}
+
 	@Test
 	void aSingleWetColumnUnderARealVillageRoadRejectsTheStart(@TempDir Path root) throws Exception {
 		VillageFixture fixture = villageFixture(root);

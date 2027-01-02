@@ -18,8 +18,11 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.WorldRules;
 
 /** Between the generator, which knows the rivers, and the loader, which keeps their currents with the chunks and moves the boats. */
 public final class CurrentHooks {
-	/** Fastest drift that a current of full strength gives, and what it adds at most, both in blocks a tick. */
-	private static final double DRIFT_SPEED = 0.065, DRIFT_PUSH = 0.008;
+	/** Full current in blocks per second, converted once for boat and swimmer ticks. */
+	private static final double BLOCKS_PER_SECOND = 1.6;
+	static final double DRIFT_SPEED = BLOCKS_PER_SECOND / 20;
+	// Boat.floatBoat retains 90%. A quarter more than the loss reaches the cap instead of approaching it forever.
+	private static final double DRIFT_PUSH = DRIFT_SPEED * (1 - 0.9) * 1.25;
 	/** Upward speed that lifts a boat over a step of the river, blocks a tick. */
 	private static final double STEP_LIFT = 0.3;
 

@@ -371,6 +371,31 @@ class ValleyReliefParityTest {
         panel.select();
     }
 
+    @Test void theLocalLabelsSeeOutletsOfTheWholePanel() {
+        for (int seed : new int[]{133, 240, 71}) {
+            var hollows = new Hollows(seed);
+            var in = hollows.inputs(SolveControl.NONE);
+            var section = new ValleySection(hollows.state, hollows.ox, hollows.oz, in.dz(), in.floor(),
+                in.flags(), in.extra(), hollows.read, 0);
+            var crew = new ReliefCrew(hollows.base, SolveControl.NONE, new ValleyGradeProjection.Counts());
+            var whole = new ReliefPanel(in, section, 384, 0, false, ReliefPanel.TRIALS, SolveControl.NONE);
+            var local = new ReliefPanel(in, section, 384, 0, false, ReliefPanel.TRIALS, SolveControl.NONE);
+            int site = hollows.rows / 2 * hollows.width + hollows.width / 2;
+            select(whole, site, true, section, crew);
+            local.open(site, true);
+            local.local(section, crew.terrain(0), true);
+            int known = 0;
+            for (int p = 0; p < local.level.length; p++) {
+                if (Float.isNaN(local.level[p])) continue;
+                known++;
+                assertEquals(whole.level[p], local.level[p]);
+                assertEquals(whole.natural[p], local.natural[p]);
+            }
+            assertTrue(known >= 128 * 128);
+            assertTrue(known < whole.level.length);
+        }
+    }
+
     // The solve can be paused only between two steps of a row.
     @Test void aStepOfARowIsAtMostOneTrial() {
         var hollows = new Hollows(133);

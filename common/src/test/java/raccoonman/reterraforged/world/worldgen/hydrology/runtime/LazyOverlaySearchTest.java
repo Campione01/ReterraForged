@@ -69,6 +69,29 @@ class LazyOverlaySearchTest {
 	}
 
 	@Test
+	void placementRefusesAResidentOwnerReplacedBySeaAfterMark() throws Exception {
+		var source = new Source(16, 1, false);
+		try (var overlay = source.overlay()) {
+			assertTrue(overlay.owns(0, 0));
+			search(overlay, () -> {
+				var tile = overlay.forTile(1);
+				try {
+					assertTrue(tile.selectForMark(-4, 0, 0, 0, 0));
+					var publish = new FutureTask<>(() -> overlay.resolve(-4, 0, -4, 0), null);
+					Thread.ofPlatform().daemon().start(publish);
+					TestDeadlines.get(publish, 5, TimeUnit.SECONDS);
+					assertFalse(overlay.owns(-4, 0));
+					assertThrows(HydrologySearch.Unavailable.class, () -> tile.selectForPlacement(0, 0, -4, 0));
+					assertTrue(HydrologySearch.incomplete());
+				} finally {
+					tile.finish();
+				}
+				return null;
+			});
+		}
+	}
+
+	@Test
 	void regularPointStaysUnavailableUntilTheNearerIslandIsReady() throws Exception {
 		var world = new SyntheticLandmasses();
 		var far = world.add(new SyntheticLandmasses.Land(0, SyntheticLandmasses.nodes(0, 0), -32, -32, 288, 32, 1.0));
@@ -171,6 +194,7 @@ class LazyOverlaySearchTest {
 
 		@Override
 		public CellDiscovery discoverCell(int x, int z, int reach) {
+			if (x < 0) return new CellDiscovery(List.of(), null, ExactOwnership.constant(this.cellSize, CellDiscovery.UNOWNED));
 			try {
 				assertTrue(TestDeadlines.await(this.releaseDiscovery, 15, TimeUnit.SECONDS));
 			} catch (InterruptedException interrupted) {

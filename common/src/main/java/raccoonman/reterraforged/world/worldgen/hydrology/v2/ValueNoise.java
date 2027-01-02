@@ -5,7 +5,7 @@ public final class ValueNoise {
     private ValueNoise() {
     }
 
-    private static double corner(int seed, int x, int z) {
+    static double corner(int seed, int x, int z) {
         int h = seed * 0x27d4eb2d + x * 0x165667b1 + z * 0x61c88647;
         h ^= h >>> 15;
         h *= 0x85ebca6b;

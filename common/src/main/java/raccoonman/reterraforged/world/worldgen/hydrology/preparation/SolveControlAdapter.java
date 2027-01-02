@@ -9,6 +9,7 @@ import java.nio.file.StandardOpenOption;
 import java.util.concurrent.CancellationException;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.IntSupplier;
 import java.util.function.ObjDoubleConsumer;
 import java.util.function.Supplier;
 
@@ -121,6 +122,12 @@ final class SolveControlAdapter implements SolveControl {
 		check();
 	}
 
+	private void step(Stage stage, double fraction) {
+		check();
+		this.progress.accept(stage, fraction);
+		check();
+	}
+
 	final class Controlled implements LiveSolveControl, BaseFlowReuse, PublicationProgress, ErosionSolver.MaterialLease,
 			FastRealistic.StackOwner, HydrologySolver.ReaderOwner, DrainageJoins.ProofOwner, EpochRollbackPages.Provider,
 			NetworkWorkspace.Owner {
@@ -226,9 +233,14 @@ final class SolveControlAdapter implements SolveControl {
 
 		private final PreparationWork work;
 		private final Thread coordinator;
-		private boolean storedFormPacked;
-		private int publicationPoint;
+		/** What runs now as far as the optional steps are concerned, or null, and the thousandth that it has reached. */
+		private SolveSteps.Phase phase;
+		private int reached;
+		/** The batch that the coordinator waits for, with the count of its completed units, or null. */
+		private Followed followed;
 		private PublicationCounters publicationTimes;
+
+		private record Followed(Step step, IntSupplier completed, int total) {}
 
 		private Controlled(PreparationWork work) {
 			this.work = work;
@@ -246,8 +258,12 @@ final class SolveControlAdapter implements SolveControl {
 			if (workers < 0 || await && workers == 0) throw new IllegalStateException("Invalid live worker allowance");
 			if (this.cancelled()) throw new CancellationException("Fluvial preparation cancelled");
 			// The row-batch coordinator probes while workers are busy. Workers never publish progress from probes.
-			if (workers > 0 && this.coordinator == Thread.currentThread() && SolveControlAdapter.this.progressCheckpoint.getAsBoolean()
-				&& this.cancelled()) throw new CancellationException("Fluvial preparation cancelled");
+			if (workers > 0 && this.coordinator == Thread.currentThread()) {
+				if (this.followed != null) this.publication(this.followed.step(), this.followed.completed().getAsInt(), this.followed.total());
+				if (SolveControlAdapter.this.progressCheckpoint.getAsBoolean() && this.cancelled()) {
+					throw new CancellationException("Fluvial preparation cancelled");
+				}
+			}
 			return workers;
 		}
 
@@ -261,53 +277,63 @@ final class SolveControlAdapter implements SolveControl {
 			if (this.publicationTimes != null && "drainage joins".equals(stage)) {
 				this.publicationTimes.stage(fraction == 1.0 ? "FINALIZE" : "JOINS");
 			}
-			if ("stored form".equals(stage)) {
-				// The core can still certify and pack joins after its stored form completion callback.
-				this.storedFormPacked = fraction == 1.0;
-				this.publicationPoint = 0;
-				fraction *= 0.5;
+			switch (stage) {
+				case "erosion" -> {
+					var running = fraction == 1.0 ? SolveSteps.Phase.ROUTING : SolveSteps.Phase.EPOCHS;
+					// A step never goes back behind the last commit.
+					this.enter(running, running == SolveSteps.Phase.EPOCHS ? (int) (1000 * fraction) : 0);
+				}
+				case "network" -> this.enter(null, 0);
+				case "stored form" -> {
+					// The core can still certify and pack joins after its stored form completion callback.
+					this.enter(fraction == 1.0 ? SolveSteps.Phase.PUBLISHING : SolveSteps.Phase.PACKING, (int) (1000 * SolveSteps.PACKED * fraction));
+					fraction *= SolveSteps.PACKED;
+				}
+				case "drainage joins" -> {
+					if (fraction == 1.0) this.reached = (int) (1000 * SolveSteps.JOINED);
+				}
+				default -> {}
 			}
-			if ("drainage joins".equals(stage) && fraction == 1.0) this.publicationPoint = 750;
 			SolveControlAdapter.this.progress(stage, fraction);
 			this.check();
 		}
 
+		private void enter(SolveSteps.Phase phase, int reached) {
+			this.phase = phase;
+			this.reached = reached;
+		}
+
 		@Override public void publication(Step step, int completed, int total) {
-			if (!this.storedFormPacked || !this.reportNativeProgress()) return;
-			// Preserve the internal packing (.5) and joins (.75) markers. The full-mode tracker
-			// converts these coordinates to the visible share of publication work.
-			int point = switch (step) {
-				case JOIN_BUILD -> 500 + (int) (150L * completed / total);
-				case JOIN_RECOVER -> 650 + (int) (90L * completed / total);
-				case SHORE -> 750 + (int) (70L * completed / total);
-				case GENERATE -> 820 + (int) (90L * completed / total);
-				case MEASURE -> 910;
-				case RESOLVE -> 913 + (int) (46L * completed / total);
-				case COMPOSE -> 960;
-				case SAFETY -> 961;
-				case TREADS -> 970;
-				case JOINT -> 977;
-				case RELICTS -> 985;
-				case DRY_MATERIAL -> 986;
-				case MATERIAL -> 994;
-				case SETTLE -> 998;
-			};
-			if (point <= this.publicationPoint) return;
-			this.publicationPoint = point;
-			SolveControlAdapter.this.progress("stored form", point / 1000.0);
+			var span = SolveSteps.of(step);
+			if (span.phase() != this.phase || !this.reportNativeProgress()) return;
+			int point = span.at(completed, total);
+			if (point <= this.reached) return;
+			this.reached = point;
+			double part = point / 1000.0, committed = SolveControlAdapter.this.erosionFraction;
+			SolveControlAdapter.this.step(switch (this.phase) {
+				case EPOCHS, ROUTING -> Stage.EVOLUTION;
+				case PACKING, PUBLISHING -> Stage.STORED_FORM;
+			}, switch (this.phase) {
+				case EPOCHS -> committed * part;
+				case ROUTING -> committed + (1 - committed) * part;
+				case PACKING, PUBLISHING -> part;
+			});
+		}
+
+		@Override public void follow(Step step, IntSupplier completed, int total) {
+			this.followed = completed == null ? null : new Followed(step, completed, total);
 		}
 
 		@Override public void recalculating() {
-			this.storedFormPacked = false;
-			this.publicationPoint = 0;
+			this.enter(null, 0);
 			SolveControlAdapter.this.routingPending = false;
 			SolveControlAdapter.this.progress.accept(Stage.RECALCULATING, 0);
 		}
 
 		void finishSolve() {
-			if (!this.storedFormPacked) return;
+			if (this.phase != SolveSteps.Phase.PUBLISHING) return;
 			this.check();
-			this.storedFormPacked = false;
+			this.enter(null, 0);
 			SolveControlAdapter.this.progress("stored form", 1.0);
 			if (this.publicationTimes != null) {
 				this.publicationTimes.stage(null);

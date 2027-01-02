@@ -43,9 +43,11 @@ class HydrologyMaterialReleaseTest {
     @Test
     void theNetworkIsAdmittedWithoutTheTopologyColumnsThatWentAfterTheLastCommit() {
         var owner = new Owner("");
-        HydrologySolver.solveForPreparation(input(owner)).solve.releaseMaterial();
+        var input = input(owner);
+        HydrologySolver.solveForPreparation(input).solve.releaseMaterial();
         assertEquals(4L * 69 * 9, owner.networkColumns, "only the basin labels stay");
         assertEquals((4L + 2) * 69 * 9, owner.loopColumns - owner.networkColumns, "the ranks and the link history go");
+        assertSame(input.nodeKind, owner.mouthKindsAtNetwork, "the mouth survey borrows the input kinds");
         // Beside what the state and the topology reach there are the pages of the stack and the empty set of the cut nodes.
         assertEquals(owner.heldAtNetwork + owner.stackAtNetwork + Long.BYTES, owner.admittedAtNetwork);
     }
@@ -57,6 +59,8 @@ class HydrologyMaterialReleaseTest {
         long stack, material;
         ErosionState state;
         EpochDrainage topology;
+        float[] inputBase;
+        byte[] mouthKindsAtNetwork;
         long resumed, loopColumns, networkColumns, heldAtNetwork, stackAtNetwork, admittedAtNetwork;
 
         Owner(String stage) { cancel = new CancellationException(stage); }
@@ -74,8 +78,11 @@ class HydrologyMaterialReleaseTest {
             if (fraction == 0 && stage.equals("network")) {
                 networkColumns = topologyColumns();
                 var routing = (FlowRouting) HeldArrays.field(topology, "flow");
-                heldAtNetwork = new HeldArrays(state.z, state.flags, state.kRock, state.rain, routing.receiver, routing.area,
-                    routing.stack, routing.direction).from(state, topology).bytes();
+                // The input owns the mouth kinds. The separate copy for the cut still counts through epochKinds.
+                mouthKindsAtNetwork = state.mouthKinds;
+                // ChannelStarts.base borrows the heights already charged to SolverColumns.INPUT.
+                heldAtNetwork = new HeldArrays(inputBase, mouthKindsAtNetwork, state.z, state.flags, state.kRock, state.rain,
+                    routing.receiver, routing.area, routing.stack, routing.direction).from(state, topology).bytes();
                 stackAtNetwork = stack;
                 admittedAtNetwork = resumed;
             }
@@ -155,6 +162,7 @@ class HydrologyMaterialReleaseTest {
             .set("strength", "0").set("diffusion", "0").set("sediment", "false").set("alluviumMax", "0")
             .set("captureBudget", "0").set("hillslopeRhoMax", "0").build();
         float[] base = new float[69 * 9], driver = new float[base.length];
+        owner.inputBase = base;
         byte[] kind = new byte[base.length], owned = new byte[base.length];
         Arrays.fill(driver, 1f);
         for (int z = 1; z < 8; z++) {

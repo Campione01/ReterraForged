@@ -11,6 +11,8 @@ public final class WetBed {
 	private static final int BED = 0xff ^ WET_GROWTH;
 	private static final int KIND_SHIFT = 5;
 	private static final int KIND = 7 << KIND_SHIFT;
+	// Code 5 is a borrowed wadi bed on water. Dry guest banks have no bed donor.
+	private static final int LOCAL_SOIL = 5;
 
 	private WetBed() {}
 
@@ -39,7 +41,7 @@ public final class WetBed {
 
 	public static short cover(Cell cell) {
 		int kind = (cell.fluvialFlags & KIND) >>> KIND_SHIFT;
-		if (kind == 0 || kind >= SandBand.SOIL) return 0;
+		if (kind == 0 || kind >= SandBand.SOIL || local(cell)) return 0;
 		int marks = switch (kind) {
 			case 2 -> RiverDeposit.KARST;
 			case 3 -> RiverDeposit.SWAMP;
@@ -52,7 +54,16 @@ public final class WetBed {
 
 	public static int bank(Cell cell) {
 		int kind = (cell.fluvialFlags & KIND) >>> KIND_SHIFT;
+		if (local(cell)) return SandBand.SOIL;
 		return kind >= SandBand.SOIL ? kind : 0;
+	}
+
+	static boolean local(Cell cell) {
+		return (cell.fluvialFlags & KIND) == LOCAL_SOIL << KIND_SHIFT && RiverDeposit.guest(cell.fluvialReach) && !RiverCover.wet(cell);
+	}
+
+	static void localSoil(Cell cell) {
+		cell.fluvialFlags = (byte) ((cell.fluvialFlags & ~KIND) | LOCAL_SOIL << KIND_SHIFT);
 	}
 
 	static void keepSoil(Cell cell) {
@@ -61,6 +72,6 @@ public final class WetBed {
 
 	public static byte growth(Cell cell) {
 		int kind = (cell.fluvialFlags & KIND) >>> KIND_SHIFT;
-		return kind == 0 || kind >= SandBand.SOIL ? cell.fluvialGrowth : (byte) (cell.fluvialGrowth & WET_GROWTH);
+		return kind == 0 || kind >= SandBand.SOIL || local(cell) ? cell.fluvialGrowth : (byte) (cell.fluvialGrowth & WET_GROWTH);
 	}
 }

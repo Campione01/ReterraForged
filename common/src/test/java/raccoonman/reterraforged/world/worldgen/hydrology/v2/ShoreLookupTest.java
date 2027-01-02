@@ -104,7 +104,7 @@ class ShoreLookupTest {
                     + AdaptiveLeaves.arrayBytes((long) patch.nearest.length * Integer.BYTES);
             }
             var surface = new LakeBasin.Surface(0, 0, RillPlan.EMPTY);
-            // Joined divides add one array reference to the surface and one 32-bit mask per core row.
+            // One joined-mask reference per cached surface.
             long basin = 160L + referenceBytes
                 + AdaptiveLeaves.arrayBytes((long) surface.joined.length * Integer.BYTES)
                 + AdaptiveLeaves.arrayBytes((long) surface.raster.length * Short.BYTES)

@@ -19,6 +19,7 @@ import net.minecraft.core.Holder;
 import net.minecraft.core.HolderGetter;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.biome.Climate;
 import raccoonman.reterraforged.data.worldgen.preset.settings.BiomeClimate;
 import raccoonman.reterraforged.data.worldgen.preset.settings.BiomeSettings;
@@ -69,6 +70,8 @@ final class LandChoice {
 	private final List<List<Member>> oneGround;
 	private final Set<Holder<Biome>> snowy;
 	private final BiomeDraw[] volcanic;
+	private final BiomeDraw[] flanks;
+	@Nullable private final Holder<Biome> glacier;
 	/** Rising limits of all ranges. Between two of them every place is of the same kind. */
 	private final long[] continentalness;
 	private final long[] erosion;
@@ -99,6 +102,15 @@ final class LandChoice {
 			List<Member> members = mayStandIn(climate, ofVolcanoes, settings, member -> member.biome().isAtHomeIn(climate));
 			return members.isEmpty() ? null : new BiomeDraw(members, members.stream().mapToDouble(Member::sharePercent).toArray(), 0, null);
 		}).toArray(BiomeDraw[]::new);
+		// The volcanic catalogue names suitable ground. Only the ordinary entry knows the biome's own temperature.
+		this.flanks = new BiomeDraw[climates.length];
+		for (LandClimate climate : climates) {
+			if (this.volcanic[climate.ordinal()] == null) continue;
+			List<Member> allowed = mayStandIn(climate, ofVolcanoes, settings, member -> member.biome().isAtHomeIn(climate)
+				&& land.biomes().stream().anyMatch(home -> home.biome().equals(member.biome().biome()) && home.isAtHomeIn(climate)));
+			if (!allowed.isEmpty()) this.flanks[climate.ordinal()] = new BiomeDraw(allowed, allowed.stream().mapToDouble(Member::sharePercent).toArray(), 0, null);
+		}
+		this.glacier = iceBiome(this.game);
 
 		TreeSet<Long> continentalness = new TreeSet<>(), erosion = new TreeSet<>(Set.of(BiomeHomes.MOUNTAINS)), weirdness = new TreeSet<>();
 		for (Row row : this.game) {
@@ -117,6 +129,17 @@ final class LandChoice {
 		this.continentalness = limits(continentalness);
 		this.erosion = limits(erosion);
 		this.weirdness = limits(weirdness);
+	}
+
+	@Nullable
+	private static Holder<Biome> iceBiome(List<Row> game) {
+		Holder<Biome> slopes = null;
+		for (Row row : game) {
+			if (!row.land || row.biome == null) continue;
+			if (row.biome.is(Biomes.FROZEN_PEAKS)) return row.biome;
+			if (row.biome.is(Biomes.SNOWY_SLOPES)) slopes = row.biome;
+		}
+		return slopes;
 	}
 
 	private static List<Member> members(List<LandBiome> biomes, BiomeSettings settings, HolderGetter<Biome> holders) {
@@ -182,6 +205,10 @@ final class LandChoice {
 		// Only of land: a wide river can lie as low.
 		boolean wet = site.land && wetLowland(point, blocksAboveSea, formation);
 		if (wet) return this.site(temperature, humidity, point.continentalness(), WET_EROSION, WET_WEIRDNESS);
+		if (formation == Formation.CROWN && site.land && !site.mountains) {
+			Site high = this.site(temperature, humidity, point.continentalness(), Climate.quantizeCoord(Erosion.LEVEL_1.mid()), point.weirdness());
+			if (high.land) site = high;
+		}
 		return site.lower != null && blocksAboveSea < SnowCaps.line(temperature, warmth) ? site.lower : site;
 	}
 
@@ -354,6 +381,7 @@ final class LandChoice {
 	 */
 	@Nullable
 	Holder<Biome> biome(Site site, float territory, float area, float formation, float warmth) {
+		if (formation == Formation.GLACIER && this.glacier != null) return this.glacier;
 		if (Formation.isVolcano(formation)) {
 			BiomeDraw volcanic = this.volcanic[Formation.climate(formation).ordinal()];
 			int volcano = Float.floatToIntBits(formation);
@@ -373,6 +401,17 @@ final class LandChoice {
 		}
 		BiomeDraw anyone = site.mountains ? site.draws.highGround() : place == FOR_FIRST ? site.draws.leading() : site.draws.accents();
 		return anyone == null ? site.game : this.drawn(anyone, number, place, step);
+	}
+
+	/** The lottery belongs to the vent. Eligibility belongs to this patch of the flank. */
+	@Nullable
+	Holder<Biome> special(float formation, Climate.TargetPoint point) {
+		if (!Formation.flank(formation)) return null;
+		int vent = Float.floatToRawIntBits(formation);
+		if (draw(vent, FOR_VOLCANOES) * Snapshot.PER_MILLE >= this.volcanoUsagePerMille) return null;
+		LandClimate climate = LandClimate.of(BiomeHomes.temperatureLevel(point.temperature()), BiomeHomes.humidityLevel(point.humidity()));
+		BiomeDraw allowed = this.flanks[climate.ordinal()];
+		return allowed == null ? null : this.drawn(allowed, vent, FOR_FIRST, 0);
 	}
 
 	/** {@link BiomeDraw#draw}, kept for the next one who asks. */

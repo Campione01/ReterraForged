@@ -9,6 +9,9 @@ import net.minecraft.util.Mth;
 
 //TODO this should be cleaned up
 public class Slider extends AbstractSliderButton {
+	/** For {@link #covering}: no lower end. */
+	public static final double ANY = -Float.MAX_VALUE;
+
     private double min;
     private double max;
 	private Component name;
@@ -41,6 +44,24 @@ public class Slider extends AbstractSliderButton {
 		this.setValue(this.getSliderValue(actual));
 	}
 
+	/**
+	 * Reaches as far as {@code actual} where a preset has it beyond the usual ends, as moving the slider would lose it otherwise. {@code least}
+	 * and {@code greatest} are the ends of what can be used at all; a value beyond these leaves the slider as it is.
+	 */
+	public Slider covering(float actual, double least, double greatest) {
+		if (actual >= least && actual <= greatest && (actual < this.min || actual > this.max)) {
+			this.min = Math.min(this.min, actual);
+			this.max = Math.max(this.max, actual);
+			this.setValue(this.getSliderValue(actual));
+		}
+		return this;
+	}
+
+	/** The same without an upper end. */
+	public Slider covering(float actual, double least) {
+		return this.covering(actual, least, Float.MAX_VALUE);
+	}
+
     public double getValue() {
     	return this.value;
     }
@@ -70,15 +91,29 @@ public class Slider extends AbstractSliderButton {
         return this.format.scale(this.lerpValue(value));
     }
     
-	/** The arrow keys move the slider by this much, for a setting that takes only such steps. */
+	/** The arrow keys move the slider to the next multiple of this, for a setting that takes only such steps. */
 	public Slider stepsOf(float step) {
 		this.step = step;
 		return this;
 	}
 
+	/**
+	 * Where an arrow key takes the slider from here, {@code way} being 1 or -1: to the next step or, for a setting without steps, one pixel of the
+	 * slider on and at least to the next number that it shows, however wide it is. Can lie beyond the ends.
+	 */
+	private double next(double from, double way) {
+		if (this.step > 0) {
+			// A multiple of the step is one, whatever a float has left of it.
+			double steps = from / this.step;
+			return (way > 0 ? Math.floor(steps + 1.0E-3D) + 1 : Math.ceil(steps - 1.0E-3D) - 1) * this.step;
+		}
+		double unit = this.format.unit(), pixel = (this.max - this.min) / Math.max(1, this.width - 8);
+		return (Math.rint(this.format.scale(from) / unit) + way * Math.max(1, Math.rint(pixel / unit))) * unit;
+	}
+
 	@Override
 	public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
-		this.keyFrom = this.step > 0 ? this.value : Double.NaN;
+		this.keyFrom = this.value;
 		try {
 			return super.keyPressed(keyCode, scanCode, modifiers);
 		} finally {
@@ -89,7 +124,7 @@ public class Slider extends AbstractSliderButton {
     @Override
     public void applyValue() {
 		if (!Double.isNaN(this.keyFrom)) {
-			this.value = this.getSliderValue((float) (this.lerpValue(this.keyFrom) + Math.signum(this.value - this.keyFrom) * this.step));
+			this.value = this.getSliderValue((float) this.next(this.lerpValue(this.keyFrom), Math.signum(this.value - this.keyFrom)));
 		}
     	if(this.callback != null) {
         	this.value = this.callback.apply(this, this.value);
@@ -114,6 +149,11 @@ public class Slider extends AbstractSliderButton {
 			public String getMessage(double input) {
 				return String.valueOf((int) this.scale(input));
 			}
+
+			@Override
+			double unit() {
+				return 1.0D;
+			}
 		},
     	FLOAT {
 			@Override
@@ -124,6 +164,28 @@ public class Slider extends AbstractSliderButton {
 			@Override
 			public String getMessage(double input) {
 				return String.format("%.3f", input);
+			}
+
+			@Override
+			double unit() {
+				return 0.001D;
+			}
+		},
+		// For a setting that takes steps of a hundredth or more.
+		HUNDREDTHS {
+			@Override
+			public double scale(double input) {
+				return input;
+			}
+
+			@Override
+			public String getMessage(double input) {
+				return String.format("%.2f", input);
+			}
+
+			@Override
+			double unit() {
+				return 0.01D;
 			}
 		},
 		// Whole percent, to the nearest, so that a value set by its number comes back as that number.
@@ -137,11 +199,19 @@ public class Slider extends AbstractSliderButton {
 			public String getMessage(double input) {
 				return Math.round(input) + "%";
 			}
+
+			@Override
+			double unit() {
+				return 1.0D;
+			}
 		};
-    	
+
     	public abstract double scale(double input);
-    	
+
     	public abstract String getMessage(double input);
+
+		/** The least that two numbers of this format differ by. */
+		abstract double unit();
     }
     
     public interface Callback {

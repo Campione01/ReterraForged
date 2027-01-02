@@ -17,6 +17,9 @@ import raccoonman.reterraforged.world.worldgen.surface.rule.StrataRule;
 
 /** What the land is covered with: bare rock, earth and scree, the snow, and the rock below. */
 final class SurfaceGroup extends SettingsGroup {
+	// In blocks: a noise of the strata has a quarter of the region, in whole numbers.
+	private static final int LEAST_STRATA = 4;
+
 	private final MiscellaneousSettings miscellaneous;
 	private final Preset preset;
 	private final CycleButton<Boolean> erosionDecorator;
@@ -43,12 +46,12 @@ final class SurfaceGroup extends SettingsGroup {
 			value -> miscellaneous.plainStoneErosion = value);
 		this.transitions = List.of(
 			this.whole(erosion.rockVariance, 0, 256, RTFTranslationKeys.GUI_SLIDER_ROCK_VARIANCE, Change.WORLD, value -> erosion.rockVariance = value),
-			this.whole(erosion.rockMin, -1024, 1024, RTFTranslationKeys.GUI_SLIDER_ROCK_MIN, Change.WORLD, value -> erosion.rockMin = value),
+			this.whole(erosion.rockMin, -1024, 1024, RTFTranslationKeys.GUI_SLIDER_ROCK_MIN, Change.WORLD, value -> erosion.rockMin = value).covering(erosion.rockMin, Slider.ANY),
 			this.whole(erosion.dirtVariance, 0, 256, RTFTranslationKeys.GUI_SLIDER_DIRT_VARIANCE, Change.WORLD, value -> erosion.dirtVariance = value),
-			this.whole(erosion.dirtMin, -1024, 1024, RTFTranslationKeys.GUI_SLIDER_DIRT_MIN, Change.WORLD, value -> erosion.dirtMin = value),
-			this.real(erosion.rockSteepness, 0.0F, 3.0F, RTFTranslationKeys.GUI_SLIDER_ROCK_STEEPNESS, Change.WORLD, value -> erosion.rockSteepness = value),
-			this.real(erosion.dirtSteepness, 0.0F, 3.0F, RTFTranslationKeys.GUI_SLIDER_DIRT_STEEPNESS, Change.WORLD, value -> erosion.dirtSteepness = value),
-			this.real(erosion.screeSteepness, 0.0F, 3.0F, RTFTranslationKeys.GUI_SLIDER_SCREE_STEEPNESS, Change.WORLD, value -> erosion.screeSteepness = value));
+			this.whole(erosion.dirtMin, -1024, 1024, RTFTranslationKeys.GUI_SLIDER_DIRT_MIN, Change.WORLD, value -> erosion.dirtMin = value).covering(erosion.dirtMin, Slider.ANY),
+			this.real(erosion.rockSteepness, 0.0F, 3.0F, RTFTranslationKeys.GUI_SLIDER_ROCK_STEEPNESS, Change.WORLD, value -> erosion.rockSteepness = value).covering(erosion.rockSteepness, Slider.ANY),
+			this.real(erosion.dirtSteepness, 0.0F, 3.0F, RTFTranslationKeys.GUI_SLIDER_DIRT_STEEPNESS, Change.WORLD, value -> erosion.dirtSteepness = value).covering(erosion.dirtSteepness, Slider.ANY),
+			this.real(erosion.screeSteepness, 0.0F, 3.0F, RTFTranslationKeys.GUI_SLIDER_SCREE_STEEPNESS, Change.WORLD, value -> erosion.screeSteepness = value).covering(erosion.screeSteepness, Slider.ANY));
 
 		SnowLayerSettings snow = miscellaneous.snowLayers;
 		this.snowLayers = this.toggle(snow.enabled, RTFTranslationKeys.GUI_BUTTON_SNOW_LAYERS, Change.WORLD, value -> {
@@ -56,19 +59,19 @@ final class SurfaceGroup extends SettingsGroup {
 			this.useWhatActs();
 			editor.showRows();
 		});
-		this.snowSliders = snowSliders(snow);
+		this.snowSliders = this.snowSliders(snow);
 		this.smoothLayerDecorator = this.toggle(miscellaneous.smoothLayerDecorator, RTFTranslationKeys.GUI_BUTTON_SMOOTH_LAYER_DECORATOR, Change.WORLD,
 			value -> miscellaneous.smoothLayerDecorator = value);
 		this.naturalSnowDecorator = this.toggle(miscellaneous.naturalSnowDecorator, RTFTranslationKeys.GUI_BUTTON_NATURAL_SNOW_DECORATOR, Change.WORLD,
 			value -> miscellaneous.naturalSnowDecorator = value);
 
-		this.strataDecorator = this.toggle(miscellaneous.strataDecorator, RTFTranslationKeys.GUI_BUTTON_STRATA_DECORATOR, Change.WORLD, value -> {
+		// A computation cuts its valleys into the rock, so it reads whether there are kinds, how far one reaches and which there are.
+		this.strataDecorator = this.toggle(miscellaneous.strataDecorator, RTFTranslationKeys.GUI_BUTTON_STRATA_DECORATOR, Change.COMPUTATION, value -> {
 			miscellaneous.strataDecorator = value;
 			this.useWhatActs();
 		});
-		// A computation cuts its valleys into the rock, so it reads how far one kind reaches and which kinds there are.
 		this.strataRegionSize = this.whole(miscellaneous.strataRegionSize, 50, 1000, RTFTranslationKeys.GUI_SLIDER_STRATA_REGION_SIZE, Change.COMPUTATION,
-			value -> miscellaneous.strataRegionSize = value);
+			value -> miscellaneous.strataRegionSize = value).covering(miscellaneous.strataRegionSize, LEAST_STRATA);
 		this.oreCompatibleStoneOnly = this.toggle(miscellaneous.oreCompatibleStoneOnly, RTFTranslationKeys.GUI_BUTTON_ORE_COMPATIBLE_STONE_ONLY, Change.COMPUTATION,
 			value -> miscellaneous.oreCompatibleStoneOnly = value);
 		this.useWhatActs();
@@ -96,19 +99,15 @@ final class SurfaceGroup extends SettingsGroup {
 		this.strataRegionSize.active = this.oreCompatibleStoneOnly.active = StrataRule.isOn(this.preset) || this.preset.rivers().hydrologyMode == HydrologyMode.REALISTIC;
 	}
 
-	static List<Slider> snowSliders(SnowLayerSettings snow) {
+	private List<Slider> snowSliders(SnowLayerSettings snow) {
 		return List.of(
-			snowSlider(SnowLayerSettings.MAX_LAYERS, snow.maxLayers, RTFTranslationKeys.GUI_SLIDER_SNOW_MAX_LAYERS, layers -> snow.maxLayers = layers),
-			snowSlider(SnowLayerSettings.WAVE_HEIGHT_LAYERS, snow.waveHeightLayers, RTFTranslationKeys.GUI_SLIDER_SNOW_WAVE_HEIGHT, layers -> snow.waveHeightLayers = layers),
-			snowSlider(SnowLayerSettings.WAVE_WIDTH_BLOCKS, snow.waveWidthBlocks, RTFTranslationKeys.GUI_SLIDER_SNOW_WAVE_WIDTH, blocks -> snow.waveWidthBlocks = blocks),
-			snowSlider(SnowLayerSettings.MAX_SLOPE_DEGREES, snow.maxSlopeDegrees, RTFTranslationKeys.GUI_SLIDER_SNOW_MAX_SLOPE, degrees -> snow.maxSlopeDegrees = degrees)
-		);
+			this.snowSlider(SnowLayerSettings.MAX_LAYERS, snow.maxLayers, RTFTranslationKeys.GUI_SLIDER_SNOW_MAX_LAYERS, layers -> snow.maxLayers = layers),
+			this.snowSlider(SnowLayerSettings.WAVE_HEIGHT_LAYERS, snow.waveHeightLayers, RTFTranslationKeys.GUI_SLIDER_SNOW_WAVE_HEIGHT, layers -> snow.waveHeightLayers = layers),
+			this.snowSlider(SnowLayerSettings.WAVE_WIDTH_BLOCKS, snow.waveWidthBlocks, RTFTranslationKeys.GUI_SLIDER_SNOW_WAVE_WIDTH, blocks -> snow.waveWidthBlocks = blocks),
+			this.snowSlider(SnowLayerSettings.MAX_SLOPE_DEGREES, snow.maxSlopeDegrees, RTFTranslationKeys.GUI_SLIDER_SNOW_MAX_SLOPE, degrees -> snow.maxSlopeDegrees = degrees));
 	}
 
-	private static Slider snowSlider(SnowLayerSettings.Bounds bounds, int initial, String text, IntConsumer change) {
-		return PresetWidgets.createIntSlider(initial, bounds.min(), bounds.max(), text, (slider, value) -> {
-			change.accept((int) slider.scaleValue(value));
-			return value;
-		});
+	private Slider snowSlider(SnowLayerSettings.Bounds bounds, int now, String name, IntConsumer write) {
+		return this.whole(now, bounds.min(), bounds.max(), name, Change.WORLD, write);
 	}
 }

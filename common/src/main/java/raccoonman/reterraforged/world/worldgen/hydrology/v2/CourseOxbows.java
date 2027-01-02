@@ -9,6 +9,10 @@ import java.util.function.IntFunction;
 /** Closed loops on the finished network. Keep the longer water where a river has cut off neighbouring bends. */
 final class CourseOxbows {
     private static final double LAND = 4, OPEN = 4;
+    /** Narrowest open water, clear of what the thinning of the stored line may take from {@link LoopSilt#OPEN}. */
+    private static final double NECK = 3;
+    /** Share of the bed that sand takes from a straight stretch by the time the loop is lost. */
+    private static final double FILLED = 0.8;
     private final CourseRules rules;
     private final CourseLine.Ground ground;
     private final Planform.Parameters p = new Planform.Parameters();
@@ -20,7 +24,8 @@ final class CourseOxbows {
     private final CourseMouthIndex mouths;
     private double growth;
     private final List<Planform.Relict> found = new ArrayList<>();
-    private record Loop(Planform.Relict line, double oldWidth, double crown) {}
+    /** @param rivers width of the river at each point of the line when it still ran there */
+    private record Loop(Planform.Relict line, double oldWidth, double crown, double[] rivers) {}
     private final List<Loop> loops = new ArrayList<>();
 
     CourseOxbows(CourseRules rules, CourseLine.Ground ground, CourseNeighbours joined) {
@@ -188,7 +193,7 @@ final class CourseOxbows {
         double chord = Math.hypot(r.x[r.x.length - 1] - r.x[0], r.z[r.z.length - 1] - r.z[0]);
         r.kind = crown >= OPEN && length >= 6 * crown && length > p.neckArcRatio * chord && inside(r, arc, first, crown)
             ? Planform.OXBOW : Planform.WETLAND;
-        loops.add(new Loop(r, oldWidth, crown));
+        loops.add(new Loop(r, oldWidth, crown, Arrays.copyOfRange(loop[2], first, end)));
     }
 
     /** A turn around a tongue of land one crown wide traces at least a semicircle of radius
@@ -247,9 +252,55 @@ final class CourseOxbows {
             else {
                 if (!clear(r)) continue;
                 claim(new Band(r.x, r.z, r.width));
+                silt(loop);
             }
             found.add(r);
         }
+    }
+
+    /**
+     * Narrows the water to what the age of the loop has left open, always inside the bed that the checks have accepted. Sand closes
+     * both mouths first, the upper one faster. Then it fills the shallow stretches between two bends, while the deep water along the
+     * outer bank of a bend stays longest. A width below {@link LoopSilt#OPEN} is closed ground, 0 where it has reached the old bank.
+     */
+    private void silt(Loop loop) {
+        var r = loop.line;
+        double[] x = r.x, z = r.z, bed = r.width, arc = ChannelNetwork.arc(new double[][] {x, z});
+        int n = x.length;
+        double length = arc[n - 1], unit = loop.oldWidth;
+        double upper = plug(r, 0, 1.3 * unit, length), lower = plug(r, n - 1, unit, length);
+        double upperRun = run(r, 0, unit), lowerRun = run(r, n - 1, unit);
+        r.x = new double[n];
+        r.z = new double[n];
+        r.width = new double[n];
+        for (int i = 0, a = 0, b = 0; i < n; i++) {
+            while (arc[i] - arc[a] > unit) a++;
+            while (b < n - 1 && arc[b] - arc[i] < unit) b++;
+            double ux = x[i] - x[a], uz = z[i] - z[a], vx = x[b] - x[i], vz = z[b] - z[i];
+            double turn = Math.atan2(ux * vz - uz * vx, ux * vx + uz * vz);
+            // Full where the bend is as tight as three widths.
+            double bend = Planform.smooth(Math.abs(turn) * 3);
+            double open = Math.max(NECK, Math.min(bed[i], crown(loop.rivers[i], r.age)) * (1 - FILLED * r.fill * (1 - bend)));
+            boolean first = arc[i] - upper < length - lower - arc[i];
+            double inside = first ? arc[i] - upper : length - lower - arc[i];
+            double width = inside < 0 ? NECK * Math.max(0, 1 + inside / (first ? upper : lower))
+                : NECK + (open - NECK) * Planform.smooth(inside / (first ? upperRun : lowerRun));
+            // The sand lies along the inner bank.
+            double chord = Math.hypot(x[b] - x[a], z[b] - z[a]);
+            double shift = chord == 0 ? 0 : Math.signum(turn) * bend * 0.5 * (bed[i] - width) / chord;
+            r.x[i] = x[i] + shift * (z[b] - z[a]);
+            r.z[i] = z[i] - shift * (x[b] - x[a]);
+            r.width[i] = width;
+            r.depth[i] = WidthLaw.coefficientDepth(rules.network, Math.max(NECK, width));
+        }
+    }
+
+    private static double plug(Planform.Relict r, int tip, double unit, double length) {
+        return Math.min(0.2 * length, unit * (0.4 + 2.4 * r.fill) * (0.7 + 0.6 * ValueNoise.at(11, r.x[tip], r.z[tip])));
+    }
+
+    private static double run(Planform.Relict r, int tip, double unit) {
+        return unit * (0.6 + 3 * r.fill * (0.6 + 0.8 * ValueNoise.at(13, r.x[tip], r.z[tip])));
     }
 
     private boolean clear(Planform.Relict r) {

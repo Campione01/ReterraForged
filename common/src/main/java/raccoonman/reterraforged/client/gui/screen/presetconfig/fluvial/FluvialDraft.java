@@ -14,7 +14,14 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialWor
  * the other's.
  */
 public record FluvialDraft(long seed, String inputFingerprint, String settingsFingerprint, int anchorX, int anchorZ,
-	SpawnType spawnType, int islands, FluvialWorldPolicy policy, boolean fastMode, boolean rillsEnabled, int timeBudgetSeconds, String filterFingerprint) {
+	SpawnType spawnType, int islands, FluvialWorldPolicy policy, boolean fastMode, boolean rillsEnabled, int timeBudgetSeconds,
+	String filterFingerprint, String estimateFingerprint) {
+	public FluvialDraft(long seed, String inputFingerprint, String settingsFingerprint, int anchorX, int anchorZ,
+		SpawnType spawnType, int islands, FluvialWorldPolicy policy, boolean fastMode, boolean rillsEnabled, int timeBudgetSeconds, String filterFingerprint) {
+		this(seed, inputFingerprint, settingsFingerprint, anchorX, anchorZ, spawnType, islands, policy, fastMode, rillsEnabled,
+			timeBudgetSeconds, filterFingerprint, inputFingerprint);
+	}
+
 	/** @deprecated A draft without a filter cannot match a result from the editor. */
 	@Deprecated
 	public FluvialDraft(long seed, String inputFingerprint, String settingsFingerprint, int anchorX, int anchorZ,
@@ -63,13 +70,13 @@ public record FluvialDraft(long seed, String inputFingerprint, String settingsFi
 	public FluvialDraft withTimeBudgetSeconds(int seconds) {
 		if (seconds == this.timeBudgetSeconds) return this;
 		return new FluvialDraft(this.seed, this.inputFingerprint, this.settingsFingerprint, this.anchorX, this.anchorZ,
-			this.spawnType, this.islands, this.policy, this.fastMode, this.rillsEnabled, seconds, this.filterFingerprint);
+			this.spawnType, this.islands, this.policy, this.fastMode, this.rillsEnabled, seconds, this.filterFingerprint, this.estimateFingerprint);
 	}
 
 	/** The memory check accounts for the filter's working set separately through placement. */
 	public FluvialDraft forEstimate() {
 		if (this.filterFingerprint.isEmpty()) return this;
-		return new FluvialDraft(this.seed, this.inputFingerprint, this.settingsFingerprint, this.anchorX, this.anchorZ,
+		return new FluvialDraft(this.seed, this.estimateFingerprint, this.settingsFingerprint, this.anchorX, this.anchorZ,
 			this.spawnType, this.islands, this.policy, this.fastMode, this.rillsEnabled, this.timeBudgetSeconds, "");
 	}
 

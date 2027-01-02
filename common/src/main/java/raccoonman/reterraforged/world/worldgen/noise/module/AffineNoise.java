@@ -119,12 +119,7 @@ public final class AffineNoise {
             long h = n.heightBounds();
             return NoiseRange.finite(h) ? out.range(NoiseRange.lo(h), NoiseRange.hi(h)) : out.unknown();
         }
-        if (noise instanceof Erosion n && n.blendMode() == Erosion.BlendMode.CONSTANT && n.octaves() == 2
-                && n.amplitude() >= 0 && n.amplitude() <= 1 && n.gridSize() > 0 && Float.isFinite(n.gridSize())
-                && n.gridSize() * n.distanceFallOff() > 0 && Float.isFinite(n.gridSize() * n.distanceFallOff())
-                && n.strength() >= 0 && n.strength() <= 1) {
-            // Each stencil's minimum starts finite and nonnegative, ignoring NaNs, and is clamped
-            // after sqrt and normalization. The rounded weighted sum is bounded by its own divisor.
+        if (noise instanceof Erosion n && TerrainNoiseBounds.boundedErosion(n) && n.strength() >= 0 && n.strength() <= 1) {
             var input = of(n.input(), box, seed, work.form());
             return lerp(unitRange(out), input, work.form().point(1 - n.strength()), work);
         }

@@ -11,6 +11,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -25,6 +26,7 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Presets;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialWorldPolicy;
+import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.hydrology.FluvialInputFingerprint;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFingerprint;
@@ -39,6 +41,11 @@ import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPrep
  * validation, Sealed to Follow exported eager coverage without the deferred handoff. The policy is now part of what a result is for.
  */
 class RealisticDraftPolicyTest {
+	@BeforeAll
+	static void bootstrap() {
+		TestContexts.bootstrapMinecraft();
+	}
+
 	@Test
 	void followToSealedMakesTheResultStaleAndBackMakesItCurrent() {
 		assertPolicySwitch(FluvialWorldPolicy.FOLLOWS_EXPLORATION, FluvialWorldPolicy.PRECOMPUTED_SET_ONLY);

@@ -12,6 +12,7 @@ import raccoonman.reterraforged.world.worldgen.biome.territory.Site;
 import raccoonman.reterraforged.world.worldgen.biome.territory.SnowCaps;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.CellLookup;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialMarks;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialQueryOrigin;
@@ -19,6 +20,8 @@ import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialScratch;
 import raccoonman.reterraforged.world.worldgen.HydrologySearch;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.MirrorFluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
+import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainCategory;
+import raccoonman.reterraforged.world.worldgen.cell.terrain.fakewater.FakeWaterBiomeResolver;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.VolcanoPopulator;
 import raccoonman.reterraforged.world.worldgen.densityfunction.CellSampler;
 import raccoonman.reterraforged.world.worldgen.densityfunction.CellSamples;
@@ -96,6 +99,11 @@ public class WorldLookup {
 		return this.cacheIdentity;
 	}
 
+	/** A non-loading lookup can gain or lose its filtered answer even at the same position. */
+	public final int tileChanges() {
+		return this.cache == null ? 0 : this.cache.changes();
+	}
+
 	public final boolean inBoundedSearch() {
 		return this.overlay != null && HydrologySearch.active(this.overlay);
 	}
@@ -147,6 +155,31 @@ public class WorldLookup {
 		return this.applyCell(cell, x, z, false, applyClimate);
 	}
 
+	/** Climate before the filters, only where the whole quart excludes NoiseCorrection and its centre cannot become coast. */
+	public @Nullable Cell plannerClimate(int x, int z) {
+		if (!this.requiresSamplerTile(false) || this.finished(x, z) != null) return null;
+		var map = this.getHeightmap();
+		try (var lease = this.overlay.retain(x, z, x + 3, z + 3)) {
+			if (!this.overlay.intersects(x, z, x + 3, z + 3) || this.overlay.nearMouth(x, z) || this.overlay.glacier(x, z) != 0) return null;
+			Object scratch = this.scratch.get(this.overlay);
+			Cell cell = new Cell();
+			for (int i = 15; i >= 0; i--) {
+				int bx = x + (i & 3), bz = z + (i >> 2);
+				if (!this.overlay.owns(bx, bz)) return null;
+				map.applyTerrainForFilters(cell.reset(), bx, bz);
+				FluvialMarks.mark(this.overlay, map, cell, bx, bz, scratch);
+				VolcanoPopulator.modifyVolcanoType(cell, map.levels());
+				map.applyClimate(cell, bx, bz, true);
+				FluvialMarks.afterClimate(this.overlay, cell, map, bx, bz);
+				var terrain = cell.terrain;
+				if (terrain.isCoast() || terrain.getDelegate() == TerrainCategory.BEACH || terrain.isDeepOcean() || terrain.isShallowOcean()) return null;
+			}
+			if (cell.fluvialLandform != FluvialLandform.NONE || cell.fluvialWetland || cell.erosionMask || cell.terrain.isSubmerged()
+					|| FakeWaterBiomeResolver.isBadlands(cell.terrain) || FakeWaterBiomeResolver.isSteppe(cell.terrain)) return null;
+			return cell;
+		}
+	}
+
 	/** A neighbour is sampled from terrain, never from another biome query. */
 	public BiomeGround biomeGround(Cell cell, int x, int z) {
 		BiomeTrials rules = this.levels.biomeRules;
@@ -163,7 +196,10 @@ public class WorldLookup {
 		boolean solved = rules.sites() && this.overlay != null && !HydrologySearch.readsLand()
 			&& !StrongholdRingLookup.placing() && this.overlay.owns(x, z);
 		var options = HydrologySearch.alternatives();
-		if (options != null) return options.ground(cell, this.heightmap, x, z, solved, edge);
+		// Only this overlay's unfiltered search column is uncached. Shared and LAND samples must keep the actual vote.
+		if (options != null && HydrologySearch.reading(this.overlay) == HydrologySearch.Reading.UNFILTERED) {
+			return options.ground(cell, this.heightmap, x, z, solved, edge);
+		}
 		if (solved) return BiomeGround.read(cell, this.heightmap, x, z, true,
 			this.inBoundedSearch() ? HydrologySearch.banks(this, x, z) : this.directBanks);
 		return BiomeGround.read(cell, this.heightmap, x, z, false, (nx, nz) -> {

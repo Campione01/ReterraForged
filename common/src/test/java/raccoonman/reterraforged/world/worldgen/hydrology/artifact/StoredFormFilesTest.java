@@ -633,7 +633,7 @@ class StoredFormFilesTest {
 			// Round six: fixed grid kernels, offsets, and enum decoding tables.
 			"ClimateRunoffControls.java:SHADOW_DISTANCES", "ClimateRunoffControls.java:LOAD_KERNEL",
 			"ClimateRunoffControls.java:RELIEF_KERNEL", "ClimateRunoffControls.java:BY_ID",
-			"EpochDrainage.java:FORWARD", "LakeShoreRefinement.java:DX", "LakeShoreRefinement.java:DZ",
+			"EpochDrainage.java:FORWARD",
 			"LandformFacts.java:TRACE_KINDS", "LandformFacts.java:MEMBERSHIPS", "LandformFacts.java:VALLEYS",
 			"LandformFacts.java:RELICT_KINDS", "ValleyPointAssembly.java:CLASSES", "BlockFacts.java:MATERIALS",
 			"BlockFacts.java:WET_KINDS", "BlockCompositionAssembly.java:X4", "BlockCompositionAssembly.java:Z4",
@@ -653,8 +653,11 @@ class StoredFormFilesTest {
 			"JoinGuide.java:LEADS", "JoinGuide.java:HEADINGS", "JoinGuide.java:LAST",
 			// The lake contour builds its spline weights once for twelve fixed offsets, independent of every lake.
 			"LakeBasin.java:WEIGHTS",
-			// The empty list of a mask without regained shore: it has no element to change.
-			"EpochWriteMask.java:NO_SHORE");
+			// Empty lists without an element to change: a mask without regained shore, a square of a lake without other water.
+			"EpochWriteMask.java:NO_SHORE", "LakeOutline.java:NONE", "LakeOutline.java:NO_MOUTHS",
+			"LakeOutline.java:NO_INFLOWS",
+			// The kinds of marks on a bank in their fixed order.
+			"BankMarks.java:KINDS");
 		Set<String> orderings = Set.of("ActiveChannelSelection.java:ORDER", "AdaptiveLeafContacts.java:ORDER",
 			"BlockFacts.java:ORDER", "CaptureEpoch.java:ORDER", "EpochHistoryFacts.java:PHASE_ORDER",
 			"JointBlockComposition.java:GROUP_ORDER", "JointBlockComposition.java:LIFT_ORDER", "LakeShoreRefinement.java:COLUMN_ORDER",
@@ -768,6 +771,16 @@ class StoredFormFilesTest {
 										+ ".map((m)->\"minecraft:\" + m.name().toLowerCase(Locale.ROOT)).toList()).toList()");
 								case "ClimateRunoffControls.java:PROFILE" -> flags.contains(Modifier.PRIVATE)
 									&& declaredType.toString().equals("RunoffProfile") && initializer.equals("RunoffProfile.CLIMATE_REDISTRIBUTED_V1");
+								// Answers for a river whose land nobody knows, and for one too short to bend. Both are empty.
+								case "BankMarks.java:UNKNOWN" -> declaredType.toString().equals("Land")
+									&& initializer.equals("new Land(null, null, null)");
+								case "RiverCrossings.java:NONE" -> declaredType.toString().equals("RiverCrossings")
+									&& initializer.equals("new RiverCrossings(new double[0], new byte[0], new BitSet())");
+								// The account of a solve without one: it takes no claim and remembers nothing.
+								case "LakeFillReturn.java:UNMETERED" -> flags.contains(Modifier.PRIVATE)
+									&& declaredType.toString().equals("QuickWorkspace")
+									&& variable.getInitializer() instanceof com.sun.source.tree.LambdaExpressionTree account
+									&& account.getBody() instanceof com.sun.source.tree.BlockTree body && body.getStatements().isEmpty();
 								default -> false;
 							};
 							boolean ordering = orderings.contains(field) && declaredType.toString().startsWith("Comparator<")
@@ -781,6 +794,8 @@ class StoredFormFilesTest {
 										"MethodHandles.byteArrayViewVarHandle(int[].class, ByteOrder.BIG_ENDIAN)");
 									case "FlowRouting.java:RISING" -> initializer.equals(
 										"MethodHandles.byteArrayViewVarHandle(int[].class, ByteOrder.LITTLE_ENDIAN)");
+									case "StoredForm.java:WORDS" -> initializer.equals(
+										"MethodHandles.byteArrayViewVarHandle(long[].class, ByteOrder.nativeOrder())");
 									default -> false;
 								};
 							assertTrue(declaredType.getKind() == Tree.Kind.PRIMITIVE_TYPE || declaredType.toString().equals("String")

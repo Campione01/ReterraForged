@@ -1,7 +1,11 @@
 package raccoonman.reterraforged.client.gui.screen.presetconfig;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
@@ -9,6 +13,8 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -30,6 +36,7 @@ import raccoonman.reterraforged.client.gui.screen.presetconfig.BiomeAtlasColors.
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.biome.type.BiomeType;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
 
@@ -180,6 +187,175 @@ class BiomeAtlasColorsTest {
 		assertEquals(RenderMode.BIOME_TYPE.getColor(cell, LEVELS), map.color(0, 0));
 		assertNull(map.biome(0, 0));
 		assertEquals("", map.biomeName(0, 0).getString());
+	}
+
+	@Test
+	void unfamiliarClimatesAndMissingIdsStayInTheAtlasPalette() {
+		Cell cell = land(0);
+		cell.biome = BiomeType.TROPICAL_RAINFOREST;
+		assertEquals(AtlasPalette.JUNGLE.abgr, AtlasRelief.ground(cell, 0, 0));
+		cell.biome = BiomeType.ALPINE;
+		assertEquals(AtlasPalette.MOUNTAIN.abgr, AtlasRelief.ground(cell, 0, 0));
+		int forest = colors.atlasColor(key("a_mod:blue_forest"));
+		assertTrue(green(forest) > (forest >>> 16 & 255), "a mod's blue leaves cannot make the Atlas forest look like water");
+		int salt = colors.atlasColor(key("a_mod:salt_flat"));
+		assertTrue((salt & 255) > green(salt) && green(salt) > (salt >>> 16 & 255), "untagged hot dry land uses desert ink");
+	}
+
+	@Test
+	void theClimateTableInterpolatesAndEveryFamilyStaysWithinTheInkLimits() {
+		assertEquals(AtlasPalette.SNOW.rgb, AtlasPalette.climate(-0.8F, -0.75F));
+		assertEquals(AtlasPalette.JUNGLE.rgb, AtlasPalette.climate(0.8F, 0.75F));
+		assertEquals(AtlasPalette.CONIFERS.rgb, AtlasPalette.climate(-0.3F, 0.35F));
+		int dry = AtlasPalette.mix(AtlasPalette.SAVANNA.rgb, AtlasPalette.DESERT.rgb, 0.5F);
+		int wet = AtlasPalette.mix(AtlasPalette.GRASSLAND.rgb, AtlasPalette.SAVANNA.rgb, 0.5F);
+		assertEquals(AtlasPalette.mix(dry, wet, 0.5F), AtlasPalette.climate(0.6F, -0.1F));
+		assertEquals(11, KINDS.values().stream().distinct().count());
+		KINDS.forEach((key, kind) -> {
+			int ink = colors.atlasColor(key);
+			int red = ink & 255, green = green(ink), blue = ink >>> 16 & 255;
+			int peak = Math.max(red, Math.max(green, blue));
+			float floor = kind == Kind.SNOW || kind == Kind.SNOWY_FOREST ? 0.07F : 0.10F;
+			int range = peak - Math.min(red, Math.min(green, blue));
+			assertTrue(peak >= 117 && peak <= 220, key.toString());
+			assertTrue(range >= floor * peak - 1 && range <= 0.42F * peak + 1, key.toString());
+		});
+	}
+
+	@Test
+	void atlasUsesFinalKeysFromTheCurrentRegistryEvenWithoutHydrology() {
+		var available = new MapViews.Offer(false, false, false).views();
+		assertTrue(available.containsAll(List.of(RenderMode.ATLAS, RenderMode.BIOME, RenderMode.BIOME_TYPE)));
+		assertTrue(RenderMode.ATLAS.needsFrame(RenderMode.BIOME_TYPE));
+		assertFalse(RenderMode.ATLAS.needsFrame(RenderMode.ATLAS));
+		var forest = key("minecraft:forest");
+		Cell cell = land(0);
+		var map = BiomeMap.atlas((x, z) -> cell, 3, LEVELS, (at, x, z) -> switch (x) {
+			case 0 -> forest;
+			case 1 -> key("a_mod:removed");
+			default -> null;
+		}, colors, () -> true, 2);
+		assertEquals(forest, map.biome(0, 0));
+		assertEquals(AtlasRelief.land(colors.atlasColor(forest), 0, 0, 0, false), map.color(0, 0));
+		assertNull(map.biome(1, 0));
+		assertNull(map.biome(2, 0));
+		assertEquals(AtlasRelief.land(RenderMode.ATLAS.getColor(cell, LEVELS), 0, 0, 0, false), map.color(1, 0));
+		assertEquals(map.color(1, 0), map.color(2, 0));
+		var reloaded = new MappedRegistry<Biome>(Registries.BIOME, Lifecycle.stable());
+		reloaded.register(forest, BIOMES.getHolderOrThrow(key("minecraft:snowy_plains")).value(), RegistrationInfo.BUILT_IN);
+		reloaded.freeze();
+		reloaded.bindTags(Map.of());
+		assertNotEquals(colors.atlasColor(forest), new BiomeAtlasColors(reloaded).atlasColor(forest));
+	}
+
+	@Test
+	void sunlightStaysInTheNorthwestThroughPanAndChangesOfScale() {
+		var first = slope(0, 4, 1);
+		var panned = slope(5, 4, 1);
+		for (int z = 2; z < 22; z++) {
+			for (int x = 7; x < 22; x++) assertEquals(first.color(x, z), panned.color(x - 5, z));
+		}
+		int lit = first.color(12, 12);
+		assertTrue(green(lit) > green(slope(0, 4, -1).color(12, 12)));
+		assertTrue(green(slope(0, 8, 1).color(12, 12)) > green(lit), "sample rise divided by the square root of the spacing");
+		assertEquals(first.color(0, 0), slope(-5, 4, 1).color(3, 2), "no wrap to the far side at the corner");
+	}
+
+	private static BiomeMap slope(int left, int step, int direction) {
+		var biome = key("minecraft:plains");
+		return BiomeMap.atlas((x, z) -> {
+			Cell cell = land(0);
+			cell.height = LEVELS.water + (48 + direction * (x + left + z - 24) * step * 0.25F) * LEVELS.unit;
+			return cell;
+		}, 24, LEVELS, (at, x, z) -> biome, colors, () -> true, step);
+	}
+
+	@Test
+	void oceanDepthAndCoastAreContinuousAndInlandWatersStayDistinct() {
+		Cell cell = land(0);
+		cell.terrain = TerrainType.SHALLOW_OCEAN;
+		int shallow = AtlasRelief.ground(cell, -4, 0);
+		int shelf = AtlasRelief.ground(cell, -20, 0);
+		cell.terrain = TerrainType.DEEP_OCEAN;
+		assertEquals(shelf, AtlasRelief.ground(cell, -20, 0));
+		assertTrue(green(shallow) > green(shelf) && green(shelf) > green(AtlasRelief.ground(cell, -70, 0)));
+		cell.terrain = TerrainType.COAST;
+		int plains = colors.atlasColor(key("minecraft:plains"));
+		assertEquals(AtlasRelief.ground(cell, 1, plains), AtlasRelief.ground(cell, 5, plains));
+		var shore = BiomeMap.atlas((x, z) -> {
+			Cell sample = land(0);
+			sample.terrain = x == 0 ? TerrainType.SHALLOW_OCEAN : TerrainType.COAST;
+			return sample;
+		}, 3, LEVELS, (at, x, z) -> key("minecraft:plains"), colors, () -> true, 1);
+		assertEquals(AtlasPalette.COAST.tint(shore.color(2, 1), 0.30F), shore.color(1, 1));
+		cell.terrain = TerrainType.WETLAND;
+		int wetland = AtlasRelief.ground(cell, 1, plains);
+		cell.terrain = TerrainType.LAKE;
+		int lake = AtlasRelief.ground(cell, 1, plains);
+		cell.terrain = TerrainType.RIVER;
+		int river = AtlasRelief.ground(cell, 1, plains);
+		assertNotEquals(lake, river);
+		assertNotEquals(wetland, lake);
+		assertNotEquals(wetland, river);
+		cell.terrain = TerrainType.HILLS;
+		cell.fluvialLandform = FluvialLandform.CREEK;
+		assertEquals(river, AtlasRelief.ground(cell, 1, plains));
+		cell.fluvialLandform = FluvialLandform.LAKE;
+		assertEquals(lake, AtlasRelief.ground(cell, 1, plains));
+	}
+
+	@Test
+	void oneGoldEdgeOnEachPatchAndNoTerrainReadsForHover() {
+		int size = 8;
+		var forest = key("minecraft:forest");
+		var plains = key("minecraft:plains");
+		AtomicInteger reads = new AtomicInteger();
+		var map = BiomeMap.atlas((x, z) -> {
+			reads.incrementAndGet();
+			return land(0);
+		}, size, LEVELS, (at, x, z) -> x < 3 || x >= 6 ? forest : x == 4 ? null : plains, colors, () -> true, 4);
+		var overlay = new AtlasHighlight(map, size);
+		int[] base = new int[size * size];
+		for (int z = 0; z < size; z++) {
+			for (int x = 0; x < size; x++) {
+				int color = RealisticMarks.blendWater(map.color(x, z), x == 1 ? 0.45F : 0.0F);
+				base[z * size + x] = color;
+				if (x != 0) overlay.save(x, z, color);
+			}
+		}
+		assertNull(overlay.biome(0, 0), "protected frame");
+		assertNull(overlay.biome(4, 0), "unknown");
+		int width = size * 2, row = width * 6;
+		int[] pixels = overlay.paint(new int[width * width], width, width, 2, forest, 0L, () -> true);
+		assertEquals(0, pixels[row]);
+		assertEquals(0, pixels[row + 8], "unknown");
+		for (int x : new int[] { 2, 5, 12, 15 }) {
+			int edge = pixels[row + x];
+			assertTrue((edge & 255) > green(edge) && green(edge) > (edge >>> 16 & 255), "gold in ABGR");
+		}
+		assertNotEquals(pixels[row + 2], pixels[row + 3], "stream visible behind the sheen");
+		assertTrue(green(pixels[row + 6]) < green(base[3]), "outer shadow");
+		assertEquals(0, pixels[row + 7], "one physical pixel of shadow");
+		int[] first = pixels.clone();
+		overlay.paint(pixels, width, width, 2, forest, 600L, () -> true);
+		assertNotEquals(first[row + 2], pixels[row + 2]);
+		overlay.paint(pixels, width, width, 2, plains, 800L, () -> true);
+		assertEquals(0, pixels[row + 3]);
+		assertNotEquals(0, pixels[row + 7]);
+		overlay.paint(pixels, width, width, 2, forest, 2400L, () -> true);
+		assertArrayEquals(first, pixels, "the narrow stream and both patches survive a change of selection");
+		assertEquals(size * size, reads.get());
+	}
+
+	@Test
+	void aSupersededAtlasStopsDuringSamplingOrRelief() {
+		int size = 5;
+		for (int stop : new int[] { 2, size + 1 }) {
+			AtomicInteger checks = new AtomicInteger();
+			assertThrows(CancellationException.class, () -> BiomeMap.atlas((x, z) -> land(0), size, LEVELS, (at, x, z) -> null, colors,
+				() -> checks.getAndIncrement() < stop, 4));
+			assertEquals(stop + 1, checks.get());
+		}
 	}
 
 	private static int green(int color) {

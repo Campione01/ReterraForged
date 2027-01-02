@@ -21,10 +21,6 @@ final class HeightRetentionPlan {
 		return this.require(SurfaceView.Layer.RAW, source, x, z);
 	}
 
-	boolean requireFiltered(SurfaceView.Key source, int x, int z) {
-		return this.require(SurfaceView.Layer.FILTERED, source, x, z);
-	}
-
 	boolean requirePublicationBase(SurfaceView.Key source, int x, int z) {
 		return this.require(SurfaceView.Layer.PUBLICATION_BASE, source, x, z);
 	}

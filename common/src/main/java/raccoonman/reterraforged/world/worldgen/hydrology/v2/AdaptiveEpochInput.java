@@ -9,37 +9,32 @@ import java.util.Objects;
 /** Supplies exact preparation data to the optional Delta 8 epoch flow and corridor planner. Null coverage probes keep the
  * coverage publication on the solving thread. */
 public record AdaptiveEpochInput(String domainKey, AdaptiveDrainage.Domain domain, EpochSurface surface,
-                                 CorridorCandidates corridors, double channelArea, ShoreFacts shore, ExactFinish exactFinish,
+                                 CorridorCandidates corridors, double channelArea, ExactFinish exactFinish,
                                  NativeStrata.Input strata, CoverageProbes coverage) {
     public AdaptiveEpochInput(String domainKey, AdaptiveDrainage.Domain domain, EpochSurface surface,
-                              CorridorCandidates corridors, double channelArea, ShoreFacts shore, ExactFinish exactFinish) {
-        this(domainKey, domain, surface, corridors, channelArea, shore, exactFinish, null, null);
+                              CorridorCandidates corridors, double channelArea, ExactFinish exactFinish) {
+        this(domainKey, domain, surface, corridors, channelArea, exactFinish, null, null);
     }
 
     public AdaptiveEpochInput(String domainKey, AdaptiveDrainage.Domain domain, EpochSurface surface,
-                              CorridorCandidates corridors, double channelArea, ShoreFacts shore, ExactFinish exactFinish,
+                              CorridorCandidates corridors, double channelArea, ExactFinish exactFinish,
                               NativeStrata.Input strata) {
-        this(domainKey, domain, surface, corridors, channelArea, shore, exactFinish, strata, null);
+        this(domainKey, domain, surface, corridors, channelArea, exactFinish, strata, null);
     }
 
     public AdaptiveEpochInput withStrata(NativeStrata.Input value) {
-        return new AdaptiveEpochInput(domainKey, domain, surface, corridors, channelArea, shore, exactFinish,
+        return new AdaptiveEpochInput(domainKey, domain, surface, corridors, channelArea, exactFinish,
             Objects.requireNonNull(value), coverage);
     }
 
     /** The probes must belong to the source of {@link #domain}. */
     public AdaptiveEpochInput withCoverage(CoverageProbes value) {
-        return new AdaptiveEpochInput(domainKey, domain, surface, corridors, channelArea, shore, exactFinish, strata, value);
+        return new AdaptiveEpochInput(domainKey, domain, surface, corridors, channelArea, exactFinish, strata, value);
     }
 
     public AdaptiveEpochInput(String domainKey, AdaptiveDrainage.Domain domain, EpochSurface surface,
                               CorridorCandidates corridors, double channelArea) {
-        this(domainKey, domain, surface, corridors, channelArea, null, null);
-    }
-
-    public AdaptiveEpochInput(String domainKey, AdaptiveDrainage.Domain domain, EpochSurface surface,
-                              CorridorCandidates corridors, double channelArea, ShoreFacts shore) {
-        this(domainKey, domain, surface, corridors, channelArea, shore, null);
+        this(domainKey, domain, surface, corridors, channelArea, null);
     }
 
     /** Synchronous read-only view of the proposed working surface on exact subgrid support. */
@@ -65,11 +60,6 @@ public record AdaptiveEpochInput(String domainKey, AdaptiveDrainage.Domain domai
         default List<Candidate> select(AdaptiveDrainage.Snapshot flow, ErosionState state, java.util.Set<Long> inherited) {
             return select(flow, state, (java.util.function.LongPredicate) inherited::contains);
         }
-    }
-
-    @FunctionalInterface
-    public interface ShoreFacts {
-        LakeShoreRefinement refine(FluvialReader baseline, ErosionState state, SolveControl control);
     }
 
     /** Native contact, material and water are finalized with the same block quantizer as placement. */

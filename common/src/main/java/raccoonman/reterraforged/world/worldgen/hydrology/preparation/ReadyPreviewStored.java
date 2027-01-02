@@ -3,8 +3,12 @@ package raccoonman.reterraforged.world.worldgen.hydrology.preparation;
 import java.util.List;
 
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.RealisticFluvialOverlay.Island;
+import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockFacts;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockSample;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.FilterMark;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.GlacierIce;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.PreviewProjection;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChannelVectors;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ShoreCurve;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.LakeShoreRefinement.WetColumn;
@@ -15,8 +19,6 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
 
 /** Provisional geometry directly from the already published rasters, vectors and block facts. */
 final class ReadyPreviewStored {
-	/** Below every ground, blocks. */
-	private static final double UNKNOWN_FLOOR = -1.0e6;
 	private final Island island;
 	private final StoredForm.Header header;
 	private final ChannelVectors vectors;
@@ -32,27 +34,26 @@ final class ReadyPreviewStored {
 		this.shore = refined == null ? List.of() : refined.columns();
 	}
 
-	Island island() { return this.island; }
-
 	static final class Sample {
 		private final BlockSample classification = new BlockSample();
 		double height, correction, water, channelWidth;
 		short columnClass;
+		long glacier;
 		WetKind wet;
 		BlockFacts.Column column;
 	}
 
-	boolean contains(int x, int z) {
-		return x >= this.island.minX() && x <= this.island.maxX() && z >= this.island.minZ() && z <= this.island.maxZ();
+	boolean gradedFills() { return this.header.read.gradedFills; }
+
+	boolean readsColumn(int x, int z) {
+		return this.vectors.table != null || this.header.read.lakeEnds || this.island.tiles() == null
+			|| this.island.reader().unattachedAt(x, z);
 	}
 
-	boolean hasTable() { return this.vectors.table != null; }
-
-	boolean sample(int x, int z, Sample out, double base) {
-		if (!this.contains(x, z)) return false;
+	// The caller has already selected this island. An exact run can extend beyond its raster.
+	boolean sample(int x, int z, Sample out, double base, FilterMark.Divides divides) {
 		var tiles = this.island.tiles();
-		if (this.hasTable()) return this.sampleInMemory(x, z, out, base);
-		if (tiles == null) return this.sampleInMemory(x, z, out, this.header.seaLevel + 1.0);
+		if (this.readsColumn(x, z)) return this.sampleInMemory(x, z, out, base, divides);
 
 		double u = (x - this.header.originX) * this.inverseSpacing;
 		double v = (z - this.header.originZ) * this.inverseSpacing;
@@ -97,17 +98,21 @@ final class ReadyPreviewStored {
 		return this.applyColumn(x, z, out);
 	}
 
-	private boolean sampleInMemory(int x, int z, Sample out, double base) {
+	private boolean sampleInMemory(int x, int z, Sample out, double base, FilterMark.Divides divides) {
 		var point = out.classification;
-		this.island.reader().sampleForClassification(x, z, Double.isFinite(base) ? base : -UNKNOWN_FLOOR, point);
+		var reader = this.island.reader();
+		// Geometry already has the incoming height. Only a joined tip without it needs a terrain lookup.
+		boolean geometry = Double.isFinite(base);
+		reader.sampleForPlacement(x, z, geometry ? base : PreviewProjection.flowBase(reader, x, z), point,
+			false, this.island.rills(), geometry ? FilterMark.Divide.NONE : divides);
 		if (!point.owned) return false;
 		out.water = point.water;
-		out.height = Double.isFinite(point.water) ? point.bed : Double.NaN;
+		out.height = Double.NaN;
 		out.correction = point.absolute ? 0.0 : point.correction;
 		out.channelWidth = point.channelWidth;
 		out.wet = Double.isFinite(point.water) ? switch (point.landform) {
 			case BlockSample.CHANNEL -> WetKind.RIVER;
-			case BlockSample.DELTA_ARM -> this.hasTable() ? WetKind.RIVER : WetKind.DRY;
+			case BlockSample.DELTA_ARM -> WetKind.RIVER;
 			case BlockSample.LAKE -> WetKind.LAKE;
 			case BlockSample.SEA -> WetKind.SEA;
 			case BlockSample.OPEN_BRANCH -> WetKind.OPEN_BRANCH;
@@ -115,11 +120,23 @@ final class ReadyPreviewStored {
 			case BlockSample.WETLAND -> WetKind.WETLAND;
 			default -> WetKind.DRY;
 		} : WetKind.DRY;
-		if (!this.hasTable()) return this.applyColumn(x, z, out);
 		out.column = point.exactColumn != null && point.exactColumn.overridesPlacement() ? point.exactColumn : null;
 		out.columnClass = point.columnClass;
-		if (point.absolute || out.column != null || Double.isFinite(base)) out.height = point.height;
+		if (point.absolute || out.column != null || geometry) out.height = point.height;
+		else if (out.wet != WetKind.SEA) out.height = point.bed;
+		out.glacier = this.island.reader().previewIce(x, z, point);
+		if (out.glacier != 0) {
+			out.height = GlacierIce.roof(out.glacier);
+			out.correction = 0;
+		}
 		return true;
+	}
+
+	RillPlan.Column placedRill(int x, int z, Sample out) {
+		var plan = this.island.rills();
+		if (this.readsColumn(x, z)) return out.classification.placedRill(plan, x, z);
+		// The legacy raster path has no BlockSample. As in placedRill, inland water wins over the plan.
+		return plan.isRiverColumnPlan() && (out.wet == WetKind.DRY || out.wet == WetKind.SEA) ? plan.at(x, z) : null;
 	}
 
 	private boolean applyColumn(int x, int z, Sample out) {
@@ -141,10 +158,11 @@ final class ReadyPreviewStored {
 	 * @return whether a delta changed the column; only then height, water, width and wet kind of {@code out} are set
 	 */
 	boolean applyDelta(int x, int z, double height, double water, Sample out) {
-		if (this.vectors.deltas == null || this.hasTable()) return false;
+		if (this.vectors.deltas == null || this.readsColumn(x, z)) return false;
 		if (!Double.isFinite(height)) {
 			if (!Double.isFinite(water)) return false;
-			height = UNKNOWN_FLOOR;
+			// Compare a wet legacy delta with a lower bound. Only the delta's own height can leave this method.
+			height = -1.0e6;
 		}
 		var point = out.classification;
 		point.owned = true;

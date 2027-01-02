@@ -10,6 +10,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.fml.ModContainer;
+import net.neoforged.fml.ModList;
 import net.neoforged.neoforge.data.event.GatherDataEvent;
 import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.IEventBus;
@@ -28,6 +29,8 @@ import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
 import net.neoforged.neoforge.network.handling.IPayloadHandler;
 import net.neoforged.neoforge.network.registration.NetworkRegistry;
+import net.neoforged.neoforge.server.ServerLifecycleHooks;
+import raccoonman.reterraforged.compat.hooks.ByePregenChunkSave;
 import raccoonman.reterraforged.world.worldgen.hydrology.edge.EdgePackets;
 import raccoonman.reterraforged.world.worldgen.hydrology.edge.EdgePackets.Boundary;
 import raccoonman.reterraforged.world.worldgen.hydrology.edge.EdgePackets.Proposal;
@@ -70,6 +73,9 @@ public class RTFNeoForge {
             CurrentClient.register();
     	}
         NeoForgeCurrents.register(modEventBus, container);
+        if (ModList.get().isLoaded("byepregen")) {
+            ByePregenChunkSave.register(ServerLifecycleHooks.getCurrentServer() != null);
+        }
     	modEventBus.addListener(RTFNeoForge::gatherData);
         modEventBus.addListener(RTFNeoForge::registerHydrologyPayloads);
         RegistryUtilImpl.register(NeoForgeRegistries.BIOME_MODIFIER_SERIALIZERS, "custom_biome_features", CustomBiomeFeaturesModifier.CODEC);

@@ -3,7 +3,9 @@ package raccoonman.reterraforged.client.gui.screen.presetconfig;
 import org.jetbrains.annotations.Nullable;
 
 import net.minecraft.client.gui.Font;
+import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.CycleButton;
+import net.minecraft.network.chat.Component;
 import raccoonman.reterraforged.client.data.RTFTranslationKeys;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.SettingsHost.Change;
 import raccoonman.reterraforged.client.gui.widget.Slider;
@@ -20,6 +22,7 @@ final class BiomeGroup extends SettingsGroup {
 	private final Slider mountainBiomeUsage;
 	private final Slider volcanoBiomeUsage;
 	private final CycleButton<Boolean> customBiomeFeatures;
+	private final Button check;
 	/** Null until they have been read, and with the game's biomes alone. */
 	@Nullable
 	private BiomeModRows mods;
@@ -39,12 +42,13 @@ final class BiomeGroup extends SettingsGroup {
 			settings.sizePercent = percent;
 			editor.changed(Change.MAP);
 		});
-		this.mountainBiomeUsage = this.real(miscellaneous.mountainBiomeUsage, 0.0F, 1.0F, RTFTranslationKeys.GUI_SLIDER_MOUNTAIN_BIOME_USAGE, Change.WORLD,
+		this.mountainBiomeUsage = this.real(miscellaneous.mountainBiomeUsage, 0.0F, 1.0F, RTFTranslationKeys.GUI_SLIDER_MOUNTAIN_BIOME_USAGE, Change.MAP,
 			value -> miscellaneous.mountainBiomeUsage = value);
-		this.volcanoBiomeUsage = this.real(miscellaneous.volcanoBiomeUsage, 0.0F, 1.0F, RTFTranslationKeys.GUI_SLIDER_VOLCANO_BIOME_USAGE, Change.WORLD,
+		this.volcanoBiomeUsage = this.real(miscellaneous.volcanoBiomeUsage, 0.0F, 1.0F, RTFTranslationKeys.GUI_SLIDER_VOLCANO_BIOME_USAGE, Change.MAP,
 			value -> miscellaneous.volcanoBiomeUsage = value);
 		this.customBiomeFeatures = this.toggle(miscellaneous.customBiomeFeatures, RTFTranslationKeys.GUI_BUTTON_CUSTOM_BIOME_FEATURES, Change.WORLD,
 			value -> miscellaneous.customBiomeFeatures = value);
+		this.check = Button.builder(Component.translatable(RTFTranslationKeys.GUI_AUDIT_OPEN), button -> editor.checkBiomes()).build();
 	}
 
 	/** @param overview null where the biomes of the mods cannot be read, which leaves the switch and the size */
@@ -64,7 +68,7 @@ final class BiomeGroup extends SettingsGroup {
 		}
 		rows.addFor(this.preset, this.mountainBiomeUsage, RTFTranslationKeys.GUI_SLIDER_MOUNTAIN_BIOME_USAGE)
 			.addFor(this.preset, this.volcanoBiomeUsage, RTFTranslationKeys.GUI_SLIDER_VOLCANO_BIOME_USAGE)
-			.add(this.customBiomeFeatures);
+			.add(this.customBiomeFeatures, this.check);
 	}
 
 	@Override

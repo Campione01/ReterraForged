@@ -13,6 +13,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 import org.jetbrains.annotations.Nullable;
 
@@ -84,14 +85,72 @@ public final class HydrologySearch {
 	}
 
 	private record Request(FluvialOverlay overlay, int cellX, int cellZ) { }
-	private record Frame(Token owner, Query query) { }
+	private record Frame(Token owner, Query query, @Nullable Road road, @Nullable RoadPrediction prediction) { }
+
+	static Scope predicting(RoadPrediction prediction) {
+		return enter(new Frame(null, null, null, prediction));
+	}
+
+	static @Nullable RoadPrediction prediction() {
+		Frame frame = CURRENT.get();
+		return frame == null ? null : frame.prediction;
+	}
+
+	/** A planner's biome call shares the scope stack, never the search policy or a generated column. */
+	public static final class Road {
+		private WorldLookup lookup;
+		private int x, z;
+		private Cell climate;
+
+		/** Only the five surface climate axes can read a certified dry quart. Depth still needs filtered height. */
+		public Scope climate(WorldLookup lookup, int x, int z, Cell cell) {
+			this.lookup = lookup;
+			this.x = x;
+			this.z = z;
+			this.climate = cell;
+			return () -> this.climate = null;
+		}
+	}
+
+	public static Scope roadBiome() {
+		Frame frame = CURRENT.get();
+		return frame == null || frame.prediction != null ? enter(new Frame(null, null, new Road(), null)) : NO_SCOPE;
+	}
+
+	/** Route costs use resident unfiltered columns. An undecided read retries outside the private search. */
+	public static <T> T roadCost(Supplier<T> read) {
+		if (CURRENT.get() != null && prediction() == null) return read.get();
+		Query query = new Query(null, null, false, () -> false, null, new Column(false));
+		query.roadCost = true;
+		query.asksForHydrology = false;
+		try (var scope = enter(query)) {
+			return read.get();
+		} catch (Unavailable cold) {
+			return read.get();
+		}
+	}
+
+	public static @Nullable Road road() {
+		Frame frame = OPEN.get() == 0 ? null : CURRENT.get();
+		return frame == null ? null : frame.road;
+	}
+
+	public static @Nullable Cell roadClimate(WorldLookup lookup, int x, int z, CellSampler.Field field) {
+		Road road = road();
+		if (road == null || road.climate == null || road.lookup != lookup || (x & ~3) != road.x || (z & ~3) != road.z) return null;
+		return switch (field) {
+			case TEMPERATURE, MOISTURE, CONTINENT, EROSION, WEIRDNESS -> road.climate;
+			default -> null;
+		};
+	}
 
 	private static final class Query {
 		final Token owner = new Token();
 		final Thread thread = Thread.currentThread();
 		final ServerLevel level;
-		final FluvialOverlay overlay;
-		final FluvialOverlay resident;
+		FluvialOverlay overlay;
+		FluvialOverlay resident;
+		boolean roadCost;
 		final BiomeSource biomes;
 		final ChunkGeneratorStructureState structures;
 		final boolean command;
@@ -366,6 +425,11 @@ public final class HydrologySearch {
 	public static @Nullable Reading reading(@Nullable FluvialOverlay overlay) {
 		if (overlay == null) return null;
 		Query query = current();
+		// The level cache has only coordinates. Its first terrain read identifies the dimension.
+		if (query != null && query.roadCost && query.overlay == null) {
+			query.overlay = overlay;
+			query.resident = overlay.searchOwner();
+		}
 		return query != null && query.overlay == overlay ? query.reading : null;
 	}
 
@@ -412,8 +476,11 @@ public final class HydrologySearch {
 	}
 
 	private static Scope enter(Query query) {
+		return enter(new Frame(query.owner, query, null, null));
+	}
+
+	private static Scope enter(Frame frame) {
 		Frame previous = CURRENT.get();
-		Frame frame = new Frame(query.owner, query);
 		// Counted for the whole time that the frame can be found, so a thread never misses its own search.
 		OPEN.incrementAndGet();
 		CURRENT.set(frame);
@@ -447,7 +514,7 @@ public final class HydrologySearch {
 	private static Query current() {
 		if (OPEN.get() == 0) return null;
 		Frame frame = CURRENT.get();
-		return frame != null && frame.owner == frame.query.owner && frame.query.thread == Thread.currentThread() ? frame.query : null;
+		return frame != null && frame.query != null && frame.owner == frame.query.owner && frame.query.thread == Thread.currentThread() ? frame.query : null;
 	}
 
 	public static Token token() {

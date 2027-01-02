@@ -10,9 +10,14 @@ import java.util.ArrayDeque;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
 
+import net.minecraft.client.gui.screens.worldselection.WorldCreationContext;
+import net.minecraft.server.RegistryLayer;
+import net.minecraft.world.level.WorldDataConfiguration;
+import net.minecraft.world.level.levelgen.WorldOptions;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialBundle;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialComputation;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialDraft;
@@ -20,6 +25,7 @@ import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialPr
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialPreviewState;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialResult;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialResultIdentity;
+import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.SyntheticOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
@@ -81,6 +87,59 @@ class PreviewFrameFailureTest {
 			client.remove().run();
 			assertFalse(reported[0]);
 		}
+	}
+
+	/** The land of a canvas is what {@code land} holds: it is replaced where a frame arrives, and stays where one fails. */
+	@Test
+	void theLandOfTheSeedBeforeIsNotCurrentWhileTheNewOneIsMadeNorAfterItFailed() {
+		TestContexts.bootstrapMinecraft();
+		var game = new WorldCreationContext(new WorldOptions(42L, true, false), null, null, RegistryLayer.createRegistryAccess(), null, WorldDataConfiguration.DEFAULT);
+		var coordinator = new FluvialPreviewCoordinator(Runnable::run, () -> 0L);
+		var screen = new PresetConfigScreen(coordinator, Runnable::run, Runnable::run, null) {
+			@Override
+			public WorldCreationContext getSettings() {
+				return game;
+			}
+		};
+		var terrain = new PreviewTerrain(screen, () -> null);
+		var land = new AtomicReference<PreviewTerrain.Land>();
+		var failures = new ArrayDeque<Throwable>();
+		try (var session = new PreviewSession()) {
+			this.ask(session, land, failures, game, 0L, 0, true);
+			assertTrue(terrain.isCurrent(land.get()));
+			this.ask(session, land, failures, game, 0L, 640, true);
+			assertTrue(terrain.isCurrent(land.get()), "a view that has moved on shows the same land");
+			this.ask(session, land, failures, game, 0L, 1280, false);
+			assertEquals(1, failures.size());
+			assertEquals(640, land.get().key().centerX());
+			assertTrue(terrain.isCurrent(land.get()), "a failed frame of the same settings leaves land that can be picked");
+
+			terrain.changed();
+			assertFalse(terrain.isCurrent(land.get()), "seed B is rolled");
+			this.ask(session, land, failures, game, 1L, 1280, false);
+			assertEquals(2, failures.size());
+			assertEquals(0L, land.get().key().revision(), "the picture of seed A is still on display");
+			assertFalse(terrain.isCurrent(land.get()));
+
+			this.ask(session, land, failures, game, 1L, 1280, true);
+			assertTrue(terrain.isCurrent(land.get()));
+		} finally {
+			coordinator.close();
+		}
+	}
+
+	/** Asks for a frame whose biomes are named by a task of their own, as the canvas does. */
+	private void ask(PreviewSession session, AtomicReference<PreviewTerrain.Land> land, ArrayDeque<Throwable> failures, WorldCreationContext game, long revision, int centerX,
+		boolean named) {
+		long generation = session.begin();
+		var key = new PreviewTerrain.Key(revision, game.worldgenLoadContext(), FluvialPreviewCoordinator.NO_OVERLAY, centerX, 0, 8.0F);
+		session.then(generation, CompletableFuture.completedFuture(key), Runnable::run, tile -> {
+			if (!named) throw new IllegalStateException("biomes");
+			return new PreviewTerrain.Land(tile, null, null, RenderMode.BIOME_TYPE, false);
+		}).thenAccept(land::set).exceptionally(failure -> {
+			session.reportFailure(generation, failure, Runnable::run, failures::add);
+			return null;
+		});
 	}
 
 	private static final class BrokenResult implements FluvialResult {

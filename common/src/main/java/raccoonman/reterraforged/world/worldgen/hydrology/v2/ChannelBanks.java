@@ -62,7 +62,10 @@ final class ChannelBanks {
             double pz = z0 + tt * ez - z;
             double d = Math.sqrt(px * px + pz * pz);
             double w = RiverSection.width(v, q, tt);
-            if (d - RiverSection.halfWidth(w, rp.minHalfWidth) >= rp.sideReach + bench(rp, w)) continue;
+            double reach = rp.sideReach + bench(rp, w);
+            if (rp.softWaters && reach > 0
+                    && RiverEdges.leastOutside(r, q, d - RiverSection.halfWidth(w, rp.minHalfWidth), w) >= reach) continue;
+            if (RiverEdges.dry(r, q, tt, x, z, d, w, out) >= reach) continue;
             cap = Math.min(cap, cone(r, q, tt, x, z, out));
             if (tt < 1.0) cap = Math.min(cap, cone(r, q, 1.0, x, z, out));
         }
@@ -92,7 +95,7 @@ final class ChannelBanks {
         double toward = px * out.floorDx + pz * out.floorDz;
         boolean own = streamAt[q] == out.floorStream;
         if (!own && toward > out.floorDx * out.floorDx + out.floorDz * out.floorDz) return Double.POSITIVE_INFINITY;
-        double edge = Math.max(0.0, Math.sqrt(px * px + pz * pz) - RiverSection.halfWidth(RiverSection.width(v, q, t), rp.minHalfWidth));
+        double edge = RiverEdges.outside(r, q, t, x, z, Math.sqrt(px * px + pz * pz), RiverSection.width(v, q, t), out);
         double level = r.effectiveLevel(q, t);
         double top = level + RiverSection.sealRise(r, q, t, x, z, out.floorTop - level);
         double cone = top + rp.leveeSlope * edge;
@@ -156,10 +159,11 @@ final class ChannelBanks {
                 double pz = z0 + tt * ez - z;
                 double d = Math.sqrt(px * px + pz * pz);
                 double w = RiverSection.width(v, q, tt);
-                double hw = RiverSection.halfWidth(w, rp.minHalfWidth);
-                if (w > nearW && d >= hw && d - hw < RiverSection.sideReach(r, q, w)) {
-                    double other = RiverSection.bankTop(r, q, tt, x, z, r.referenceLevel(q, tt, d - hw), hgt);
-                    segmentSide(r, q, tt, d - hw, w, Math.max(top, other), hgt,
+                if (w <= nearW) continue;
+                double edge = RiverEdges.dry(r, q, tt, x, z, d, w, out);
+                if (edge >= 0 && edge < RiverSection.sideReach(r, q, w)) {
+                    double other = RiverSection.bankTop(r, q, tt, x, z, r.referenceLevel(q, tt, edge), hgt);
+                    segmentSide(r, q, tt, edge, w, Math.max(top, other), hgt,
                         bendAt == null ? 0.0 : r.bank(q, tt, x, z), x, z, gorgeCandidates, out);
                 }
             }
@@ -363,6 +367,9 @@ final class ChannelBanks {
      * whose band can reach the block, in index order; with {@code all} the block's own index cell is scanned instead.
      */
     static double channelWater(FluvialReader r, int x, int z, BlockSample out, boolean all) {
+        if (r.rp.softWaters) {
+            return RiverChoice.scan(r, x, z, out, all, RingProjections.at(r, out)).neighbor(r, x, z, out, all);
+        }
         ChannelVectors v = r.v;
         ReadParameters rp = r.rp;
         boolean[] dryAt = r.dryAt;
@@ -415,7 +422,7 @@ final class ChannelBanks {
             if (bank < 0 || distance >= RiverSection.recess(r, bank, at, x, z, width)) return Double.NEGATIVE_INFINITY;
             bestQ = bank;
             bestT = at;
-        } else if (RiverSection.landAt(r, bestQ, bestT, x, z, true, all ? out.bars : null, bestNd)) {
+        } else if (RiverSection.landAt(r, bestQ, bestT, x, z, true, all ? out.bars : null, bestNd, out)) {
             // A partial ring search can choose a different segment from the one that owns a shared answer.
             return Double.NEGATIVE_INFINITY;
         }

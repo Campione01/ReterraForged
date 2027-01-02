@@ -8,13 +8,14 @@ import static raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader
 final class StreamBends {
     private StreamBends() {}
 
-    static FluvialReader.BendRuns bendRuns(ReadParameters rp, ChannelVectors v, boolean[] lakeOutlet) {
-        return bendRuns(rp, v.start, v.x, v.z, v.water, v.width, lakeOutlet, v.table == null ? null : v);
+    static FluvialReader.BendRuns bendRuns(ReadParameters rp, ChannelVectors v, boolean[] lakeOutlet, Outlet[] pending) {
+        return bendRuns(rp, v.start, v.x, v.z, v.water, v.width, lakeOutlet, v.table == null ? null : v, pending);
     }
 
     // Both ends of a returning arm are exact copies of kept vertices. Use the existing cell
     // directory and the receiver number. A close pass without identical coordinates is not a join.
-    private static void contacts(ChannelVectors v, int[] runFrom, int[] runs, double[] arc, double[] start, double[] floor) {
+    private static void contacts(ChannelVectors v, int[] runFrom, int[] runs, double[] arc, double[] start, double[] floor,
+                                 Outlet[] pending) {
         for (int s = 0; s < v.streamCount; s++) {
             int parent = v.receiving[s];
             if (parent < 0 || v.isDry(s) || v.isDry(parent) || v.start[s + 1] - v.start[s] < 2) continue;
@@ -29,19 +30,23 @@ final class StreamBends {
                     int q = v.cellSegment[i];
                     if (q < v.start[parent] || q >= v.start[parent + 1] - 1
                             || v.x[q] != v.x[end] || v.z[q] != v.z[end] || v.water[q] != v.water[end]) continue;
-                    pin(q, runs[parent + 1], v.water[q], runFrom, arc, start, floor);
-                    if (end == head) pin(head, runs[s + 1], v.water[head], runFrom, arc, start, floor);
+                    pin(parent, q, runs, v.water[q], runFrom, arc, start, floor, pending);
+                    if (end == head) pin(s, head, runs, v.water[head], runFrom, arc, start, floor, pending);
                 }
             }
         }
     }
 
-    private static void pin(int q, int limit, float water, int[] runFrom, double[] arc, double[] start, double[] floor) {
+    private static void pin(int s, int q, int[] runs, float water, int[] runFrom, double[] arc, double[] start,
+                            double[] floor, Outlet[] pending) {
         int r = runFrom[q];
-        if (r == limit) return;
+        if (r == runs[s + 1]) return;
         // In the gap before a bend only its lead can reach the pin.
         double minimum = water - BEND_LEAD_SLOPE * Math.max(0, start[r] - arc[q]);
-        floor[r] = Math.max(floor[r], minimum);
+        // Only the first run can see a pin before the first turn. A lake outlet skips that pin.
+        Outlet head = pending == null ? null : pending[s];
+        if (head != null && q < head.turn) head.pin = Math.max(head.pin, minimum);
+        else floor[r] = Math.max(floor[r], minimum);
     }
 
     /**
@@ -59,11 +64,11 @@ final class StreamBends {
      */
     static FluvialReader.BendRuns bendRuns(ReadParameters rp, int[] streamStart, float[] x, float[] z, float[] water,
                                            float[] width, boolean[] lakeOutlet) {
-        return bendRuns(rp, streamStart, x, z, water, width, lakeOutlet, null);
+        return bendRuns(rp, streamStart, x, z, water, width, lakeOutlet, null, null);
     }
 
     private static FluvialReader.BendRuns bendRuns(ReadParameters rp, int[] streamStart, float[] x, float[] z, float[] water,
-                                                    float[] width, boolean[] lakeOutlet, ChannelVectors vectors) {
+                                                    float[] width, boolean[] lakeOutlet, ChannelVectors vectors, Outlet[] pending) {
         int n = x.length;
         double[] arcAt = new double[n];
         int[] runFrom = new int[n];
@@ -84,7 +89,10 @@ final class StreamBends {
             }
             int first = count;
             for (int j = a + 1; j < b; j++) {
-                double half = bendZone(j, x, z, width, rp.minHalfWidth);
+                int in = j;
+                if (rp.softWaters) j = lastAt(x, z, j, b);
+                if (j == b) break;
+                double half = bendZone(in, j, x, z, width, rp.minHalfWidth);
                 if (!(half > 0.0)) continue;
                 double lo = Math.max(0.0, arcAt[j] - half);
                 double hi = Math.min(arcAt[b], arcAt[j] + half);
@@ -106,6 +114,7 @@ final class StreamBends {
             if (lakeOutlet != null && lakeOutlet[s]) {
                 java.util.Arrays.fill(runFrom, a, firstTurn(a, b, x, z), count);
             }
+            if (pending != null && first == count) pending[s] = null;
         }
         runsOfStream[streamStart.length - 1] = count;
         double[] level = new double[count];
@@ -115,7 +124,7 @@ final class StreamBends {
         // The pin floor is consumed before this same slot is needed for the bend's own drop.
         if (vectors != null) {
             java.util.Arrays.fill(own, Double.NEGATIVE_INFINITY);
-            contacts(vectors, runFrom, runsOfStream, arcAt, start, own);
+            contacts(vectors, runFrom, runsOfStream, arcAt, start, own, rp.softWaters ? pending : null);
         }
         boolean changed = false;
         for (int s = 0; s + 1 < streamStart.length; s++) {
@@ -161,6 +170,13 @@ final class StreamBends {
                 level[r] = Math.max(led, floor);
             }
             if (runsOfStream[s] < runsOfStream[s + 1]) own[runsOfStream[s]] = 0.0;
+            if (pending != null && pending[s] != null) {
+                Outlet outlet = pending[s];
+                int first = runsOfStream[s];
+                outlet.pin = Math.min(head[first], outlet.pin);
+                if (outlet.pin > level[first]) outlet.drop = head[first] - outlet.pin;
+                else outlet.pin = Double.NEGATIVE_INFINITY;
+            }
             for (int r = runsOfStream[s]; r < runsOfStream[s + 1]; r++) head[r] -= level[r];
         }
         return new FluvialReader.BendRuns(rp.bendInherit, water, arcAt, runFrom, runsOfStream,
@@ -189,16 +205,33 @@ final class StreamBends {
 
     static final class Outlet {
         final int turn;
-        final double[] sum;
+        double[] sum;
+        double pin = Double.NEGATIVE_INFINITY, drop;
         volatile Boolean confirmed;
+        volatile boolean frontsReady;
 
-        Outlet(int turn, int samples) {
+        Outlet(int turn) {
             this.turn = turn;
-            sum = samples == 0 ? null : new double[samples];
+        }
+
+        // The first run has no preceding gap correction. A raised contact
+        // changes its lead and plateau but cannot change a later run.
+        double pinned(FluvialReader.BendRuns runs, int s, int q, double t, double unpinned) {
+            if (pin == Double.NEGATIVE_INFINITY) return unpinned;
+            int first = runs.runsOfStream()[s];
+            double[] arc = runs.arcAt();
+            double at = arc[q] + t * (arc[q + 1] - arc[q]);
+            if (at > runs.runEnd()[first]) return unpinned;
+            float[] water = runs.water();
+            double wl = water[q] + t * (water[q + 1] - water[q]);
+            double gap = runs.runStart()[first] - at;
+            if (gap <= 0) return Math.min(wl, pin);
+            double lead = Math.min(wl, pin + BEND_LEAD_SLOPE * gap);
+            return Math.max(lead, wl - drop);
         }
 
         static long bytes(int samples) {
-            return 48L + (samples == 0 ? 0 : AdaptiveLeaves.arrayBytes(8L * samples));
+            return 64L + (samples == 0 ? 0 : AdaptiveLeaves.arrayBytes(8L * samples));
         }
     }
 
@@ -226,13 +259,20 @@ final class StreamBends {
         return lake >= 0 && lake < v.lakeCount && v.lakeNodes[lake] > 0 && lip(header.read, level, v.lakeLevel[lake]);
     }
 
-    /** Half-length along the line of the bend zone of interior vertex j: (hw + BEND_MARGIN) tan(theta / 2), tan capped. */
-    private static double bendZone(int j, float[] x, float[] z, float[] width, double minHalfWidth) {
-        double ax = (double) x[j] - x[j - 1];
-        double az = (double) z[j] - z[j - 1];
+    // A stack of water vertices supplies only one pair of horizontal tangents.
+    static int lastAt(float[] x, float[] z, int j, int last) {
+        while (j < last && x[j + 1] == x[j] && z[j + 1] == z[j]) j++;
+        return j;
+    }
+
+    /** Half-length along the line of the bend zone: (hw + BEND_MARGIN) tan(theta / 2), tan capped. */
+    private static double bendZone(int in, int j, float[] x, float[] z, float[] width, double minHalfWidth) {
+        double ax = (double) x[in] - x[in - 1];
+        double az = (double) z[in] - z[in - 1];
         double bx = (double) x[j + 1] - x[j];
         double bz = (double) z[j + 1] - z[j];
-        double hw = Math.max(0.5 * Math.max(width[j - 1], Math.max(width[j], width[j + 1])), minHalfWidth);
+        double widest = Math.max(Math.max(width[in - 1], width[in]), Math.max(width[j], width[j + 1]));
+        double hw = Math.max(0.5 * widest, minHalfWidth);
         return bendZone(ax, az, bx, bz, hw);
     }
 

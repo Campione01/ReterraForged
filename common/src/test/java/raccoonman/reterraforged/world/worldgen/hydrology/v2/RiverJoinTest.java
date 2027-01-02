@@ -26,6 +26,103 @@ class RiverJoinTest {
         return form;
     }
 
+    @Test void brookCornersHaveOneBridgeInEitherDirection() {
+        var flat = GateFixtures.flatForm(0, null, 0, 0);
+        for (int z : new int[]{255, 256}) {
+            int end = z == 255 ? 256 : 255;
+            var line = new GateFixtures.Drawn().at(255, z, 100, 3).at(255.5, 255.5, 100, 3)
+                .at(256, end, 100, 3).at(255, z, 100, 3).at(255.875, end, 100, 3);
+            var v = GateFixtures.drawnVectors(flat, line);
+            for (int x = 255; x <= 256; x++) {
+                for (int k = 255; k <= 256; k++) {
+                    boolean wet = x == 256 || k == z;
+                    assertEquals(wet, BrookPath.crosses(v, 0, x, k) || BrookPath.crosses(v, 1, x, k));
+                    assertEquals(wet, BrookPath.crosses(v, 2, x, k));
+                    // Just west of the same corner the other bridge carries the chord.
+                    assertEquals(x == 255 || k == end, BrookPath.crosses(v, 3, x, k));
+                }
+            }
+        }
+    }
+
+    @Test void brookCrossingKeepsItsWetFaceThroughABar() {
+        brookCrossing(false);
+        brookCrossing(true);
+    }
+
+    private static void brookCrossing(boolean enabled) {
+        var form = river(new GateFixtures.Drawn().at(240, 240, 100, 3).at(272, 272, 100, 3));
+        form.header.read.softWaters = true;
+        form.header.read.waterfalls = enabled;
+        var v = form.vectors;
+        Arrays.fill(v.table.barLeft, (byte) (1 / RiverTable.FINE_BLOCKS));
+        Arrays.fill(v.table.causes, (byte) RiverTable.CAUSE_SPIT);
+        try (var reader = new FluvialReader(form)) {
+            for (int direction : new int[]{1, -1}) {
+                var out = new BlockSample();
+                for (int i = -2; i <= 2; i++) {
+                    int x = 256 + direction * i, z = x - 1;
+                    double t = ChannelBanks.parameterOn(v, 0, x, z);
+                    assertEquals(!enabled, RiverSection.landAt(reader, 0, t, x, z, out));
+                    reader.sample(x, z, 150, out);
+                    assertEquals(enabled, Double.isFinite(out.water));
+                    if (enabled) {
+                        assertEquals(100, out.water);
+                        assertTrue(out.bed <= out.water - 1);
+                        assertTrue((out.columnClass & ColumnClass.OPEN_WATER) != 0);
+                    }
+                    reader.sample(x, x, 150, out);
+                    assertEquals(100, out.water);
+                    reader.sample(x, z - 1, 150, out);
+                    assertTrue(Double.isNaN(out.water));
+                }
+            }
+        }
+    }
+
+    @Test void theLowBankOfABrookLiesAwayFromItsDeepLine() {
+        var table = river(new GateFixtures.Drawn().at(100, 256, 100, 3).to(400, 256, 100, 3, 4)).vectors.table;
+        for (int row = 0; row < table.deepAt.length; row++) table.deepAt[row] = (byte) (row < 37 ? 60 : -60);
+        assertTrue(BrookCourse.low(table, 0, 20.5, false) && BrookCourse.low(table, 0, 60.5, true));
+        assertFalse(BrookCourse.low(table, 0, 20.5, true) || BrookCourse.low(table, 0, 60.5, false));
+        assertFalse(BrookCourse.low(table, 0, 36.5, false) || BrookCourse.low(table, 0, 36.5, true));
+    }
+
+    @Test void aStraightBrookKeepsBothBanksAndNarrowsOnlyAtItsRootsAndRock() {
+        var trunk = new GateFixtures.Drawn().at(384, 128, 100, 10).to(384, 384, 100, 10, 8);
+        var brook = new GateFixtures.Drawn().at(128, 256, 100, 3).to(384, 256, 100, 3, 8);
+        for (boolean enabled : new boolean[]{false, true}) {
+            var form = river(trunk, brook);
+            form.header.read.softWaters = true;
+            form.header.read.waterfalls = enabled;
+            var v = form.vectors;
+            v.receiving[1] = 0;
+            v.end[1] = ChannelVectors.END_JOIN;
+            int pool = v.table.start[1] + 128 / RiverTable.ROW_BLOCKS;
+            v.table.phase[pool] = (byte) 128;
+            v.table.causes[pool - 3] = RiverTable.CAUSE_ROOTS;
+            v.table.causes[pool + 3] = RiverTable.CAUSE_ROCK << RiverTable.CAUSE_RIGHT_SHIFT;
+            try (var reader = new FluvialReader(form)) {
+                var out = new BlockSample();
+                int masks = 0;
+                for (int x = 160; x <= 384; x++) {
+                    reader.sample(x, 256, 150, out);
+                    assertEquals(100, out.water);
+                    if (x > 376) continue;
+                    reader.sample(x, 255, 150, out);
+                    int sides = Double.isFinite(out.water) ? 1 : 0;
+                    reader.sample(x, 257, 150, out);
+                    if (Double.isFinite(out.water)) sides |= 2;
+                    if (x == 244) assertEquals(2, sides);
+                    if (x == 268) assertEquals(1, sides);
+                    if (x == 256 || x == 376) assertEquals(3, sides);
+                    if (Math.abs(x - 256) > 20) masks |= 1 << sides;
+                }
+                assertEquals(8, masks);
+            }
+        }
+    }
+
     @Test void aTenBlockHoleRisesToRockAcrossTheLipAndKeepsThePoolBelowIt() {
         var form = fall(4, 16);
         var reader = new FluvialReader(form.header, form.source(), form.vectors);
@@ -71,6 +168,101 @@ class RiverJoinTest {
             }
             assertEquals(90, previous);
         }
+        int pin = RiverJoin.contact(v, 0, v.start[2] - 1);
+        var banks = RiverEdges.at(reader, pin, 0, out);
+        assertEquals(-12, banks.left());
+        assertEquals(12, banks.right());
+        assertEquals(.75, banks.ratio(-9));
+        assertEquals(0, banks.ratio(0));
+    }
+
+    @Test void theParentRunsOutAtTheSubmergedRimOnlyOnMarkedLand() {
+        double side = 9 - 8 * Math.pow(0.6, 4);
+        double parent = 9 - 8 * Math.pow(0.9, 4);
+        double weight = 20.0 / 27;
+        assertEquals(4.8432, side + weight * (parent - side), 1e-12);
+
+        // The reader also grades the tributary towards the nine-block centre before borrowing the parent.
+        double graded = side + 0.352 * (9 - side);
+        assertEquals(4.9378176, graded + weight * (parent - graded), 1e-12);
+        // Four blocks from the 6/10 handoff to the bank, one left at z=391.
+        // A cubic at one quarter retains 5/32 of the 3.390336-block lift.
+        double eased = weight * 5 / 32;
+        assertEquals(7.7984136, graded + eased * (parent - graded), 1e-12);
+        for (boolean soft : new boolean[]{false, true}) {
+            var trunk = new GateFixtures.Drawn().at(100, 400, 100, 20).to(500, 400, 100, 20, 10);
+            var branch = new GateFixtures.Drawn().at(200, 300, 100, 20).to(200, 400, 100, 20, 10);
+            var form = river(trunk, branch);
+            form.header.read.softWaters = soft;
+            Arrays.fill(form.vectors.depth, 9);
+            form.vectors.receiving[1] = 0;
+            form.vectors.end[1] = ChannelVectors.END_JOIN;
+            var reader = new FluvialReader(form.header, form.source(), form.vectors);
+            var out = new BlockSample();
+            for (int x : new int[]{194, 206}) {
+                reader.sample(x, 391, 150, out);
+                assertEquals(100, out.water);
+                assertEquals(100 - graded - (soft ? eased : weight) * (parent - graded), out.bed, 1e-8);
+                assertEquals(soft ? 92 : 95, Math.floor(out.bed));
+                reader.sample(x, 390, 150, out);
+                assertEquals(100 - graded, out.bed, 1e-8);
+                assertEquals(91, Math.floor(out.bed));
+                if (soft) {
+                    double previous = out.bed;
+                    for (int z = 391; z <= 394; z++) {
+                        reader.sample(x, z, 150, out);
+                        assertEquals(100, out.water);
+                        assertTrue(Math.abs(previous - out.bed) <= 1);
+                        previous = out.bed;
+                    }
+                    assertEquals(100 - side, previous, 1e-8);
+                }
+            }
+        }
+    }
+
+    @Test void theSubmergedRimContinuesPastAStepOrADropWithoutAnotherEdge() {
+        for (boolean drop : new boolean[]{false, true}) {
+            try (var old = flank(false, drop); var soft = flank(true, drop)) {
+                var a = new BlockSample();
+                var b = new BlockSample();
+                double previous = 0;
+                int oldTop = 0, newTop = 0;
+                for (int x = 188; x <= 199; x++) {
+                    // The arm runs parallel for the last twelve samples. Both ratios stay at .6 and .9.
+                    old.sample(x, 391, 150, a);
+                    soft.sample(x, 391, 150, b);
+                    assertEquals(1, b.stream);
+                    assertEquals(100, a.water);
+                    assertEquals(a.water, b.water);
+                    double change = a.bed - b.bed;
+                    int before = (int) Math.floor(a.bed), after = (int) Math.floor(b.bed);
+                    if (x > 188) {
+                        assertTrue(Math.abs(change - previous) <= 1, "Added step at " + x);
+                        assertTrue(Math.abs(after - newTop) <= Math.max(1, Math.abs(before - oldTop)), "Bed at " + x);
+                    }
+                    assertEquals(3.390336 * 27 / 32, change, 1e-8);
+                    previous = change;
+                    oldTop = before;
+                    newTop = after;
+                }
+            }
+        }
+    }
+
+    private static FluvialReader flank(boolean soft, boolean drop) {
+        double upstream = drop ? 102 : 100;
+        var trunk = new GateFixtures.Drawn().at(100, 400, upstream, 20).at(180, 400, upstream, 20)
+            .at(200, 400, 100, 20).to(500, 400, 100, 20, 10);
+        var side = new GateFixtures.Drawn().at(100, 397, 100, 20).to(200, 397, 100, 20, 10).at(200, 400, 100, 20);
+        var form = river(trunk, side);
+        form.header.read.softWaters = soft;
+        var v = form.vectors;
+        Arrays.fill(v.depth, 9);
+        v.receiving[1] = 0;
+        v.end[1] = ChannelVectors.END_JOIN;
+        if (!drop) v.table.reach[100 / RiverTable.ROW_BLOCKS] = ColumnClass.PLACE_STEP;
+        return new FluvialReader(form);
     }
 
     @Test void aLevelRockRapidStillDescendsIntoTheReceiver() {
@@ -102,8 +294,15 @@ class RiverJoinTest {
     }
 
     @Test void waterAndRockFollowTheNotchesInsideTheSealedBanks() {
+        waterAndRockFollowTheNotches(false);
+        waterAndRockFollowTheNotches(true);
+    }
+
+    // Released land has two to four notches of two or four blocks. Later land has one, up to a row long.
+    private static void waterAndRockFollowTheNotches(boolean soft) {
         for (int width : new int[]{8, 24}) {
             var form = fall(4, width);
+            form.header.read.softWaters = soft;
             var reader = new FluvialReader(form.header, form.source(), form.vectors);
             var out = new BlockSample();
             int lobes = 0;
@@ -119,11 +318,12 @@ class RiverJoinTest {
                     }
                     high = out.water;
                 }
-                assertTrue(lip >= 201 - (width < 20 ? 2 : 4) && lip <= 201);
+                assertTrue(lip >= 201 - (width < 20 && !soft ? 2 : RiverTable.ROW_BLOCKS) && lip <= 201);
                 if (lip < 201 && !cut) lobes++;
                 cut = lip < 201;
             }
-            assertTrue(lobes >= 2 && lobes <= 4);
+            if (soft) assertEquals(1, lobes);
+            else assertTrue(lobes >= 2 && lobes <= 4);
             for (int side : new int[]{-1, 1}) {
                 reader.sample(201, 400 + side * width / 2, 150, out);
                 assertTrue(Double.isNaN(out.water));

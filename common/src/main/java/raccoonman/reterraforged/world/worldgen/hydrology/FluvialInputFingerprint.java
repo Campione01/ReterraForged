@@ -32,6 +32,8 @@ public final class FluvialInputFingerprint {
 	public static final int SETTINGS_VERSION = 2;
 	public static final int PUBLIC_PARAMETERS_VERSION = PublicSettings.MAPPING_VERSION;
 
+	private enum Projection { LEGACY, TERRAIN, ROCK, SOFT_WATERS, WATERFALLS }
+
 	private FluvialInputFingerprint() {
 	}
 
@@ -46,15 +48,17 @@ public final class FluvialInputFingerprint {
 
 	/** A sealed world's producer selects the terrain projection independently of the switches of the running build. */
 	public static ArtifactFingerprint forProducer(Preset preset, NativeStrata.Input strata, int producer) {
-		boolean rock = switch (producer) {
+		Projection projection = switch (producer) {
 			case StoredFormFiles.BANK_AND_LAKE_PROD_ALGORITHM_VERSION, StoredFormFiles.NATURAL_RIVERS_PROD_ALGORITHM_VERSION,
-				StoredFormFiles.RIVER_DELTAS_PROD_ALGORITHM_VERSION, StoredFormFiles.COMPACT_FILES_PROD_ALGORITHM_VERSION -> false;
+				StoredFormFiles.RIVER_DELTAS_PROD_ALGORITHM_VERSION, StoredFormFiles.COMPACT_FILES_PROD_ALGORITHM_VERSION -> Projection.TERRAIN;
 			case StoredFormFiles.RIVER_KINDS_PROD_ALGORITHM_VERSION, StoredFormFiles.POOL_LIPS_PROD_ALGORITHM_VERSION,
 				StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION, StoredFormFiles.FINER_RIVERS_PROD_ALGORITHM_VERSION,
-				StoredFormFiles.OPEN_MOUTHS_PROD_ALGORITHM_VERSION -> true;
+				StoredFormFiles.OPEN_MOUTHS_PROD_ALGORITHM_VERSION -> Projection.ROCK;
+			case StoredFormFiles.SOFT_WATERS_PROD_ALGORITHM_VERSION -> Projection.SOFT_WATERS;
+			case StoredFormFiles.WATERFALLS_PROD_ALGORITHM_VERSION, StoredFormFiles.ICE_SHORE_PROD_ALGORITHM_VERSION -> Projection.WATERFALLS;
 			default -> throw new IllegalArgumentException("Unknown terrain projection for producer " + producer);
 		};
-		return from(preset, inputVersion(preset), false, PresetFingerprinting.effectiveIslandMode(preset), strata, rock);
+		return from(preset, projection, PresetFingerprinting.effectiveIslandMode(preset), strata);
 	}
 
 	public static NativeStrata.Input strata(Preset preset, long seed, Consumer<String> warning) {
@@ -83,7 +87,11 @@ public final class FluvialInputFingerprint {
 
 	/** Identity of the terrain and climate inputs sampled by the native runoff producer. */
 	public static ArtifactFingerprint climateRunoff(Preset preset) {
-		var terrain = terrainProjection(preset, inputVersion(preset), false, PresetFingerprinting.effectiveIslandMode(preset));
+		return climateRunoff(preset, PresetFingerprinting.encode(preset));
+	}
+
+	private static ArtifactFingerprint climateRunoff(Preset preset, JsonObject encoded) {
+		var terrain = terrainProjection(preset, encoded, false, PresetFingerprinting.effectiveIslandMode(preset));
 		return ArtifactFingerprint.parse(PresetFingerprinting.sha256(terrain));
 	}
 
@@ -102,22 +110,37 @@ public final class FluvialInputFingerprint {
 
 	/** The A7 input projection using the mode that the earlier preset actually selected. */
 	public static ArtifactFingerprint legacyFrom(Preset preset, IslandGenerationMode previousMode) {
-		return from(preset, 1, true, previousMode, null, false);
+		return from(preset, Projection.LEGACY, previousMode, null);
 	}
 
-	private static ArtifactFingerprint from(Preset preset, int version, boolean legacyProjection, IslandGenerationMode islandMode,
-			NativeStrata.Input strata, boolean includeRock) {
-		JsonObject relevant = terrainProjection(preset, version, legacyProjection, islandMode);
+	private static ArtifactFingerprint from(Preset preset, Projection projection, IslandGenerationMode islandMode, NativeStrata.Input strata) {
+		var inputs = inputs(preset, projection, islandMode, strata);
+		placement(inputs, preset, projection);
+		return ArtifactFingerprint.parse(PresetFingerprinting.sha256(inputs));
+	}
+
+	/** The editor estimates the raw island and accounts for filter memory separately. Only the full key admits a result. */
+	public record EditorInputs(String input, String estimate, String filter) {}
+
+	public static EditorInputs forEditor(Preset preset) {
+		var inputs = inputs(preset, Projection.WATERFALLS, PresetFingerprinting.effectiveIslandMode(preset), strata(preset, 0L, ignored -> {}));
+		String estimate = PresetFingerprinting.sha256(inputs);
+		String filter = placement(inputs, preset, Projection.WATERFALLS);
+		return new EditorInputs(PresetFingerprinting.sha256(inputs), estimate, filter);
+	}
+
+	private static JsonObject inputs(Preset preset, Projection projection, IslandGenerationMode islandMode, NativeStrata.Input strata) {
+		boolean legacyProjection = projection == Projection.LEGACY;
+		JsonObject encoded = PresetFingerprinting.encode(preset, projection == Projection.WATERFALLS);
+		JsonObject relevant = terrainProjection(preset, encoded, legacyProjection, islandMode);
 		if (usesClimateRunoff(preset)) {
-			String runoffPreset = legacyProjection ? climateRunoff(preset).value() : PresetFingerprinting.sha256(relevant);
+			String runoffPreset = legacyProjection ? climateRunoff(preset, encoded).value() : PresetFingerprinting.sha256(relevant);
 			relevant.addProperty("runoffProfile", preset.fluvialErosion().runoffProfile.getSerializedName());
 			relevant.addProperty("runoffPreset", runoffPreset);
 		}
+		// Falls and ice shape the solved landmass after its terrain and rainfall have been sampled.
+		PresetFingerprinting.copyWater(encoded, relevant);
 		relevant.addProperty("hydrologyMode", preset.rivers().hydrologyMode.getSerializedName());
-		// The lattice and runoff are raw. A READY result also carries placements made on filtered ground.
-		if (preset.rivers().hydrologyMode == HydrologyMode.REALISTIC && preset.filters().erosion.isPhacelle()) {
-			relevant.addProperty("phacellePlacement", PresetFingerprints.filters(preset.filters()));
-		}
 		// Absence unambiguously means the original scale and ordered catalogue. Preserve that exact
 		// preimage, including when the registry explicitly contains the four built-in groups.
 		if (!legacyProjection && !strata.standardLayout()) {
@@ -130,7 +153,7 @@ public final class FluvialInputFingerprint {
 			relevant.addProperty("strataRegionSize", strata.scale());
 			relevant.addProperty("orderedStrataTags", ArtifactFingerprint.hashUtf8(groups.toString()).value());
 		}
-		if (includeRock) {
+		if (projection == Projection.ROCK || projection == Projection.SOFT_WATERS || projection == Projection.WATERFALLS) {
 			// The kinds of the rivers ask for the rock as the world generates it. Its rules version and its seed are named elsewhere.
 			var surface = preset.miscellaneous();
 			JsonObject rock = new JsonObject();
@@ -139,7 +162,21 @@ public final class FluvialInputFingerprint {
 			rock.addProperty("oreCompatibleStoneOnly", surface.oreCompatibleStoneOnly);
 			relevant.add("rock", rock);
 		}
-		return ArtifactFingerprint.parse(PresetFingerprinting.sha256(relevant));
+		return relevant;
+	}
+
+	// Lake heads, shores and the final survey read filtered ground from producer 34 on. Quick and Full share a world key.
+	private static String placement(JsonObject inputs, Preset preset, Projection projection) {
+		if (preset.rivers().hydrologyMode != HydrologyMode.REALISTIC) return "";
+		if (projection == Projection.WATERFALLS && preset.glaciersEnabled()) {
+			// The ice survey also rejects placed rills.
+			inputs.addProperty("glacierRills", preset.rivers().rillsEnabled);
+		}
+		boolean phacelle = preset.filters().erosion.isPhacelle();
+		if (!phacelle && projection != Projection.SOFT_WATERS && projection != Projection.WATERFALLS) return "";
+		String filter = PresetFingerprints.filters(preset.filters());
+		inputs.addProperty(phacelle ? "phacellePlacement" : "dropletPlacement", filter);
+		return filter;
 	}
 
 	static boolean usesClimateRunoff(Preset preset) {
@@ -147,8 +184,8 @@ public final class FluvialInputFingerprint {
 			&& preset.fluvialErosion().runoffProfile != FluvialRunoffProfile.LEGACY;
 	}
 
-	private static JsonObject terrainProjection(Preset preset, int version, boolean legacyProjection, IslandGenerationMode islandMode) {
-		JsonObject encoded = PresetFingerprinting.encode(preset);
+	private static JsonObject terrainProjection(Preset preset, JsonObject encoded, boolean legacyProjection, IslandGenerationMode islandMode) {
+		int version = legacyProjection ? 1 : inputVersion(preset);
 		JsonObject relevant = new JsonObject();
 		relevant.addProperty("inputFingerprintVersion", version);
 		JsonObject world = legacyProjection ? PresetFingerprinting.domainWorld(encoded, preset) : PresetFingerprinting.currentWorld(encoded, preset);

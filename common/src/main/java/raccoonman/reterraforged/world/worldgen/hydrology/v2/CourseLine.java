@@ -28,6 +28,9 @@ final class CourseLine {
         /** Level of the sea in blocks. Still water on land never stands below it. */
         default double seaLevel() { return Double.NEGATIVE_INFINITY; }
 
+        /** Level in blocks of the lake whose water covers the column, NaN without one. */
+        default double lake(double x, double z) { return Double.NaN; }
+
         /** Top block of the water as placed, including the world's sea tolerance. */
         default int waterTopY(double water) { return (int) Math.floor(water); }
     }
@@ -968,6 +971,8 @@ final class CourseLine {
                 CourseRules.STEEP_SHARE * ChannelNetwork.clamp01((CourseRules.STEEP_END_SLOPE - slope)
                     / (CourseRules.STEEP_END_SLOPE - network.meanderMaxSlope)));
             double wide = ChannelNetwork.clamp01((size[i] - 0.75 * network.meanderMinWidth) / (0.5 * network.meanderMinWidth));
+            // The width stands for strength against the bank. In soft ground a brook has enough of it too.
+            if (land != null) wide = Math.max(wide, land.softness(i));
             // What the line itself bends is no longer there for the meander.
             double budget = 1 / (ChannelNetwork.LINE_MIN_RADIUS_WIDTHS * size[i]) - Math.abs(bend);
             if (!(gentle * wide > 0 && budget > 0)) return 0;

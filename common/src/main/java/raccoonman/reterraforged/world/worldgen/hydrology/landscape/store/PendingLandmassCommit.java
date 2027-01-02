@@ -29,7 +29,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.artifact.UnsupportedArt
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.manifest.FluvialTransportIdentity;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.manifest.WorldFluvialManifestV4.EnvelopeRef;
 
-/** Durable intent to publish an explored READY entry from already staged artifacts. */
+/** Durable intent to publish an explored entry. A refusal has no artifacts or geometry proofs. */
 record PendingLandmassCommit(LandmassEntry entry, List<EnvelopeRef> geometry) {
 	static final String SUFFIX = ".pending-commit";
 	private static final String RASTER_SUFFIX = ".pending-raster";
@@ -42,10 +42,10 @@ record PendingLandmassCommit(LandmassEntry entry, List<EnvelopeRef> geometry) {
 	private static final long MAXIMUM_BYTES = encodedLength(LandmassEntry.MAXIMUM_BYTES, MAXIMUM_GEOMETRY_REFERENCES);
 
 	PendingLandmassCommit {
-		if (entry == null || entry.status() != LandmassEntry.Status.READY || entry.origin() != LandmassEntry.Origin.EXPLORED) {
-			throw new IllegalArgumentException("A pending commit must hold an explored READY entry");
+		if (entry == null || entry.origin() != LandmassEntry.Origin.EXPLORED) {
+			throw new IllegalArgumentException("A pending commit must hold an explored entry");
 		}
-		if (geometry == null || geometry.size() > MAXIMUM_GEOMETRY_REFERENCES) {
+		if (geometry == null || geometry.size() > MAXIMUM_GEOMETRY_REFERENCES || !entry.ready() && !geometry.isEmpty()) {
 			throw new IllegalArgumentException("Invalid pending commit geometry count");
 		}
 		var keys = new HashSet<ArtifactKey>();

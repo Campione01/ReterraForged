@@ -154,15 +154,18 @@ final class EditorHydrology implements HydrologyGroup.Computation {
 	static boolean selectSpawn(Preset preset, int x, int z, Runnable updateDraft, Supplier<String> drawnIdentity, Runnable redraw) {
 		var spawn = preset.world().properties;
 		boolean realistic = preset.rivers().hydrologyMode == HydrologyMode.REALISTIC;
-		String before = realistic ? drawnIdentity.get() : null;
 		spawn.spawnType = SpawnType.USER_SELECTED;
 		spawn.spawnX = x;
 		spawn.spawnZ = z;
-		if (realistic) {
-			updateDraft.run();
-			if (!before.equals(drawnIdentity.get())) redraw.run();
-		}
+		if (realistic) updateDraft(updateDraft, drawnIdentity, redraw);
 		return realistic;
+	}
+
+	/** {@code redraw} runs where the result on hand no longer belongs to the updated draft, or belongs to it again: the pictures are then made with another one. */
+	static void updateDraft(Runnable updateDraft, Supplier<String> drawnIdentity, Runnable redraw) {
+		String before = drawnIdentity.get();
+		updateDraft.run();
+		if (!before.equals(drawnIdentity.get())) redraw.run();
 	}
 
 	/** Why the world cannot be made with these settings yet: it needs a computation that belongs to them. Null while it can. */

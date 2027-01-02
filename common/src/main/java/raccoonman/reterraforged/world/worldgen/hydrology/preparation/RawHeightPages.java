@@ -30,15 +30,20 @@ final class RawHeightPages {
 	private static final int SLOTS_PER_OUTGOING = 512;
 
 	/** Each slot covers a 4 KiB payload, bitmap, index and links. Doubles take two slots.
-	 * Pins cover simultaneous batch entries (including aliases), independent of page count. */
-	record Capacity(int slots, int pins, int historyPages, long diskBytes, int directorySlots) {
+	 * Pins cover simultaneous batch entries (including aliases), independent of page count.
+	 * The file takes {@code ampleDiskBytes} where nothing else needs the room, see {@link TerrainScratch#openHeightRing}. */
+	record Capacity(int slots, int pins, int historyPages, long diskBytes, long ampleDiskBytes, int directorySlots) {
 		private static final int SLOT_BYTES = 5120;
+
+		Capacity(int slots, int pins, int historyPages, long diskBytes, int directorySlots) {
+			this(slots, pins, historyPages, diskBytes, diskBytes, directorySlots);
+		}
 
 		/** Heap bytes of {@code slots} slots that all hold a page. */
 		static long pageBytes(int slots) { return (long) SLOT_BYTES * slots; }
 
 		Capacity {
-			if (slots < 1 || pins < 1 || historyPages < 0 || diskBytes < 0 || directorySlots < 0) {
+			if (slots < 1 || pins < 1 || historyPages < 0 || diskBytes < 0 || ampleDiskBytes < diskBytes || directorySlots < 0) {
 				throw new IllegalArgumentException("Invalid height page grant");
 			}
 		}
@@ -47,7 +52,7 @@ final class RawHeightPages {
 			return 4096L + Lease.array(8L * this.slots) + pageBytes(this.slots) + 256L * this.pins
 				+ (measured ? historyCapacity(this.historyPages) : 0)
 				+ (this.diskBytes == 0 || this.directorySlots == 0 ? 0
-					: HeightPageCodec.DENSE_BYTES + HeightPageRing.capacityBytes(this.diskBytes, this.directorySlots)
+					: HeightPageCodec.DENSE_BYTES + HeightPageRing.capacityBytes(this.ampleDiskBytes, this.directorySlots)
 						+ HeightPageRing.capacityBytes(this.parkingBytes(), this.slots));
 		}
 
@@ -367,7 +372,7 @@ final class RawHeightPages {
 		this.free = new int[capacity.slots][];
 		this.counts = measured ? new Counts(capacity.historyPages) : null;
 		this.scratch = scratch;
-		var file = TerrainFrameCache.openRing(scratch, capacity.diskBytes, capacity.directorySlots);
+		var file = TerrainFrameCache.openRing(scratch, capacity.diskBytes, capacity.ampleDiskBytes, capacity.directorySlots);
 		this.ring = file == null || file.reservedBytes() == 0 ? null : file;
 		this.outgoing = this.ring == null ? 0 : capacity.slots / SLOTS_PER_OUTGOING;
 		if (this.outgoing > 0) this.ring.hold(this.outgoing);
@@ -568,7 +573,7 @@ final class RawHeightPages {
 		if (this.pinned != 0) return stay(count, "a page is in use");
 		if (this.ring == null) return stay(count, "the pool has no scratch file");
 		if (this.parked != null) this.parked.hold(1);
-		else this.parked = TerrainFrameCache.openRing(this.scratch, this.capacity.parkingBytes(), this.capacity.slots);
+		else this.parked = TerrainFrameCache.openRing(this.scratch, this.capacity.parkingBytes(), this.capacity.parkingBytes(), this.capacity.slots);
 		if (this.parked == null) return stay(count, "no file for them, the scratch folder is busy or full");
 		int moved = 0;
 		boolean stored = false;

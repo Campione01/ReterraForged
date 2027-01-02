@@ -119,7 +119,7 @@ public class FancyRiverGenerator extends BaseRiverGenerator<FancyContinentGenera
 		RiverCarver.Settings settings = BaseRiverGenerator.creatSettings(random);
 		settings.fadeIn = config.fade;
 		settings.valleySize = 275.0F * River.FORK_VALLEY.next(random);
-		RiverWarp riverWarp = RiverWarp.create(0.1F, 0.85F, random);
+		RiverWarp riverWarp = rootWarp(river, random);
 		RiverCarver carver = new RiverCarver(river, riverWarp, config, settings, this.levels);
 		Network.Builder network = Network.builder(carver);
 		roots.add(network);

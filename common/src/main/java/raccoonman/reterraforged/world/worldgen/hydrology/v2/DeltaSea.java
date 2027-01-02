@@ -1,6 +1,7 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.v2;
 
 import java.util.Arrays;
+import java.util.BitSet;
 
 /**
  * The ground and the sea around one river mouth: the nodes of the lattice, between which it interpolates, and on squares of
@@ -86,7 +87,7 @@ final class DeltaSea {
     static long squareBytes(double reach) {
         double squares = 2 * halfBlocks(reach) / SQUARE;
         // Seven columns stay and as many work beside them while they are made. The wide squares are a quarter as many.
-        return (long) (14 * Float.BYTES * squares * squares) + 1024;
+        return (long) (14 * Float.BYTES * squares * squares) + 1024 + HeightColumns.SCRATCH_BYTES + 3 * AdaptiveLeaves.arrayBytes(4L * RealShore.BATCH);
     }
 
     private double between(float[] column, double x, double z) {
@@ -197,7 +198,9 @@ final class DeltaSea {
         var across = new Axis(x0 + SQUARE / 2, SQUARE, side, in.originX, left);
         var down = new Axis(z0 + SQUARE / 2, SQUARE, side, in.originZ, top);
         boolean anyOther = false;
-        for (int j = 0; j < side; j++) anyOther |= look(j, across, down, dry, otherSea, otherLand);
+        // Deltas predating the mouth survey used the solved coast alone.
+        boolean preserveLand = in.read.landAboveSea != 0 && RiverPieces.MOUTHS.on();
+        for (int j = 0; j < side; j++) anyOther |= look(j, across, down, dry, otherSea, otherLand, preserveLand);
         if (!earlier.isEmpty()) lookAtEarlier(earlier, dry);
         off = distances(dry, side);
         offShore(dry);
@@ -207,16 +210,17 @@ final class DeltaSea {
         slope(even, side, SQUARE, shoreX, shoreZ);
         room = new float[n];
         Arrays.fill(room, ROOM);
-        keepStrait(dry, startX, startZ, strait);
+        keepStrait(dry, earlier, across, down, startX, startZ, strait);
         if (anyOther) {
-            keep(distances(otherSea, side), FOREIGN_SEA);
+            // The unevenness of the front stays on this side of it.
+            keep(distances(otherSea, side), FOREIGN_SEA + DeltaShape.MOST_ROUGH);
             keep(distances(otherLand, side), DeltaMouths.STRAIT);
         }
         findWayOut();
     }
 
     /** One row of squares. Whether any of them belongs to others. */
-    private boolean look(int j, Axis across, Axis down, boolean[] dry, boolean[] otherSea, boolean[] otherLand) {
+    private boolean look(int j, Axis across, Axis down, boolean[] dry, boolean[] otherSea, boolean[] otherLand, boolean preserveLand) {
         int before = down.before[j] * nodes, nearest = down.nearest[j] * nodes;
         double b = down.behind[j];
         boolean any = false;
@@ -225,7 +229,11 @@ final class DeltaSea {
             byte whose = owner[nearest + across.nearest[i]];
             height[at] = (float) between(ground, node, across.behind[i], b);
             dry[at] = height[at] >= in.seaLevel;
-            if (whose == OWN) continue;
+            if (whose == OWN) {
+                // Even a whole facing coast can be dry only because the reader preserves the raw land.
+                if (!dry[at] && preserveLand) dry[at] = between(raw, node, across.behind[i], b) >= in.seaLevel;
+                continue;
+            }
             otherSea[at] = whose == OTHER_SEA;
             otherLand[at] = whose == OTHER_LAND;
             any |= whose != SPECK;
@@ -256,14 +264,106 @@ final class DeltaSea {
     }
 
     /** The current keeps a strait open: no new land near a coast that faces the river across the water. */
-    private void keepStrait(boolean[] dry, double startX, double startZ, double from) {
-        boolean[] facing = new boolean[side * side];
+    private void keepStrait(boolean[] dry, DeltaColumns.Builder earlier, Axis across, Axis down, double startX, double startZ, double from) {
+        boolean[] facing = new boolean[side * side], aside = new boolean[side * side];
         boolean any = false;
-        for (int j = 1; j < side - 1; j++) any |= facing(j, dry, startX, startZ, from, facing);
-        if (any) keep(distances(facing, side), DeltaMouths.STRAIT);
+        for (int j = 1; j < side - 1; j++) any |= facing(j, dry, startX, startZ, from, facing, aside);
+        if (!any) return;
+        if (in.blockBase != null && in.blockBase.source() instanceof RiverDeltas.ParallelSeaFloor terrain) {
+            new RealShore(dry, earlier, across, down, terrain.pointSampler()).follow(facing, aside);
+        }
+        keep(distances(facing, side), DeltaMouths.STRAIT);
     }
 
-    private boolean facing(int j, boolean[] dry, double startX, double startZ, double from, boolean[] facing) {
+    /**
+     * Moves a shore from the straight lines between the nodes to where the real ground crosses the sea. The squares of the line are asked
+     * first, and from each that turns out different those around it, so the shore is followed into bays and round points that no node has
+     * seen. What is asked does not depend on the order.
+     */
+    private final class RealShore {
+        static final int BATCH = 256;
+        final boolean[] dry;
+        final DeltaColumns.Builder earlier;
+        final Axis across, down;
+        final RiverDeltas.ShoreColumns terrain;
+        final BitSet asked = new BitSet(side * side);
+        int[] waiting = new int[BATCH];
+        int count;
+
+        /** @param dry which squares are land by the nodes and by the deltas that are already there. Changed where the ground says otherwise */
+        RealShore(boolean[] dry, DeltaColumns.Builder earlier, Axis across, Axis down, RiverDeltas.ShoreColumns terrain) {
+            this.dry = dry;
+            this.earlier = earlier;
+            this.across = across;
+            this.down = down;
+            this.terrain = terrain;
+        }
+
+        /**
+         * @param shore squares of water beside the line, none in the outermost row. Afterwards those beside the real shore
+         * @param aside those beside the rest of the line. The real shore nearest to them is not taken
+         */
+        void follow(boolean[] shore, boolean[] aside) {
+            for (int at = 0; at < shore.length; at++) {
+                if (!shore[at]) continue;
+                ask(at);
+                for (int beside : new int[]{at - 1, at + 1, at - side, at + side}) if (dry[beside]) ask(beside);
+            }
+            int[] x = new int[BATCH], z = new int[BATCH];
+            float[] base = new float[BATCH];
+            for (int from = 0, to; from < count; from = to) {
+                to = Math.min(count, from + BATCH);
+                for (int k = from; k < to; k++) {
+                    x[k - from] = x0 + waiting[k] % side * SQUARE + SQUARE / 2;
+                    z[k - from] = z0 + waiting[k] / side * SQUARE + SQUARE / 2;
+                }
+                terrain.seaHeights(x, z, to - from, base);
+                for (int k = from; k < to; k++) dry[waiting[k]] = land(waiting[k], base[k - from]);
+                for (int k = from; k < to; k++) unlike(waiting[k], true);
+            }
+            float[] near = distances(shore, side), nearAside = distances(aside, side);
+            for (int k = 0; k < count; k++) {
+                int at = waiting[k];
+                shore[at] = !dry[at] && near[at] <= nearAside[at] && unlike(at, false);
+            }
+        }
+
+        /** Whether a square beside this one is land where this is water, or the reverse. */
+        private boolean unlike(int at, boolean ask) {
+            boolean any = false;
+            int i = at % side, j = at / side;
+            for (int d = 0; d < 4; d++) {
+                int x = i + FluvialReader.OFFSET_X[d], z = j + FluvialReader.OFFSET_Z[d], beside = z * side + x;
+                if (x < 0 || z < 0 || x >= side || z >= side || dry[beside] == dry[at]) continue;
+                any = true;
+                if (ask) ask(beside);
+            }
+            return any;
+        }
+
+        /** What belongs to others, and what an earlier delta has laid, stays as it is. */
+        private void ask(int at) {
+            int i = at % side, j = at / side;
+            byte whose = owner[down.nearest[j] * nodes + across.nearest[i]];
+            if (asked.get(at) || whose != OWN && whose != SPECK) return;
+            if (!earlier.isEmpty() && earlier.at(x0 + i * SQUARE + SQUARE / 2, z0 + j * SQUARE + SQUARE / 2) != 0) return;
+            asked.set(at);
+            if (count == waiting.length) waiting = Arrays.copyOf(waiting, 2 * count);
+            waiting[count++] = at;
+        }
+
+        /** The solve has changed the ground by as much as lies between the nodes. The reader adds the same. */
+        private boolean land(int at, float base) {
+            int i = at % side, j = at / side, node = down.before[j] * nodes + across.before[i];
+            double change = between(ground, node, across.behind[i], down.behind[j]) - between(raw, node, across.behind[i], down.behind[j]);
+            boolean speck = owner[down.nearest[j] * nodes + across.nearest[i]] == SPECK;
+            // As in ColumnComposer, a correction cannot drown dry ground when the land guard is on.
+            return base + change >= in.seaLevel || (speck || in.read.landAboveSea != 0) && base >= in.seaLevel;
+        }
+    }
+
+    /** Sorts the squares of water beside land in one row. */
+    private boolean facing(int j, boolean[] dry, double startX, double startZ, double from, boolean[] facing, boolean[] aside) {
         boolean any = false;
         for (int i = 1, at = j * side + 1; i < side - 1; i++, at++) {
             if (dry[at] || !(dry[at - 1] || dry[at + 1] || dry[at - side] || dry[at + side])) continue;
@@ -273,6 +373,8 @@ final class DeltaSea {
             if (far > from && shoreX[at] * toX + shoreZ[at] * toZ > 0.45 * steep * far) {
                 facing[at] = true;
                 any = true;
+            } else {
+                aside[at] = true;
             }
         }
         return any;

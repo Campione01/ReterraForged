@@ -27,7 +27,9 @@ public class RiverBandTest {
     void distancesStartAtTheWetEdgeAndHeightsUseFinishedBlocks(double reach) {
         var plain = straight(reach);
         var out = new BlockSample();
-        try (var reader = new FluvialReader(table(plain)); var old = new FluvialReader(plain)) {
+        var stored = table(plain);
+        stored.header.read.softWaters = false;
+        try (var reader = new FluvialReader(stored); var old = new FluvialReader(plain)) {
             for (int side : new int[] {-1, 1}) {
                 for (int distance : new int[] {2, 6, 12, 13}) {
                     int z = 200 + side * (4 + distance);
@@ -50,6 +52,57 @@ public class RiverBandTest {
         }
     }
 
+    // Project every chord, independently of the dry search and its window. A cap
+    // on the next chord can be nearer than the normal to the local centreline.
+    static double edge(FluvialReader r, RiverEdges section, int stream, int x, int z) {
+        return projection(r, section, stream, x, z).distance();
+    }
+
+    record Projection(double distance, double arc) {}
+
+    static Projection projection(FluvialReader r, RiverEdges section, int stream, int x, int z) {
+        var v = r.v;
+        double nearest = Double.POSITIVE_INFINITY, arc = 0;
+        for (int q = v.start[stream]; q < v.start[stream + 1] - 1; q++) {
+            double dx = v.x[q + 1] - v.x[q], dz = v.z[q + 1] - v.z[q];
+            double t = Math.clamp(((x - v.x[q]) * dx + (z - v.z[q]) * dz) / (dx * dx + dz * dz), 0, 1);
+            double offset = RiverSection.offset(v, q, t, x, z);
+            double d = section.read(r, q, t).distance(offset);
+            if (d < nearest) {
+                nearest = d;
+                arc = r.arcAt[q] + t * (r.arcAt[q + 1] - r.arcAt[q]);
+            }
+        }
+        return new Projection(nearest, arc);
+    }
+
+    @ParameterizedTest
+    @ValueSource(doubles = {0, 16})
+    void bandsMoveWithBothShoresAndKeepTheirHeightLimits(double reach) {
+        var stored = table(straight(reach));
+        stored.header.read.softWaters = true;
+        var section = new RiverEdges();
+        var out = new BlockSample();
+        try (var r = new FluvialReader(stored)) {
+            for (int side : new int[] {-1, 1}) {
+                for (int offset = 6; offset <= 17; offset++) {
+                    int z = 200 + side * offset;
+                    double d = edge(r, section, 0, 140, z);
+                    r.sample(140, z, 90, out);
+                    assertTrue(Double.isNaN(out.water));
+                    assertEquals(d, out.distanceToWater, 1e-12);
+                    int band = d <= 2 && Math.floor(out.height) == 90 ? ColumnClass.BAND_WET_EDGE
+                        : d <= 6 ? ColumnClass.BAND_FLOODED : d <= 12 ? ColumnClass.BAND_BANK : ColumnClass.BAND_NONE;
+                    assertEquals(ColumnClass.of(0, 0, band, 0), out.columnClass);
+                }
+            }
+            r.sample(140, 216, 93, out);
+            assertEquals(ColumnClass.BAND_BANK, ColumnClass.band(out.columnClass));
+            r.sample(140, 216, 96, out);
+            assertEquals(0, out.columnClass);
+        }
+    }
+
     @Test
     void aGroundMarkDoesNotHideItsBand() {
         var out = new BlockSample();
@@ -65,19 +118,44 @@ public class RiverBandTest {
         }
     }
 
-    @Test
-    void theNearestEdgeWinsAtAJoinAndTiesUseIndexOrder() {
+    private static StoredForm join(boolean moving) {
         var flat = GateFixtures.flatForm(0, null, 0, 0);
         var v = GateFixtures.drawnVectors(flat, line(190, 86),
             new GateFixtures.Drawn().at(100, 210, 90, 8).to(200, 210, 90, 8, 4).to(240, 190, 86, 8, 4));
         v.end[1] = ChannelVectors.END_JOIN;
         v.receiving[1] = 0;
+        var form = table(new StoredForm(flat.header, flat.tiles, v));
+        form.header.read.softWaters = moving;
+        return form;
+    }
+
+    @Test
+    void theNearestEdgeWinsAtAJoinAndTiesUseIndexOrder() {
         var out = new BlockSample();
-        try (var r = new FluvialReader(table(new StoredForm(flat.header, flat.tiles, v)))) {
+        try (var r = new FluvialReader(join(false))) {
             r.sample(140, 201, 90, out);
             assertEquals(ColumnClass.BAND_FLOODED, ColumnClass.band(out.columnClass));
             r.sample(140, 200, 90, out);
             assertEquals(ColumnClass.BAND_BANK, ColumnClass.band(out.columnClass));
+        }
+    }
+
+    @Test
+    void aTieOfTwoBanksUsesIndexOrder() {
+        var out = new BlockSample();
+        var section = new RiverEdges();
+        try (var r = new FluvialReader(join(true))) {
+            for (int x : new int[]{100, 140}) {
+                for (int z = 198; z <= 202; z++) {
+                    double first = edge(r, section, 0, x, z), second = edge(r, section, 1, x, z);
+                    if (z == 200) assertEquals(first, second);
+                    r.sample(x, z, 90, out);
+                    assertEquals(Math.min(first, second), out.distanceToWater, 1e-12);
+                    assertEquals(first <= second ? 86 : 90, out.edgeLevel);
+                    int band = second < first && second <= 6 ? ColumnClass.BAND_FLOODED : ColumnClass.BAND_BANK;
+                    assertEquals(band, ColumnClass.band(out.columnClass));
+                }
+            }
         }
     }
 

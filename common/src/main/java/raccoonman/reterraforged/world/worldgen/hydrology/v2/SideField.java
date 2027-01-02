@@ -22,14 +22,19 @@ final class SideField {
         double allow, steep, rapid, hard, level, width, face, apron, along, outlet;
     }
 
-    void sample(FluvialReader r, int x, int z) {
+    void sample(FluvialReader r, int x, int z, int hint) {
         int left = x & -STEP, top = z & -STEP;
         double u = (x - left) / (double) STEP, v = (z - top) / (double) STEP;
+        int a = Math.floorMod(left / STEP, stride), b = a + 1 == stride ? 0 : a + 1;
+        int first = (top / STEP & (corners.length == 2 * stride ? 1 : 3)) * stride;
+        int next = first + stride == corners.length ? 0 : first + stride;
         support = weight = allow = steep = rapid = hard = level = width = face = apron = along = outlet = 0;
-        add(r, left, top, (1 - u) * (1 - v));
-        add(r, left + STEP, top, u * (1 - v));
-        add(r, left, top + STEP, (1 - u) * v);
-        add(r, left + STEP, top + STEP, u * v);
+        add(r, left, top, (1 - u) * (1 - v), first + a, hint);
+        if (u != 0) add(r, left + STEP, top, u * (1 - v), first + b, hint);
+        if (v != 0) {
+            add(r, left, top + STEP, (1 - u) * v, next + a, hint);
+            if (u != 0) add(r, left + STEP, top + STEP, u * v, next + b, hint);
+        }
         // Missing corners are beyond the reach. The shoulder already tapers to it.
         // Count excluded river kinds in the fade, but never spend that distance twice.
         if (support > 0 && support < 1) allow /= support;
@@ -46,17 +51,14 @@ final class SideField {
         }
     }
 
-    private void add(FluvialReader r, int x, int z, double w) {
-        if (w == 0) return;
-        int index = corners.length == 16 && stride == 4 ? (x / STEP & 3) | (z / STEP & 3) << 2
-            : Math.floorMod(x / STEP, stride) + (z / STEP & 1) * stride;
+    private void add(FluvialReader r, int x, int z, double w, int index, int hint) {
         Corner c = corners[index];
         if (c == null) corners[index] = c = new Corner();
         if (c.reader != r.identity || x != c.x || z != c.z) {
             c.reader = null;
             c.x = x;
             c.z = z;
-            pick(c, r, x, z);
+            pick(c, r, x, z, hint);
             c.reader = r.identity;
         }
         if (c.outside) return;
@@ -80,7 +82,9 @@ final class SideField {
             || r.kindAt[q] == ChannelVectors.KIND_OXBOW && RiverSection.widest(r.v, q) < 8;
     }
 
-    private static void pick(Corner c, FluvialReader r, int x, int z) {
+    RiverEdges section;
+
+    private void pick(Corner c, FluvialReader r, int x, int z, int hint) {
         ChannelVectors v = r.v;
         int cell = ColumnComposer.channelCell(v, x, z);
         c.allow = 0;
@@ -88,17 +92,35 @@ final class SideField {
         if (cell < 0) return;
         int q = -1;
         double edge = Double.POSITIVE_INFINITY, t = 0;
-        for (int i = v.cellStart[cell]; i < v.cellStart[cell + 1]; i++) {
-            int k = v.cellSegment[i];
-            if (!water(r, k)) continue;
+        // Try the column's chord first if it is also in the corner's
+        // index. Break ties in index order even after that head start.
+        int from = v.cellStart[cell], stop = v.cellStart[cell + 1], best = stop;
+        int guess = from;
+        if (hint >= 0) {
+            while (guess < stop && v.cellSegment[guess] != hint) guess++;
+            if (guess == stop) guess = from;
+        }
+        for (int i = from; i < stop; i++) {
+            int slot = i == from ? guess : i == guess ? from : i;
+            int k = v.cellSegment[slot];
+            if (!water(r, k) || r.repeated(k)) continue;
             double dx = (double) v.x[k + 1] - v.x[k], dz = (double) v.z[k + 1] - v.z[k];
             double a = x - (double) v.x[k], b = z - (double) v.z[k];
             double f = ColumnComposer.projectionT(a, b, dx, dz, dx * dx + dz * dz);
             a -= f * dx;
             b -= f * dz;
             double width = RiverSection.width(v, k, f);
-            double d = Math.sqrt(a * a + b * b) - RiverSection.halfWidth(width, r.rp.minHalfWidth);
-            if (d >= edge || d >= RiverSection.sideReach(r, k, width)) continue;
+            double distance = Math.sqrt(a * a + b * b);
+            double d = distance - RiverSection.halfWidth(width, r.rp.minHalfWidth);
+            if (RiverEdges.active(r, k) && !RiverEdges.stays(r, k, f, width, d)) {
+                // A taper moves the projection itself.
+                if (d > edge + RiverEdges.extent(r, k, width) + 1e-6
+                        && (v.tapers == null || v.tapers[r.streamAt[k]] == 0)) continue;
+                if (section == null) section = new RiverEdges();
+                d = section.pointDistance(r, k, f, Math.copySign(distance, dx * b - dz * a), x, z);
+            }
+            if (d > edge || d == edge && slot >= best || d >= RiverSection.sideReach(r, k, width)) continue;
+            best = slot;
             edge = d;
             q = k;
             t = f;
@@ -107,6 +129,11 @@ final class SideField {
         if (q < 0) return;
         c.outside = false;
         if (ChannelBanks.gorge(v, q)) return;
+        profile(c, r, x, z, q, t, edge);
+    }
+
+    private static void profile(Corner c, FluvialReader r, int x, int z, int q, double t, double edge) {
+        ChannelVectors v = r.v;
         int s = r.streamAt[q], first = v.start[s], last = v.start[s + 1] - 1;
         double at = r.arcAt[q] + t * (r.arcAt[q + 1] - r.arcAt[q]);
         double span = Math.max(48, 4 * c.width);
@@ -116,12 +143,15 @@ final class SideField {
         c.steep = Planform.smooth((grade - 0.015) / 0.02);
         c.level = r.referenceLevel(q, t, Math.max(3, 0.5 * edge));
         c.along = at;
-        boolean right = RiverSection.right(v, q, x, z);
+        boolean right = RiverSection.right(r, q, x, z);
         int seed = Math.round(v.x[first]) * 73856093 ^ Math.round(v.z[first]) * 19349663;
         double turn = r.bendAt == null ? 0 : (right ? -1 : 1) * r.rp.bendAsymmetry
             * (r.bendAt[q] + t * (r.bendAt[q + 1] - r.bendAt[q]));
         c.face = ValleySides.exposure(turn, at, seed, right);
         c.apron = ValleySides.apron(c.width, c.face, at, right ? seed : ~seed);
+        if (FallRules.enabled(r.rp) && grade > 0.02) {
+            c.apron = FallLip.bench(right, seed, at, c.apron, grade * (end - start), c.width);
+        }
         c.hard = c.rapid = c.outlet = 0;
         if (v.table == null) {
             c.allow = 1;

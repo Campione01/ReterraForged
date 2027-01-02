@@ -21,6 +21,7 @@ import raccoonman.reterraforged.network.hydrology.HydrologyControlRequest.Reques
 import raccoonman.reterraforged.network.hydrology.HydrologyLimits;
 import raccoonman.reterraforged.network.hydrology.HydrologySnapshot.Quality;
 import raccoonman.reterraforged.server.ExplorationHooks;
+import raccoonman.reterraforged.world.worldgen.BiomeAreaCommand;
 
 /** The registration path is independent of the optional REALISTIC server service. */
 public final class HydrologyCommands {
@@ -73,7 +74,7 @@ public final class HydrologyCommands {
 			.then(Commands.literal("cancel").executes(context -> ExplorationHooks.cancelTravel(context.getSource().getPlayerOrException())))
 			.then(Commands.argument("dimension", DimensionArgument.dimension()).requires(ExplorationHooks::hydrologyCanControl)
 				.then(Commands.argument("position", Vec3Argument.vec3()).executes(HydrologyCommands::travel)));
-		dispatcher.register(Commands.literal("rtf").then(Commands.literal("hydrology")
+		dispatcher.register(Commands.literal("rtf").then(BiomeAreaCommand.locate()).then(Commands.literal("hydrology")
 			.then(status).then(pregenerate).then(workers).then(startAhead).then(quality).then(travel).then(export)
 			.then(writable("pause").executes(context -> control(context.getSource(), new HydrologyControlRequest.SetPaused(true))))
 			.then(writable("resume").executes(context -> control(context.getSource(), new HydrologyControlRequest.SetPaused(false))))));

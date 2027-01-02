@@ -21,7 +21,7 @@ final class DeltaMouths {
     /** Share of the ground within the reach that becomes land. The rest are bays between the arms. */
     private static final double LAND_SHARE = 0.6;
     /** A mouth without room for this many river widths gets only its bar. */
-    private static final double LEAST_REACH_WIDTHS = 10.0;
+    static final double LEAST_REACH_WIDTHS = 10.0;
     /** Share of the ground within the reach that has to be sea: a narrow inlet stays an inlet. */
     private static final double LEAST_OPEN_SHARE = 0.25;
     /** Share of the directions ahead in which the sea is open as far as the arms may come. */
@@ -62,6 +62,8 @@ final class DeltaMouths {
     private final BitSet asked = new BitSet(), ours = new BitSet();
     /** How many mouths got which {@link Verdict}. */
     final int[] verdicts = new int[Verdict.values().length];
+    /** Per stream the blocks that it has to lay down before its mouth. */
+    private double[] sand;
 
     DeltaMouths(HydrologyInput in, StoredForm form) {
         this.in = in;
@@ -80,9 +82,11 @@ final class DeltaMouths {
         order.sort(Comparator.<Integer>comparingDouble(k -> -rivers.discharge()[k]).thenComparingInt(vectors::sourceStream));
         var claimed = new HashSet<Integer>();
         var found = new ArrayList<Mouth>();
+        sand = new double[rivers.outlet().length];
         for (int k : order) {
             in.control.check();
             double volume = claimed.add(rivers.outlet()[k]) ? Math.max(0.0, deltaShare * rivers.sediment()[k] * SEA_STAND_SHARE) : 0.0;
+            sand[k] = volume;
             int end = vectors.start[k + 1] - 1;
             var mouth = new Mouth(k, vectors.x[end], vectors.z[end], rivers.width()[k], rivers.depth()[k], volume, 0.0);
             // One width for the decision in every mode: how wide a mode draws the river does not matter here.
@@ -91,6 +95,9 @@ final class DeltaMouths {
         }
         return found;
     }
+
+    /** Blocks that a stream has to lay down before its mouth, as a delta or under water. Known once {@link #find} has run, 0 before. */
+    double sand(int stream) { return sand == null ? 0.0 : sand[stream]; }
 
     private Verdict judge(Mouth mouth, double width, List<Mouth> found) {
         var sea = new Spread(mouth.x, mouth.z);

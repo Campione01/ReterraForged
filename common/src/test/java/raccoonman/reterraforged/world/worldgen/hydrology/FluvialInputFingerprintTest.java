@@ -12,6 +12,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.api.parallel.Resources;
 
+import com.mojang.serialization.JsonOps;
+
 import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.IslandGenerationMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
@@ -25,6 +27,7 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialQua
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialRunoffProfile;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.StoredFormFiles;
+import raccoonman.reterraforged.world.worldgen.hydrology.preparation.FluvialPreparationRequest;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.NativeStrata;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverPieces;
 
@@ -35,15 +38,236 @@ class FluvialInputFingerprintTest {
 	}
 
 	@Test
-	void theCoverRuleKeepsTheTerrainAndRainOfTheExistingWorld() {
-		var current = Presets.makeRTFDefault().forNewWorld();
-		assertEquals(WorldRules.BAR_FRONT, current.rulesVersion());
-		for (int rules : new int[] {WorldRules.EXTRA_AIR, WorldRules.RIVER_FACE_COVER}) {
-			var existing = TestContexts.withRules(current, rules);
-			assertEquals(FluvialInputFingerprint.from(existing), FluvialInputFingerprint.from(current));
-			assertEquals(FluvialInputFingerprint.climateRunoff(existing), FluvialInputFingerprint.climateRunoff(current));
-			assertEquals(IslandDomainFingerprint.from(existing), IslandDomainFingerprint.from(current));
+	void theCoverRulesShareTerrainAndRainUntilTheLatticeChanges() {
+		var current = TestContexts.withRules(Presets.makeRTFDefault(), WorldRules.WIDE_LATTICES);
+		current.rivers().hydrologyMode = HydrologyMode.REALISTIC;
+		var previous = TestContexts.withRules(current, WorldRules.BEACH_TURF);
+		assertSameLandscape(current, TestContexts.withRules(current, WorldRules.CRATER_FLOOR));
+		for (int rules = WorldRules.LARGE_LANDMASSES; rules < WorldRules.BEACH_TURF; rules++) {
+			assertSameLandscape(previous, TestContexts.withRules(current, rules));
 		}
+		assertNotEquals(PresetFingerprints.whole(previous), PresetFingerprints.whole(current));
+		assertNotEquals(PresetFingerprints.forAdmission(previous), PresetFingerprints.forAdmission(current));
+		assertNotEquals(FluvialInputFingerprint.from(previous), FluvialInputFingerprint.from(current));
+		assertNotEquals(FluvialInputFingerprint.climateRunoff(previous), FluvialInputFingerprint.climateRunoff(current));
+		assertNotEquals(IslandDomainFingerprint.from(previous), IslandDomainFingerprint.from(current));
+	}
+
+	/** A datapack written by hand. The codec gives it the islands every new preset has, so its land is the same. */
+	@Test
+	void aPresetWithoutIslandsHasTheInputsOfTheDefaultOnes() {
+		var full = Presets.makeRTFDefault();
+		full.rivers().hydrologyMode = HydrologyMode.REALISTIC;
+		var file = Preset.DIRECT_CODEC.encodeStart(JsonOps.INSTANCE, full).getOrThrow().getAsJsonObject();
+		assertNotNull(file.remove("island"));
+		var world = Preset.DIRECT_CODEC.parse(JsonOps.INSTANCE, file).getOrThrow();
+		assertEquals(FluvialInputFingerprint.from(full), FluvialInputFingerprint.from(world));
+		assertEquals(FluvialInputFingerprint.legacyFrom(full), FluvialInputFingerprint.legacyFrom(world));
+		assertEquals(FluvialInputFingerprint.climateRunoff(full), FluvialInputFingerprint.climateRunoff(world));
+		assertEquals(FluvialInputFingerprint.forEditor(full), FluvialInputFingerprint.forEditor(world));
+		assertEquals(IslandDomainFingerprint.from(full), IslandDomainFingerprint.from(world));
+	}
+
+	@Test
+	void olderRulesKeepTheirInputsEvenWhenTheNewChoicesArePresent() {
+		var selected = selectedFeatures();
+		var plain = Presets.makeRTFDefault();
+		plain.rivers().hydrologyMode = HydrologyMode.REALISTIC;
+		plain.terrain().general.globalHorizontalScale = selected.terrain().general.globalHorizontalScale;
+		var strata = FluvialInputFingerprint.strata(plain, 42L, ignored -> {});
+		for (int rules = WorldRules.ORIGINAL; rules <= WorldRules.BEACH_TURF; rules++) {
+			var before = TestContexts.withRules(plain, rules);
+			var after = TestContexts.withRules(selected, rules);
+			assertSameLandscape(before, after);
+			assertEquals(FluvialInputFingerprint.forProducer(before, strata, StoredFormFiles.SOFT_WATERS_PROD_ALGORITHM_VERSION),
+				FluvialInputFingerprint.forProducer(after, strata, StoredFormFiles.WATERFALLS_PROD_ALGORITHM_VERSION), "rules " + rules);
+		}
+	}
+
+	@Test
+	void historicalProjectionsIgnoreBothTerrainAndWaterChoices() {
+		var selected = selectedFeatures();
+		var before = TestContexts.withRules(selected, WorldRules.BEACH_TURF);
+		var strata = FluvialInputFingerprint.strata(selected, 42L, ignored -> {});
+		assertEquals(IslandDomainFingerprint.legacyFrom(before), IslandDomainFingerprint.legacyFrom(selected));
+		assertEquals(FluvialInputFingerprint.legacyFrom(before), FluvialInputFingerprint.legacyFrom(selected));
+		for (int producer : new int[] { StoredFormFiles.BANK_AND_LAKE_PROD_ALGORITHM_VERSION, StoredFormFiles.NATURAL_RIVERS_PROD_ALGORITHM_VERSION,
+				StoredFormFiles.RIVER_DELTAS_PROD_ALGORITHM_VERSION, StoredFormFiles.COMPACT_FILES_PROD_ALGORITHM_VERSION,
+				StoredFormFiles.RIVER_KINDS_PROD_ALGORITHM_VERSION, StoredFormFiles.POOL_LIPS_PROD_ALGORITHM_VERSION,
+				StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION, StoredFormFiles.FINER_RIVERS_PROD_ALGORITHM_VERSION,
+				StoredFormFiles.OPEN_MOUTHS_PROD_ALGORITHM_VERSION, StoredFormFiles.SOFT_WATERS_PROD_ALGORITHM_VERSION }) {
+			assertEquals(FluvialInputFingerprint.forProducer(before, strata, producer),
+				FluvialInputFingerprint.forProducer(selected, strata, producer), "producer " + producer);
+		}
+		assertNotEquals(FluvialInputFingerprint.from(before), FluvialInputFingerprint.from(selected));
+	}
+
+	@Test
+	void terrainControlsShapeTheDomainAndRainWithEitherHydrologyMode() {
+		List<Consumer<Preset>> edits = List.of(
+			p -> p.terrain().subOctaveDetail = false,
+			p -> p.terrain().stratovolcano.enabled = false,
+			p -> p.terrain().stratovolcano.chance = 0.35F,
+			p -> p.terrain().stratovolcano.oceanicChance = 0.2F,
+			p -> p.terrain().stratovolcano.activeCraterChance = 0.5F,
+			p -> p.terrain().stratovolcano.radialErosion = 0.4F,
+			p -> p.terrain().stratovolcano.parasiticCones = 0.6F,
+			p -> p.terrain().stratovolcano.remnantRangeChance = 0.3F,
+			p -> p.terrain().stratovolcano.footprintScale = 2.5F,
+			p -> p.terrain().stratovolcano.heightScale = 1.5F
+		);
+		for (var mode : HydrologyMode.values()) {
+			var preset = selectedFeatures();
+			preset.rivers().hydrologyMode = mode;
+			var domains = new HashSet<>(List.of(IslandDomainFingerprint.from(preset)));
+			var inputs = new HashSet<>(List.of(FluvialInputFingerprint.from(preset)));
+			var rain = new HashSet<>(List.of(FluvialInputFingerprint.climateRunoff(preset)));
+			for (var edit : edits) {
+				var changed = preset.copy();
+				edit.accept(changed);
+				assertTrue(domains.add(IslandDomainFingerprint.from(changed)), mode + " domain");
+				assertTrue(inputs.add(FluvialInputFingerprint.from(changed)), mode + " input");
+				assertTrue(rain.add(FluvialInputFingerprint.climateRunoff(changed)), mode + " runoff");
+			}
+		}
+	}
+
+	@Test
+	void fallsAndIceChangeEditorInputsButKeepTheSameIslandAndRain() {
+		var preset = selectedFeatures();
+		var noises = TestContexts.noise(preset);
+		var request = FluvialPreparationRequest.forEditor(preset, noises, 42L);
+		var inputs = new HashSet<>(List.of(request.inputFingerprint()));
+		var domain = IslandDomainFingerprint.from(preset);
+		var runoff = FluvialInputFingerprint.climateRunoff(preset);
+		List<Consumer<Preset>> edits = List.of(
+			p -> p.rivers().waterfalls.enabled = false,
+			p -> p.rivers().waterfalls.tallFalls = false,
+			p -> p.glaciers().enabled = false,
+			p -> p.glaciers().count = 3,
+			p -> p.glaciers().reach = 0.6F,
+			p -> p.glaciers().thickness = 0.6F,
+			p -> p.glaciers().cold = 0.6F,
+			p -> p.glaciers().crevasses = 0.6F,
+			p -> p.glaciers().mountains = 1.25F,
+			p -> p.glaciers().tunnels = false,
+			p -> p.glaciers().meltwater = false
+		);
+		for (var edit : edits) {
+			var changed = preset.copy();
+			edit.accept(changed);
+			var next = FluvialPreparationRequest.forEditor(changed, noises, 42L);
+			assertTrue(inputs.add(next.inputFingerprint()));
+			assertEquals(FluvialInputFingerprint.from(changed), next.inputFingerprint());
+			assertEquals(request.settingsFingerprint(), next.settingsFingerprint());
+			assertEquals(domain, IslandDomainFingerprint.from(changed));
+			assertEquals(runoff, FluvialInputFingerprint.climateRunoff(changed));
+		}
+	}
+
+	@Test
+	void thePlacementFilterCountsFromSoftWatersEvenWithoutIce() {
+		var preset = selectedFeatures();
+		var strata = FluvialInputFingerprint.strata(preset, 42L, ignored -> {});
+		int released = StoredFormFiles.OPEN_MOUTHS_PROD_ALGORITHM_VERSION;
+		int soft = StoredFormFiles.SOFT_WATERS_PROD_ALGORITHM_VERSION;
+		var original = FluvialInputFingerprint.forProducer(preset, strata, released);
+		var softInputs = new HashSet<>(List.of(FluvialInputFingerprint.forProducer(preset, strata, soft)));
+		var inputs = new HashSet<>(List.of(FluvialInputFingerprint.from(preset)));
+		var domain = IslandDomainFingerprint.from(preset);
+		var rain = FluvialInputFingerprint.climateRunoff(preset);
+		var withoutIce = preset.copy();
+		withoutIce.glaciers().enabled = false;
+		var dry = new HashSet<>(List.of(FluvialInputFingerprint.from(withoutIce)));
+		List<Consumer<Preset>> edits = List.of(
+			p -> p.filters().erosion.dropletsPerChunk++,
+			p -> p.filters().erosion.dropletLifetime++,
+			p -> p.filters().erosion.dropletVolume += 0.1F,
+			p -> p.filters().erosion.dropletVelocity += 0.1F,
+			p -> p.filters().erosion.erosionRate += 0.1F,
+			p -> p.filters().erosion.depositeRate += 0.1F,
+			p -> p.filters().smoothing.iterations++,
+			p -> p.filters().smoothing.smoothingRadius += 0.1F,
+			p -> p.filters().smoothing.smoothingRate -= 0.1F
+		);
+		for (var edit : edits) {
+			var changed = preset.copy();
+			edit.accept(changed);
+			assertTrue(inputs.add(FluvialInputFingerprint.from(changed)));
+			assertTrue(softInputs.add(FluvialInputFingerprint.forProducer(changed, strata, soft)));
+			assertEquals(original, FluvialInputFingerprint.forProducer(changed, strata, released));
+			assertEquals(rain, FluvialInputFingerprint.climateRunoff(changed));
+			assertEquals(domain, IslandDomainFingerprint.from(changed));
+			changed.glaciers().enabled = false;
+			assertTrue(dry.add(FluvialInputFingerprint.from(changed)));
+		}
+	}
+
+	@Test
+	void onlyIceReadsThePlacedRills() {
+		var preset = selectedFeatures();
+		var changed = preset.copy();
+		changed.rivers().rillsEnabled ^= true;
+		assertNotEquals(FluvialInputFingerprint.from(preset), FluvialInputFingerprint.from(changed));
+		var strata = FluvialInputFingerprint.strata(preset, 42L, ignored -> {});
+		int soft = StoredFormFiles.SOFT_WATERS_PROD_ALGORITHM_VERSION;
+		assertEquals(FluvialInputFingerprint.forProducer(preset, strata, soft), FluvialInputFingerprint.forProducer(changed, strata, soft));
+		preset.glaciers().enabled = changed.glaciers().enabled = false;
+		assertEquals(FluvialInputFingerprint.from(preset), FluvialInputFingerprint.from(changed));
+	}
+
+	@Test
+	void iceOnPhacelleSeesSmoothingButIgnoresDormantDroplets() {
+		var preset = selectedFeatures();
+		preset.filters().erosion.phacelle = new raccoonman.reterraforged.data.worldgen.preset.settings.FilterSettings.Phacelle();
+		var original = FluvialInputFingerprint.from(preset);
+		preset.filters().erosion.dropletLifetime++;
+		assertEquals(original, FluvialInputFingerprint.from(preset));
+		preset.filters().smoothing.iterations++;
+		assertNotEquals(original, FluvialInputFingerprint.from(preset));
+	}
+
+	@Test
+	void inactiveChoicesAndGameplayKeepAllLandscapeKeys() {
+		var preset = selectedFeatures();
+		var gameplay = preset.copy();
+		gameplay.rivers().flowPushesSwimmers ^= true;
+		gameplay.rivers().quietFlowParticles ^= true;
+		gameplay.structures().fitVillageSlope ^= true;
+		assertSameLandscape(preset, gameplay);
+
+		var flat = preset.copy();
+		flat.rivers().hydrologyMode = HydrologyMode.FLAT;
+		var dry = flat.copy();
+		dry.rivers().waterfalls.enabled = false;
+		dry.glaciers().enabled = false;
+		assertSameLandscape(flat, dry);
+
+		dry.rivers().hydrologyMode = HydrologyMode.REALISTIC;
+		dry.terrain().stratovolcano.enabled = false;
+		dry.terrain().subOctaveDetail = false;
+		var changed = dry.copy();
+		changed.rivers().waterfalls.tallFalls ^= true;
+		changed.glaciers().count = 4;
+		changed.terrain().stratovolcano.chance = 0.9F;
+		assertSameLandscape(dry, changed);
+		assertSameLandscape(TestContexts.withRules(dry, WorldRules.BEACH_TURF), TestContexts.withRules(changed, WorldRules.BEACH_TURF));
+	}
+
+	private static Preset selectedFeatures() {
+		var preset = Presets.makeRTFDefault().forNewWorld();
+		preset.rivers().hydrologyMode = HydrologyMode.REALISTIC;
+		preset.terrain().general.globalHorizontalScale = 4.0F;
+		preset.terrain().stratovolcano.enabled = true;
+		return preset;
+	}
+
+	private static void assertSameLandscape(Preset before, Preset after) {
+		assertEquals(PresetFingerprints.whole(before), PresetFingerprints.whole(after));
+		assertEquals(PresetFingerprints.forAdmission(before), PresetFingerprints.forAdmission(after));
+		assertEquals(FluvialInputFingerprint.from(before), FluvialInputFingerprint.from(after));
+		assertEquals(FluvialInputFingerprint.climateRunoff(before), FluvialInputFingerprint.climateRunoff(after));
+		assertEquals(IslandDomainFingerprint.from(before), IslandDomainFingerprint.from(after));
 	}
 
 	@Test
@@ -196,6 +420,8 @@ class FluvialInputFingerprintTest {
 				assertEquals(rockKey, FluvialInputFingerprint.forProducer(variation, strata, StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION));
 				assertEquals(rockKey, FluvialInputFingerprint.forProducer(variation, strata, StoredFormFiles.FINER_RIVERS_PROD_ALGORITHM_VERSION));
 				assertEquals(rockKey, FluvialInputFingerprint.forProducer(variation, strata, StoredFormFiles.OPEN_MOUTHS_PROD_ALGORITHM_VERSION));
+				assertEquals(rockKey, FluvialInputFingerprint.forProducer(variation, strata, StoredFormFiles.SOFT_WATERS_PROD_ALGORITHM_VERSION));
+				assertEquals(rockKey, FluvialInputFingerprint.forProducer(variation, strata, StoredFormFiles.WATERFALLS_PROD_ALGORITHM_VERSION));
 			}
 			var changed = NativeStrata.Input.defaults(strata.seed(), strata.scale() + 1);
 			assertNotEquals(unnamed, FluvialInputFingerprint.forProducer(preset, changed, compact));

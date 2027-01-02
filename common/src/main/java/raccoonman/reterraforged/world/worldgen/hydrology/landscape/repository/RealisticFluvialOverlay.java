@@ -9,17 +9,23 @@ import java.util.function.IntPredicate;
 
 import org.jetbrains.annotations.Nullable;
 
+import raccoonman.reterraforged.concurrent.ThreadPools;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.cell.CellPopulator;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.DeltaShore;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialMarks;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.LandTemperature;
-import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialTile;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialScratch;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Heightmap;
+import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
 import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockSample;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.GlacierIce;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.ColumnClass;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.DeltaColumns;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.FilterMark;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FluvialReader;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ReadParameters;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverCoast;
@@ -27,6 +33,8 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverDeposit;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverBounds;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverCurrent;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.SideSteps;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.TileChannels;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.TileWork;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
 import raccoonman.reterraforged.world.worldgen.noise.NoiseUtil;
 import raccoonman.reterraforged.world.worldgen.surface.fluvial.WaterSurfaceResolver;
@@ -46,7 +54,7 @@ import raccoonman.reterraforged.world.worldgen.surface.fluvial.WetBed;
  * elsewhere, then writes height, landform and water level. A rill's exact bed and
 	 * water are separate from the interpolated terrain height so the groove stays within its prepared block columns.
  */
-public final class RealisticFluvialOverlay implements FluvialOverlay {
+public final class RealisticFluvialOverlay implements FluvialTile, FluvialTile.Source {
 	/**
 	 * The read layer of one island, the inclusive box of blocks outside which it owns nothing, and the RTF continents
 	 * ({@link #continentKey} of Cell.continentX/Z, the river map keys) of its land nodes: their legacy rivers stay off in the sea of
@@ -93,9 +101,14 @@ public final class RealisticFluvialOverlay implements FluvialOverlay {
 	};
 
 	private final List<Island> islands;
-	private final FluvialScratch scratch = new FluvialScratch();
+	private final FluvialScratch scratch;
 	private final IslandOwners owners;
-	private final SideSteps.Columns sideColumns = this::sideColumn;
+	private final SideSteps.Columns sideColumns;
+	private final TileOwners tileOwners;
+	private final TileWork work;
+	private volatile TileWork.Pool tilePool;
+	private Island selected;
+	private int selectedColumn;
 	private final double unitsPerNormalized;
 	/** Per island the shores of its deltas by the number of the mouth, null for one that names none. */
 	private final DeltaShore[][] deltaShores;
@@ -103,10 +116,105 @@ public final class RealisticFluvialOverlay implements FluvialOverlay {
 	private volatile LandTemperature landTemperature;
 
 	public RealisticFluvialOverlay(List<Island> islands, int unitsPerNormalized) {
+		this.scratch = new FluvialScratch();
+		this.sideColumns = this::sideColumn;
+		this.tileOwners = null;
+		this.work = null;
+		this.tilePool = new TileWork.Pool(ThreadPools.WORLD_GEN.getMaximumPoolSize());
 		this.islands = List.copyOf(islands);
 		this.owners = new IslandOwners(this.islands);
 		this.unitsPerNormalized = unitsPerNormalized;
 		this.deltaShores = this.islands.stream().map(island -> shores(island.reader.vectors().deltas)).toArray(DeltaShore[][]::new);
+	}
+
+	// Each fill owns whole chunks. Only placement reads their choices, after all fills join.
+	static final class TileOwners {
+		private final int side;
+		private final Island[] first;
+		private final Island[][] mixed;
+		private final TileChannels channels;
+
+		TileOwners(int side, TileChannels channels) {
+			this.side = side;
+			this.first = new Island[side * side];
+			this.mixed = new Island[side * side][];
+			this.channels = channels;
+		}
+
+		void put(int cx, int cz, int column, Island island) {
+			int chunk = cz * this.side + cx;
+			if (column == 0) this.first[chunk] = island;
+			Island[] row = this.mixed[chunk];
+			if (row == null) {
+				if (island == this.first[chunk]) return;
+				this.mixed[chunk] = row = new Island[256];
+				Arrays.fill(row, 0, column, this.first[chunk]);
+			}
+			row[column] = island;
+		}
+
+		Island get(int x, int z) {
+			int chunk = (z >> 4) * this.side + (x >> 4);
+			Island[] row = this.mixed[chunk];
+			return row == null ? this.first[chunk] : row[(z & 15) * 16 + (x & 15)];
+		}
+	}
+
+	@Override
+	public RealisticFluvialOverlay forTile(int side) {
+		var tile = this.tilePool.tile(side);
+		return new RealisticFluvialOverlay(this, new TileOwners(side, tile.channels()), tile);
+	}
+
+	/** A lazy tile selects exactly one owner per column. The choices share the tile's index space. */
+	public RealisticFluvialOverlay forOwnedColumns(TileChannels channels) {
+		return new RealisticFluvialOverlay(this, new TileOwners(0, channels), null);
+	}
+
+	@Override
+	public RealisticFluvialOverlay forFill() {
+		return new RealisticFluvialOverlay(this, this.tileOwners, this.work == null ? null : this.work.fill());
+	}
+
+	@Override
+	public void finish() {
+		if (this.work != null) this.work.finish();
+	}
+
+	private RealisticFluvialOverlay(RealisticFluvialOverlay source, TileOwners grid, @Nullable TileWork work) {
+		this.tileOwners = grid;
+		this.work = work;
+		this.tilePool = source.tilePool;
+		this.scratch = source.scratch;
+		this.sideColumns = source.sideColumns;
+		this.islands = source.islands;
+		this.owners = source.owners;
+		this.unitsPerNormalized = source.unitsPerNormalized;
+		this.deltaShores = source.deltaShores;
+		this.landTemperature = source.landTemperature;
+	}
+
+	/** The lazy overlay already confirmed its single island, including exact and overlapping ownership. */
+	public void selectOwnedColumn(int column) {
+		this.selected = this.islands.getFirst();
+		this.selectedColumn = column;
+	}
+
+	@Override
+	public boolean selectForMark(float x, float z, int cx, int cz, int column) {
+		if (this.tileOwners == null) return this.owns(x, z);
+		this.selected = this.islandAt(block(x), block(z));
+		this.tileOwners.put(cx, cz, column, this.selected);
+		this.selectedColumn = (cz * this.tileOwners.side + cx) * 256 + column;
+		return this.selected != null;
+	}
+
+	@Override
+	public boolean selectForPlacement(int x, int z, float worldX, float worldZ) {
+		if (this.tileOwners == null) return this.owns(worldX, worldZ);
+		this.selected = this.tileOwners.get(x, z);
+		this.selectedColumn = ((z >> 4) * this.tileOwners.side + (x >> 4)) * 256 + (z & 15) * 16 + (x & 15);
+		return this.selected != null;
 	}
 
 	@Nullable
@@ -325,7 +433,7 @@ public final class RealisticFluvialOverlay implements FluvialOverlay {
 
 	@Override
 	public Object newScratch() {
-		return new BlockSample();
+		return this.work == null ? new BlockSample() : this.work.scratch();
 	}
 
 	@Override
@@ -338,18 +446,29 @@ public final class RealisticFluvialOverlay implements FluvialOverlay {
 		int bx = block(x), bz = block(z);
 		cell.fluvialRill = null;
 		cell.fluvialBlock = null;
-		Island island = this.islandAt(bx, bz);
+		Island island = this.tileOwners == null ? this.islandAt(bx, bz) : this.selected;
+		boolean footprint = cell.fluvialFlags == FluvialMarks.CHECK_LAKE;
 		cell.fluvialFlags = surfaceFlags(island);
 		cell.fluvialReach = 0;
 		if (island == null) {
 			return;
 		}
 		BlockSample sample = (BlockSample) scratch;
+		if (footprint && FilterMark.lakePlacement(island.reader, bx, bz, sample)) {
+			cell.fluvialFlags |= FluvialMarks.NEAR_LAKE;
+		}
 		double base = cell.height * this.unitsPerNormalized;
-		island.reader.sampleBeforeShore(bx, bz, base, sample);
+		if (this.tileOwners == null) FilterMark.read(island.reader, bx, bz, base, sample);
+		else this.tileOwners.channels.mark(this.selectedColumn, island.reader, bx, bz, base, sample);
+		// Keep the answer before the lake climate probes borrow the sample.
+		switch (FilterMark.divide(island.reader, bx, bz, base, island.rills, sample)) {
+			case DRY -> cell.fluvialFlags |= DRY_DIVIDE;
+			case WET -> cell.fluvialFlags |= WET_DIVIDE;
+			default -> {}
+		}
 		byte mark = landform(sample);
 		RillPlan.Column rill = sample.placedRill(island.rills, bx, bz);
-		boolean absolute = sample.absolute;
+		boolean absolute = sample.absolute, shaped = sample.shapedFloor(), locked = cell.erosionMask;
 		switch (mark) {
 			case FluvialLandform.CHANNEL -> {
 				if (sample.landform == BlockSample.DELTA_ARM) FluvialMarks.deltaArm(cell, (float) sample.channelWidth);
@@ -357,29 +476,36 @@ public final class RealisticFluvialOverlay implements FluvialOverlay {
 			}
 			case FluvialLandform.DELTA -> FluvialMarks.delta(cell);
 			case FluvialLandform.LAKE -> {
-				float level = this.waterLevel(sample);
+				float level = this.waterLevel(island, sample);
 				byte kind = sample.landform;
 				int lake = lakeIndex(sample, kind);
 				// Shallow wetlands take the land climate. Lakes and oxbows use matching water-body identities.
-				boolean interior = lake != NO_LAKE && lakeInterior((px, pz) -> {
-					island.reader.sampleBeforeShore(px, pz, base, sample);
-					return lakeIndex(sample, kind);
-				}, bx, bz, lake);
+				// A shore drawn by the ground cannot be asked at a neighbour whose ground is not known. The stored nodes can.
+				boolean interior = lake != NO_LAKE && lakeInterior(kind == BlockSample.LAKE && island.reader.groundShores()
+					? island.reader::latticeLakeAt : (px, pz) -> {
+						FilterMark.read(island.reader, px, pz, base, sample);
+						return lakeIndex(sample, kind);
+					}, bx, bz, lake);
 				FluvialMarks.lake(cell, interior, level);
 			}
 			default -> FluvialMarks.dry(cell, mark);
 		}
-		if (absolute) {
+		if (shaped) {
+			cell.erosionMask = locked;
+			// No bank stands on this cell before its composition. Until then the field carries the ground from before the filters.
+			cell.fluvialBankBaseHeight = cell.height;
+		} else if (absolute) {
 			cell.erosionMask = true;
 		}
 		if (cell.fluvialSurface() && rill == null && (mark == FluvialLandform.SEA || mark == FluvialLandform.CHANNEL)
-				&& RiverCoast.wide(island.reader, bx, bz)) {
+				&& (this.tileOwners == null ? RiverCoast.wide(island.reader, bx, bz)
+					: (this.tileOwners.channels.coast(this.selectedColumn, island.reader, bx, bz, false) & RiverCoast.WIDE_WATER) != 0)) {
 			cell.fluvialFlags |= Cell.MOUTH_WATER;
 			// Leave the input terrain of an unlocked shore to the height filters until composition.
 			if (cell.erosionMask) FluvialMarks.mouthWater(cell);
 		}
 		if (rill != null) {
-			this.markRill(cell, island.rills, rill);
+			this.markRill(cell, island, rill);
 		}
 	}
 
@@ -389,22 +515,50 @@ public final class RealisticFluvialOverlay implements FluvialOverlay {
 		Island island = this.islandAt(bx, bz);
 		if (island == null) return;
 		BlockSample sample = (BlockSample) scratch;
-		island.reader.sampleBeforeShore(bx, bz, cell.height * this.unitsPerNormalized, sample);
+		FilterMark.read(island.reader, bx, bz, cell.height * this.unitsPerNormalized, sample);
 		byte mark = landform(sample);
-		// Marks change the terrain of channels, lakes and deltas only, and those are locked: a delta's columns are absolute.
-		if (sample.absolute || mark == FluvialLandform.CHANNEL || mark == FluvialLandform.LAKE) cell.erosionMask = true;
+		// Marks change the terrain of channels, lakes and deltas only. Those are locked, a delta's columns as absolute ones, but for the
+		// floors that the filters shape. There they read the terrain of a lake.
+		if (sample.shapedFloor()) cell.terrain = TerrainType.LAKE;
+		else if (sample.absolute || mark == FluvialLandform.CHANNEL || mark == FluvialLandform.LAKE) cell.erosionMask = true;
 	}
 
 	// One conversion for mark (the lake climate rule reads it) and compose (the surface stage reads it), so the two agree.
-	private float waterLevel(BlockSample sample) {
-		return (float) (sample.water / this.unitsPerNormalized);
+	private float waterLevel(Island island, BlockSample sample) {
+		var header = island.reader.header();
+		return WaterSurfaceResolver.encodedWater(sample.water, (int) this.unitsPerNormalized, header.read.gradedFills, header.seaLevel);
 	}
 
-	private void markRill(Cell cell, RillPlan plan, RillPlan.Column rill) {
-		FluvialMarks.rill(cell, rill, (float) (rill.waterY() / this.unitsPerNormalized));
-		if (plan.usesSteps() && rill.isWet() && rill.role() != RillPlan.Role.PLUNGE) {
+	private void markRill(Cell cell, Island island, RillPlan.Column rill) {
+		boolean graded = island.reader.header().read.gradedFills;
+		FluvialMarks.rill(cell, rill, WaterSurfaceResolver.encodedWater(rill.waterY(), (int) this.unitsPerNormalized, graded));
+		if (rill.isWet()) WaterSurfaceResolver.markSignedWater(cell, graded);
+		if (island.rills.usesSteps() && rill.isWet() && rill.role() != RillPlan.Role.PLUNGE) {
 			cell.fluvialLandform = FluvialLandform.CREEK;
 		}
+	}
+
+	// Transient bits of Cell.fluvialFlags. Composition clears both before any tile can be packed.
+	private static final byte DRY_DIVIDE = 32, WET_DIVIDE = 64;
+
+	@Override
+	public boolean wetsFootprint(Cell cell, int x, int z, Object scratch, @Nullable CellPopulator incoming) {
+		Island island = this.islandAt(x, z);
+		if (island == null) return false;
+		BlockSample sample = (BlockSample) scratch;
+		if (FilterMark.lakePlacement(island.reader, x, z, sample)) {
+			// Placement supplies the survey and the final contour. Only a conditional divide
+			// needs the incoming height. Use a land base for the ordinary lake bed.
+			FilterMark.Divides divides = incoming == null ? FilterMark.Divide.NONE : (bx, bz, level) -> {
+				incoming.apply(cell, bx, bz);
+				return FilterMark.Divide.on(cell.height * this.unitsPerNormalized, level);
+			};
+			island.reader.sampleForPlacement(x, z, island.reader.header().seaLevel, sample, false, island.rills, divides);
+		} else {
+			FilterMark.read(island.reader, x, z, 0, sample);
+		}
+		var rill = sample.placedRill(island.rills, x, z);
+		return rill == null ? FluvialLandform.holdsWater(landform(sample)) : rill.isWet();
 	}
 
 	static final int NO_LAKE = Integer.MIN_VALUE;
@@ -485,11 +639,16 @@ public final class RealisticFluvialOverlay implements FluvialOverlay {
 	}
 
 	private boolean compose(Cell cell, float x, float z, Object scratch, boolean shores) {
+		boolean shaped = cell.fluvialLandform == FluvialLandform.LAKE && Float.isFinite(cell.fluvialBankBaseHeight);
+		float unfiltered = cell.fluvialBankBaseHeight;
+		if (shaped) cell.fluvialBankBaseGradient = 0;
 		cell.fluvialBankBaseHeight = Float.NaN;
 		cell.fluvialGrowth = 0;
 		int bx = block(x), bz = block(z);
 		cell.fluvialBlock = null;
-		Island island = this.islandAt(bx, bz);
+		Island island = this.tileOwners == null ? this.islandAt(bx, bz) : this.selected;
+		var divide = (cell.fluvialFlags & DRY_DIVIDE) != 0 ? FilterMark.Divide.DRY
+			: (cell.fluvialFlags & WET_DIVIDE) != 0 ? FilterMark.Divide.WET : FilterMark.Divide.NONE;
 		cell.fluvialFlags = surfaceFlags(island);
 		if (!cell.fluvialSurface()) cell.fluvialReach = 0;
 		if (island == null) {
@@ -497,8 +656,16 @@ public final class RealisticFluvialOverlay implements FluvialOverlay {
 			return false;
 		}
 		BlockSample sample = (BlockSample) scratch;
-		double base = this.placement(island, cell, bx, bz, sample);
-		SideSteps.place(this.sideColumns, bx, bz, base, island.rills, sample, sample.terrainSource);
+		double input = cell.height * this.unitsPerNormalized;
+		boolean snowy = SideSteps.snowy(cell);
+		sample.filtered = shaped ? input - unfiltered * this.unitsPerNormalized : 0;
+		double base = this.tileOwners == null
+			? island.reader.sampleForPlacement(bx, bz, input, sample, snowy, island.rills, divide)
+			: this.tileOwners.channels.place(this.selectedColumn, island.reader, bx, bz, input, sample, snowy, island.rills, divide);
+		sample.filtered = 0;
+		var cover = island.reader.vectors().glaciers;
+		long ice = cover == null ? 0 : cover.at(bx, bz);
+		if (ice == 0) SideSteps.place(this.sideColumns, bx, bz, base, island.rills, sample, sample.terrainSource);
 		float height = (float) (sample.height / this.unitsPerNormalized);
 		var exact = sample.exactColumn;
 		boolean override = exact != null && exact.overridesPlacement();
@@ -512,9 +679,8 @@ public final class RealisticFluvialOverlay implements FluvialOverlay {
 			}
 		}
 		double seaLevel = island.reader.header().seaLevel;
-		double sampledHeight = sample.height;
+		double sampledHeight = sample.height, sampledWater = sample.water;
 		byte landform = landform(sample);
-		cell.fluvialWaterLevel = FluvialLandform.holdsWater(landform) ? this.waterLevel(sample) : 0.0F;
 		RillPlan.Column rill = sample.placedRill(island.rills, bx, bz);
 		cell.fluvialRill = null;
 		boolean dry = sample.owned && Double.isNaN(sample.water);
@@ -537,6 +703,11 @@ public final class RealisticFluvialOverlay implements FluvialOverlay {
 			WetBed.apply(cell, layers, landform == FluvialLandform.CHANNEL && rill == null);
 			columnClass = RiverDeposit.cover(columnClass, (int) layers);
 		}
+		if (FluvialLandform.holdsWater(landform)) {
+			WaterSurfaceResolver.publishWater(cell, sampledWater, (int) this.unitsPerNormalized, island.reader.header().read.gradedFills, seaLevel);
+		} else {
+			cell.fluvialWaterLevel = 0.0F;
+		}
 		// Prepared rills and exact columns keep their block decisions through shoreline composition.
 		double shoreHeight = rill == null && !override
 			? shoreHeight(island.reader, bx, bz, sample, cell.beachNoise * this.unitsPerNormalized) : sampledHeight;
@@ -549,23 +720,36 @@ public final class RealisticFluvialOverlay implements FluvialOverlay {
 				&& sample.distanceToWater < KEEP_DISTANCE) {
 			landform = FluvialLandform.SHORE;
 		}
-		if (!override) height = (float) (shoreHeight / this.unitsPerNormalized);
+		if (!override) height = WaterSurfaceResolver.encodedBed(shoreHeight, sampledWater, (int) this.unitsPerNormalized,
+			island.reader.header().read.gradedFills && FluvialLandform.holdsWater(landform));
 		boolean changed = Float.floatToRawIntBits(height) != Float.floatToRawIntBits(cell.height);
 		cell.height = height;
 		cell.fluvialLandform = landform;
 		if (rill != null) {
-			this.markRill(cell, island.rills, rill);
+			this.markRill(cell, island, rill);
 		} else {
 			cell.fluvialBlock = exact;
 		}
 		if (cell.fluvialSurface() && rill == null && (landform == FluvialLandform.SEA || landform == FluvialLandform.CHANNEL
 				|| landform == FluvialLandform.DELTA)) {
-			int mouth = RiverCoast.zone(island.reader, bx, bz);
+			int mouth = this.tileOwners == null ? RiverCoast.zone(island.reader, bx, bz)
+				: this.tileOwners.channels.coast(this.selectedColumn, island.reader, bx, bz, true);
 			if (mouth != 0) cell.fluvialReach = RiverCoast.reach(cell.fluvialReach, mouth, landform != FluvialLandform.DELTA);
 			if (landform != FluvialLandform.DELTA && (mouth & RiverCoast.WIDE_WATER) != 0) {
 				cell.fluvialFlags |= Cell.MOUTH_WATER;
 				FluvialMarks.mouthWater(cell);
 			}
+		}
+		if (ice != 0 && dry && !override && rill == null) {
+			cell.height = WaterSurfaceResolver.encodedFloor(height, GlacierIce.roof(ice), (int) this.unitsPerNormalized);
+			boolean bare = GlacierIce.has(ice, GlacierIce.BARE);
+			cell.fluvialLandform = bare ? FluvialLandform.WALL : FluvialLandform.GLACIER;
+			cell.fluvialFlags = bare ? Cell.BLUFF : 0;
+			cell.fluvialGrowth = 0;
+			cell.fluvialReach = 0;
+			cell.fluvialClass = bare ? ColumnClass.of(ColumnClass.GRAIN_ROCK, ColumnClass.PLACE_NONE,
+				ColumnClass.BAND_NONE, ColumnClass.STRENGTH_MAX) : 0;
+			return true;
 		}
 		if (!(cell instanceof Cell.LandformSample)) {
 			changed |= SideSteps.bluff(island.reader, bx, bz, this.sideColumns, sample, cell);
@@ -714,6 +898,25 @@ public final class RealisticFluvialOverlay implements FluvialOverlay {
 	 * {@link #KEEP_DISTANCE} of water.
 	 */
 	@Override
+	public long glacier(int x, int z) {
+		Island owner = this.islandAt(x, z);
+		var cover = owner == null ? null : owner.reader.vectors().glaciers;
+		long column = cover == null ? 0 : cover.at(x, z);
+		return GlacierIce.has(column, GlacierIce.BARE) ? 0 : column;
+	}
+
+	@Override
+	public boolean iceLake(int x, int z, Heightmap map) {
+		Island owner = this.islandAt(x, z);
+		if (owner == null || owner.reader.vectors().glaciers == null) return false;
+		Cell ground = new Cell();
+		return owner.reader.iceLake(x, z, (bx, bz) -> {
+			map.applyTerrain(ground.reset(), bx, bz);
+			return ground.height * (double) map.levels().worldHeight;
+		}, owner.rills);
+	}
+
+	@Override
 	public boolean keepsSurface(int x, int z, Object scratch) {
 		Island island = this.islandAt(x, z);
 		if (island == null) {
@@ -728,6 +931,7 @@ public final class RealisticFluvialOverlay implements FluvialOverlay {
 	/** Empties the tile caches of file-backed islands (in-memory ones have none); the overlay stays valid and answers alike. */
 	@Override
 	public void release() {
+		this.tilePool = new TileWork.Pool(ThreadPools.WORLD_GEN.getMaximumPoolSize());
 		for (Island island : this.islands) {
 			if (island.tiles != null) {
 				island.tiles.release();

@@ -7,7 +7,7 @@ import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 
 public class TerrainSettings {
-	public static final Codec<TerrainSettings> CODEC = RecordCodecBuilder.create(instance -> instance.group(
+	private static final MapCodec<TerrainSettings> BASE_CODEC = RecordCodecBuilder.mapCodec(instance -> instance.group(
 		General.CODEC.fieldOf("general").forGetter((o) -> o.general),
 		Terrain.CODEC.fieldOf("steppe").forGetter((o) -> o.steppe),
 		Terrain.CODEC.fieldOf("plains").forGetter((o) -> o.plains),
@@ -19,6 +19,16 @@ public class TerrainSettings {
 		Terrain.CODEC.fieldOf("mountains").forGetter((o) -> o.mountains),
 		Terrain.CODEC.fieldOf("volcano").forGetter((o) -> o.volcano)		
 	).apply(instance, TerrainSettings::new));
+
+	public static final Codec<TerrainSettings> CODEC = RecordCodecBuilder.create(instance -> instance.group(
+		BASE_CODEC.forGetter(settings -> settings),
+		StratovolcanoSettings.FIELD.forGetter(o -> o.stratovolcano),
+		PresetCodecs.offByDefault("subOctaveDetail").forGetter(o -> o.subOctaveDetail)
+	).apply(instance, (settings, stratovolcano, subOctaveDetail) -> {
+		settings.stratovolcano = stratovolcano;
+		settings.subOctaveDetail = subOctaveDetail;
+		return settings;
+	}));
 	
     public General general;
     public Terrain steppe;
@@ -30,6 +40,8 @@ public class TerrainSettings {
     public Terrain torridonian;
     public Terrain mountains;
     public Terrain volcano;
+    public StratovolcanoSettings stratovolcano = new StratovolcanoSettings();
+    public boolean subOctaveDetail;
     
     public TerrainSettings(General general, Terrain steppe, Terrain plains, Terrain hills, Terrain dales, Terrain plateau, Terrain badlands, Terrain torridonian, Terrain mountains, Terrain volcano) {
     	this.general = general;
@@ -45,7 +57,10 @@ public class TerrainSettings {
     }
     
     public TerrainSettings copy() {
-    	return new TerrainSettings(this.general.copy(), this.steppe.copy(), this.plains.copy(), this.hills.copy(), this.dales.copy(), this.plateau.copy(), this.badlands.copy(), this.torridonian.copy(), this.mountains.copy(), this.volcano.copy());
+        var copy = new TerrainSettings(this.general.copy(), this.steppe.copy(), this.plains.copy(), this.hills.copy(), this.dales.copy(), this.plateau.copy(), this.badlands.copy(), this.torridonian.copy(), this.mountains.copy(), this.volcano.copy());
+        copy.stratovolcano = this.stratovolcano.copy();
+        copy.subOctaveDetail = this.subOctaveDetail;
+        return copy;
     }
 
     /**

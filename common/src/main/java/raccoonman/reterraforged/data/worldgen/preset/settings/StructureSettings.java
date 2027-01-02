@@ -14,14 +14,21 @@ import net.minecraft.world.level.levelgen.structure.StructureSet;
 
 public class StructureSettings {
 	public static final Codec<StructureSettings> CODEC = RecordCodecBuilder.create(instance -> instance.group(
-		Codec.unboundedMap(ResourceKey.codec(Registries.STRUCTURE_SET), StructureSetEntry.CODEC).fieldOf("structures").forGetter((s) -> s.entries)
+		Codec.unboundedMap(ResourceKey.codec(Registries.STRUCTURE_SET), StructureSetEntry.CODEC).fieldOf("structures").forGetter((s) -> s.entries),
+		PresetCodecs.offByDefault("fitVillageSlope").forGetter(s -> s.fitVillageSlope)
 	).apply(instance, StructureSettings::new));
 	
 	public Map<ResourceKey<StructureSet>, StructureSetEntry> entries;
+	public boolean fitVillageSlope;
 	
 	// ResourceKey hashes by identity, so a hash map would save the structures in a different order on every run.
 	public StructureSettings(Map<ResourceKey<StructureSet>, StructureSetEntry> entries) {
+		this(entries, false);
+	}
+
+	private StructureSettings(Map<ResourceKey<StructureSet>, StructureSetEntry> entries, boolean fitVillageSlope) {
 		this.entries = new LinkedHashMap<>(entries);
+		this.fitVillageSlope = fitVillageSlope;
 	}
 	
 	public StructureSettings() {
@@ -33,7 +40,7 @@ public class StructureSettings {
 		for(Entry<ResourceKey<StructureSet>, StructureSetEntry> entry : this.entries.entrySet()) {
 			entries.put(entry.getKey(), entry.getValue().copy());
 		}
-		return new StructureSettings(entries);
+		return new StructureSettings(entries, this.fitVillageSlope);
 	}
 	
 	public static class StructureSetEntry {

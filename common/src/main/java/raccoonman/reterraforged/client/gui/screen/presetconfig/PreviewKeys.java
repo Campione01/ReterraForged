@@ -1,24 +1,32 @@
 package raccoonman.reterraforged.client.gui.screen.presetconfig;
 
+import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
+import java.util.function.Predicate;
+import java.util.function.ToIntFunction;
 
 import org.jetbrains.annotations.Nullable;
+
+import com.mojang.blaze3d.vertex.PoseStack;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.network.chat.Component;
 import raccoonman.reterraforged.client.data.RTFTranslationKeys;
-import raccoonman.reterraforged.client.gui.fluvialui.FluvialCanvas;
 import raccoonman.reterraforged.client.gui.fluvialui.FluvialUiPalette;
-import raccoonman.reterraforged.client.gui.screen.RealisticRefusalScreen;
 
-/** What the colours in a preview mean, in its lower left corner: the hatched ground no computation has reached, and the waters of the flow view. */
+/**
+ * What the colours in a preview mean, as one low strip at its lower left: the waters of the flow view and the hatched ground no
+ * computation has reached, each only where the picture shows it.
+ */
 final class PreviewKeys {
 	static final int SWATCH = 7;
-	// Edge, gap, swatch, gap.
-	private static final int TEXT_X = 3 + SWATCH + 3;
+	/** The panel's scrim, a little clearer, since the map goes on under it. */
+	static final int STRIP = 0xB0000000 | FluvialUiPalette.PANEL_SCRIM & 0xFFFFFF;
+	static final int MARGIN = 3, PAD_X = 4, PAD_Y = 2;
+	static final int LINE = 11;
+	private static final int STRIP_SWATCH = 6, SWATCH_GAP = 3, ENTRY_GAP = 7;
 	private static final int UNCOMPUTED_GROUND = 0xFF5E8C3E;
 	// The key shows a channel a little short of the brightest.
 	private static final double FLOW_KEY_WIDTH = 40.0;
@@ -33,94 +41,104 @@ final class PreviewKeys {
 		new FlowKey(RenderMode.FLOW_WETLAND, RTFTranslationKeys.GUI_LABEL_PREVIEW_FLOW_WETLAND),
 		new FlowKey(RenderMode.FLOW_OUTLET, RTFTranslationKeys.GUI_LABEL_PREVIEW_FLOW_OUTLET));
 
+	/** Where an entry of the strip stands, from the strip's inner corner: its swatch at {@code x}, in this line. */
+	record Placed(int entry, String label, int x, int line) {
+	}
+
+	/** The strip's entries, laid out. {@code width} and {@code height} take in the padding. */
+	record Strip(List<Placed> entries, int width, int height) {
+	}
+
 	private PreviewKeys() {
 	}
 
-	/** A hatched swatch and its name. Returns the top of its box, above which the next key stands. */
-	static int drawUncomputed(GuiGraphics graphics, int x, int y, int width, int height) {
-		Font font = Minecraft.getInstance().font;
-		FluvialCanvas canvas = FluvialCanvas.of(graphics, font);
-		String label = Component.translatable(RTFTranslationKeys.GUI_LABEL_PREVIEW_UNCOMPUTED).getString();
-		float scale = scale(List.of(label));
-		// The text wraps when it no longer fits beside the swatch, as it can at a low GUI scale, where it is drawn larger.
-		int textSpace = (int) ((width - 4 - TEXT_X - 3) / scale);
-		List<String> lines = PreviewLegendLayout.keyLines(label, font::width, textSpace, locale());
-		int textWidth = lines.stream().mapToInt(font::width).max().orElse(0);
-		int textHeight = scaledHeight(lines.size(), scale);
-		int boxWidth = Math.min(width - 4, TEXT_X + (int) Math.ceil(textWidth * scale) + 3);
-		int boxHeight = Math.max(SWATCH, textHeight) + 6;
-		int left = x + 2;
-		int top = y + height - boxHeight - 2;
-		box(canvas, left, top, boxWidth, boxHeight);
-		int swatchTop = top + (boxHeight - SWATCH) / 2;
-		for (int sz = 0; sz < SWATCH; sz++) {
-			for (int sx = 0; sx < SWATCH; sx++) {
-				int color = UncomputedShade.apply(UNCOMPUTED_GROUND, sx, sz);
-				canvas.fill(left + 3 + sx, swatchTop + sz, left + 4 + sx, swatchTop + sz + 1, color);
-			}
+	/** The waters of {@link #FLOW_KEYS} that a grid of the flow view shows, a bit each; 0 for any other view. */
+	static int waters(RenderMode mode, @Nullable ReadyPreviewFacts.Grid shown) {
+		if (mode != RenderMode.FLUVIAL_FLOW || shown == null || !shown.colours(mode)) return 0;
+		int waters = 0;
+		for (int color : shown.colors()) {
+			if (ReadyPreviewFacts.channel(color)) waters |= 1;
+			else if (color == RenderMode.FLOW_LAKE) waters |= 2;
+			else if (color == RenderMode.FLOW_WETLAND) waters |= 4;
+			else if (color == RenderMode.FLOW_OUTLET) waters |= 8;
 		}
-		int textTop = top + (boxHeight - textHeight) / 2;
-		for (int i = 0; i < lines.size(); i++) {
-			canvas.scaledText(lines.get(i), left + TEXT_X, textTop, scale, 0, i * PreviewLegendLayout.LINE_HEIGHT, FluvialUiPalette.TEXT_PRIMARY);
+		return waters;
+	}
+
+	/** Lays the entries out in reading order, as many to a line as fit a map of this width; one too long for a line is cut short. */
+	static Strip strip(List<String> labels, ToIntFunction<String> textWidth, int mapWidth) {
+		int room = mapWidth - 2 * MARGIN - 2 * PAD_X, text = STRIP_SWATCH + SWATCH_GAP;
+		var entries = new ArrayList<Placed>();
+		int x = 0, line = 0, widest = 0;
+		for (int i = 0; i < labels.size(); i++) {
+			String label = PreviewLegendLayout.shorten(labels.get(i), room - text, textWidth);
+			int width = text + textWidth.applyAsInt(label);
+			if (x > 0 && x + ENTRY_GAP + width > room) {
+				x = 0;
+				line++;
+			}
+			if (x > 0) x += ENTRY_GAP;
+			entries.add(new Placed(i, label, x, line));
+			x += width;
+			widest = Math.max(widest, x);
+		}
+		return new Strip(entries, widest + 2 * PAD_X, (line + 1) * LINE + 2 * PAD_Y);
+	}
+
+	/**
+	 * Draws the strip of these waters and, where the marks show some, of the uncomputed ground, unless it stands aside.
+	 *
+	 * @param hides asked with the strip's place whether it stands aside
+	 * @return the top of the strip's place, or the map's bottom without entries
+	 */
+	static int draw(GuiGraphics graphics, int x, int y, int width, int height, int waters, boolean uncomputed, Predicate<StepAside.Box> hides) {
+		var colors = new ArrayList<Integer>();
+		var labels = new ArrayList<String>();
+		for (int i = 0; i < FLOW_KEYS.size(); i++) {
+			if ((waters & 1 << i) == 0) continue;
+			colors.add(argb(FLOW_KEYS.get(i).color()));
+			labels.add(Component.translatable(FLOW_KEYS.get(i).label()).getString());
+		}
+		if (uncomputed) labels.add(Component.translatable(RTFTranslationKeys.GUI_LABEL_PREVIEW_UNCOMPUTED).getString());
+		if (labels.isEmpty()) return y + height;
+		Font font = Minecraft.getInstance().font;
+		float scale = PreviewLegendLayout.scale(labels, Minecraft.getInstance().getWindow().getGuiScale());
+		var strip = strip(labels, label -> (int) Math.ceil(font.width(label) * scale), width);
+		int left = x + MARGIN, top = y + height - MARGIN - strip.height();
+		if (hides.test(new StepAside.Box(left, top, left + strip.width(), top + strip.height()))) return top;
+		graphics.fill(left, top, left + strip.width(), top + strip.height(), STRIP);
+		for (Placed entry : strip.entries()) {
+			int entryX = left + PAD_X + entry.x(), lineTop = top + PAD_Y + entry.line() * LINE;
+			int swatchTop = lineTop + (LINE - STRIP_SWATCH) / 2;
+			if (entry.entry() < colors.size()) {
+				graphics.fill(entryX, swatchTop, entryX + STRIP_SWATCH, swatchTop + STRIP_SWATCH, colors.get(entry.entry()));
+			} else {
+				hatched(graphics, entryX, swatchTop);
+			}
+			text(graphics, font, entry.label(), entryX + STRIP_SWATCH + SWATCH_GAP, lineTop, scale);
 		}
 		return top;
 	}
 
-	/** One solid swatch and a name for each water, above {@code bottom}. Returns the top of its box. */
-	static int drawFlow(GuiGraphics graphics, int x, int bottom, int width) {
-		Font font = Minecraft.getInstance().font;
-		FluvialCanvas canvas = FluvialCanvas.of(graphics, font);
-		List<String> labels = FLOW_KEYS.stream().map(key -> Component.translatable(key.label()).getString()).toList();
-		float scale = scale(labels);
-		int textSpace = (int) ((width - 4 - TEXT_X - 3) / scale);
-		Locale locale = locale();
-		List<List<String>> lines = labels.stream().map(label -> PreviewLegendLayout.keyLines(label, font::width, textSpace, locale)).toList();
-		int textWidth = lines.stream().flatMap(List::stream).mapToInt(font::width).max().orElse(0);
-		int[] heights = new int[lines.size()];
-		int boxHeight = 4;
-		for (int i = 0; i < heights.length; i++) {
-			heights[i] = Math.max(SWATCH, scaledHeight(lines.get(i).size(), scale)) + 2;
-			boxHeight += heights[i];
-		}
-		int boxWidth = Math.min(width - 4, TEXT_X + (int) Math.ceil(textWidth * scale) + 3);
-		int left = x + 2;
-		int top = bottom - boxHeight - 2;
-		box(canvas, left, top, boxWidth, boxHeight);
-		int rowTop = top + 2;
-		for (int i = 0; i < lines.size(); i++) {
-			int swatchTop = rowTop + (heights[i] - SWATCH) / 2;
-			canvas.fill(left + 3, swatchTop, left + 3 + SWATCH, swatchTop + SWATCH, argb(FLOW_KEYS.get(i).color()));
-			int textTop = rowTop + (heights[i] - scaledHeight(lines.get(i).size(), scale)) / 2;
-			for (int line = 0; line < lines.get(i).size(); line++) {
-				canvas.scaledText(lines.get(i).get(line), left + TEXT_X, textTop, scale, 0, line * PreviewLegendLayout.LINE_HEIGHT, FluvialUiPalette.TEXT_PRIMARY);
+	private static void hatched(GuiGraphics graphics, int x, int y) {
+		for (int sz = 0; sz < STRIP_SWATCH; sz++) {
+			for (int sx = 0; sx < STRIP_SWATCH; sx++) {
+				graphics.fill(x + sx, y + sz, x + sx + 1, y + sz + 1, UncomputedShade.apply(UNCOMPUTED_GROUND, sx, sz));
 			}
-			rowTop += heights[i];
 		}
-		return top;
 	}
 
-	/** Whether the flow view has colours of a READY result to explain. */
-	static boolean explainsFlow(RenderMode mode, @Nullable ReadyPreviewFacts.Grid shown) {
-		return mode == RenderMode.FLUVIAL_FLOW && shown != null && shown.colours(mode);
-	}
-
-	// An ink edge round the panel's scrim.
-	private static void box(FluvialCanvas canvas, int left, int top, int width, int height) {
-		canvas.fill(left, top, left + width, top + height, FluvialUiPalette.EDGE_OUTER);
-		canvas.fill(left + 1, top + 1, left + width - 1, top + height - 1, FluvialUiPalette.PANEL_SCRIM);
-	}
-
-	// How tall these many lines are in GUI pixels at this scale, from the first line's top to the last glyph's foot.
-	private static int scaledHeight(int lines, float scale) {
-		return (int) Math.ceil(((lines - 1) * PreviewLegendLayout.LINE_HEIGHT + PreviewLegendLayout.GLYPH_HEIGHT) * scale);
-	}
-
-	private static float scale(List<String> labels) {
-		return PreviewLegendLayout.scale(labels, Minecraft.getInstance().getWindow().getGuiScale());
-	}
-
-	private static Locale locale() {
-		return RealisticRefusalScreen.locale(Minecraft.getInstance().getLanguageManager().getSelected());
+	/** Text with a shadow, in the middle of a line of a strip that begins at {@code top}. */
+	static void text(GuiGraphics graphics, Font font, String text, int x, int top, float scale) {
+		PoseStack pose = graphics.pose();
+		pose.pushPose();
+		try {
+			pose.translate(x, top + Math.round((LINE - PreviewLegendLayout.GLYPH_HEIGHT * scale) / 2.0F), 0.0F);
+			pose.scale(scale, scale, 1.0F);
+			graphics.drawString(font, text, 0, 0, FluvialUiPalette.TEXT_PRIMARY, true);
+		} finally {
+			pose.popPose();
+		}
 	}
 
 	// NativeImage stores ABGR; GUI fills take ARGB.

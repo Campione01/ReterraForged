@@ -27,8 +27,6 @@ public final class HeightErosion {
 	private static final int FULL = 1, STILL = 2;
 	/** A float minus at most this part of itself is the same float: the next lower one is at least 2^-24 of it away. */
 	private static final float UNMOVED = 0x1p-26F;
-	/** Heights and speeds below this keep a drop's sums finite, so that no cell and no position turns into NaN. */
-	private static final float SANE = 0x1p20F;
 	/** Brushes that must have lowered a bound before its block is searched again. */
 	private static final int SEARCH_AFTER = 16;
 
@@ -90,9 +88,7 @@ public final class HeightErosion {
 		this.kind = new byte[this.bound.length];
 		this.far = new byte[this.pull.length];
 		this.idle = new BitSet(this.pull.length);
-		this.sane = Math.abs(this.settings.dropletVelocity) < SANE && Math.abs(this.settings.dropletVolume) < SANE
-			&& this.settings.erosionRate >= 0 && this.settings.erosionRate <= 1
-			&& this.settings.depositeRate >= 0 && this.settings.depositeRate <= 1;
+		this.sane = PackedErosion.steady(this.settings);
 	}
 
 	private static float weight(PackedErosion.Brush brush, int offset) {
@@ -144,7 +140,7 @@ public final class HeightErosion {
 		for (int i = 0; i < this.pull.length; i++) {
 			// Below the ramp the modifier is 0, so such a height stays what it is.
 			this.pull[i] = this.masked[i] || this.height[i] < this.rampStart ? 0.0F : this.strength[i];
-			sane &= Math.abs(this.height[i]) < SANE && this.strength[i] >= 0 && this.strength[i] <= 1 && !negativeZero(this.height[i]);
+			sane &= Math.abs(this.height[i]) < PackedErosion.SANE &&this.strength[i] >= 0 && this.strength[i] <= 1 && !negativeZero(this.height[i]);
 			positiveRange &= this.height[i] >= 0;
 		}
 		// The brush takes at most the old height. On this plane a transfer of zero cannot change even a sign bit.

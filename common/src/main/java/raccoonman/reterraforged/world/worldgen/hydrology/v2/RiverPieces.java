@@ -64,6 +64,8 @@ public enum RiverPieces {
     public static boolean riffleFronts() { return TYPES.on() && POOL_LIPS.on(); }
     public static boolean looseBanks() { return TYPES.on() && SIDES.on(); }
     public static boolean lakeRidges() { return LAKES.on(); }
+    /** Named by the producer's number, not in the identity of the settings. */
+    public static boolean softWaters() { return TYPES.on(); }
 
     /** Whether a new landmass is stored with a river table and says so in its header. */
     public static boolean table() {

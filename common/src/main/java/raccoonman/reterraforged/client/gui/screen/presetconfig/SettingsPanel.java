@@ -166,7 +166,7 @@ final class SettingsPanel implements SettingsHost {
 		return switch (tab) {
 			case PRESETS -> List.of(hydrologyMode);
 			case WORLD -> List.of(new WorldGroup(editor), new IslandGroup(editor));
-			case TERRAIN -> List.of(new TerrainGroup(editor), new FilterGroup(editor));
+			case TERRAIN -> List.of(new TerrainGroup(editor), new StratovolcanoGroup(editor), new FilterGroup(editor));
 			case SURFACE -> List.of(new SurfaceGroup(editor));
 			case BIOMES -> {
 				var biomes = new BiomeGroup(editor);
@@ -243,7 +243,7 @@ final class SettingsPanel implements SettingsHost {
 	public void changed(Change what) {
 		switch (what) {
 			case MAP -> this.screen.mapEdited();
-			case COMPUTATION -> this.hydrology.updateDraft();
+			case COMPUTATION -> this.screen.computationEdited();
 			case WORLD -> { }
 		}
 		this.screen.presetEdited();
@@ -288,6 +288,11 @@ final class SettingsPanel implements SettingsHost {
 	@Override
 	public EditorLayout layout() {
 		return this.layout;
+	}
+
+	@Override
+	public void checkBiomes() {
+		this.screen.checkBiomes();
 	}
 
 	@Override

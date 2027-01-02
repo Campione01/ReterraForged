@@ -1,5 +1,6 @@
 package raccoonman.reterraforged.client.gui.screen.presetconfig;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CancellationException;
@@ -12,16 +13,23 @@ import java.util.function.IntFunction;
 
 import org.jetbrains.annotations.Nullable;
 
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.world.level.EmptyBlockGetter;
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialPreviewCoordinator;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
+import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.CellLookup;
+import raccoonman.reterraforged.world.worldgen.cell.heightmap.Heightmap;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.PreviewFlowArea;
 import raccoonman.reterraforged.world.worldgen.hydrology.landscape.repository.RealisticFluvialOverlay;
 import raccoonman.reterraforged.world.worldgen.hydrology.preparation.ReadyPreviewBase;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.FilterMark;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.PreviewProjection;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverCoast;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts.WetKind;
+import raccoonman.reterraforged.world.worldgen.surface.fluvial.GlacierBlocks;
 import raccoonman.reterraforged.world.worldgen.surface.fluvial.RiverCoverPreview;
 
 /**
@@ -33,33 +41,47 @@ final class ReadyPreviewFacts implements PreviewProjection.Frame, FlowFrame, Rea
 	// A flow sidecar that was looked for and is absent.
 	private static final Object NO_FLOW = new Object();
 	private final List<RealisticFluvialOverlay.Island> islands;
-	private final RealisticFluvialOverlay.IslandOwners owners;
 	private final PreviewProjection.Identity identity;
 	private final PreviewProjection.Request request;
 	private final BooleanSupplier current;
 	private final GeneratorContext terrain;
 	private final ReadyPreviewBase base;
 	private final PreviewProjection.RawBase cachedBase;
+	private final FilterMark.Divides divides;
 	// Scratch of the blocking calls, which one thread makes at a time.
 	private final ReadyPreviewSource.Probe blocking = new ReadyPreviewSource.Probe();
 	private int blockingIsland;
 	private final IntFunction<PreviewFlowArea> readFlow;
 	private final AtomicReferenceArray<Object> flow;
-	private final IntFunction<PreviewFlowArea> flowByIsland = this::flowArea;
+	private final AtomicReferenceArray<FlowLines.Courses> courses;
 	private float runoffArea = Float.NaN;
 
 	ReadyPreviewFacts(List<RealisticFluvialOverlay.Island> islands, PreviewProjection.Identity identity, BooleanSupplier current,
 		GeneratorContext terrain, ReadyPreviewBase base, IntFunction<PreviewFlowArea> readFlow) {
 		this.islands = islands;
-		this.owners = new RealisticFluvialOverlay.IslandOwners(islands);
 		this.identity = identity;
 		this.request = new PreviewProjection.Request(PreviewProjection.Status.READY, identity);
 		this.current = current;
 		this.terrain = terrain;
 		this.base = base;
 		this.cachedBase = base::exactHeightIfReady;
+		this.divides = new Incoming(terrain.generator.getHeightmap());
 		this.readFlow = readFlow;
 		this.flow = new AtomicReferenceArray<>(islands.size());
+		this.courses = new AtomicReferenceArray<>(islands.size());
+	}
+
+	// The exact views need the same incoming terrain for both the divide and the work on a lake floor.
+	private record Incoming(Heightmap map) implements FilterMark.Divides, PreviewProjection.RawBase {
+		@Override public double at(int x, int z) {
+			Cell cell = new Cell();
+			map.applyTerrain(cell, x, z);
+			return cell.height * (double) map.levels().worldHeight;
+		}
+
+		@Override public FilterMark.Divide at(int x, int z, double level) {
+			return FilterMark.Divide.on(at(x, z), level);
+		}
 	}
 
 	@Override
@@ -67,7 +89,7 @@ final class ReadyPreviewFacts implements PreviewProjection.Frame, FlowFrame, Rea
 		pixel.clear();
 		this.runoffArea = Float.NaN;
 		if (!this.accepts(request)) return false;
-		int index = this.island(x, z);
+		int index = this.base.islandAt(x, z);
 		if (index < 0 || !this.factsAt(this.base, index, x, z, this.blocking.snowy, pixel)) return false;
 		this.blockingIsland = index;
 		this.runoffArea = this.areaAt(index, x, z);
@@ -87,12 +109,13 @@ final class ReadyPreviewFacts implements PreviewProjection.Frame, FlowFrame, Rea
 			var flow = probe.flow;
 			if (!this.flowAt(this.cachedBase, x, z, probe, flow)) return false;
 			out.color = flowColor(flow.wet, flow.channelWidth, flow.runoffArea);
+			out.reading = flow.mouth ? RenderMode.FLOW_OUTLET : out.color;
 			out.solid = flow.solidY;
 			out.fluid = flow.waterY;
 			out.runoff = flow.runoffArea;
 			return true;
 		}
-		int index = this.island(x, z);
+		int index = this.base.islandAt(x, z);
 		if (index < 0 || !this.factsAt(this.cachedBase, index, x, z, probe.snowy, probe.pixel)) return false;
 		if (mode.fluvialFacts()) this.show(mode, index, x, z, probe, probe.pixel, out);
 		out.solid = probe.pixel.solidY();
@@ -102,33 +125,33 @@ final class ReadyPreviewFacts implements PreviewProjection.Frame, FlowFrame, Rea
 	}
 
 	/**
-	 * The stored ground and water stand for the exact tops. The fact views colour the point through the reader with the stored ground
-	 * less its stored correction as the raw height, and the flow view reads its stored channels, lakes and areas.
+	 * Geometry and colour share the incoming height. Flow without geometry needs only the stored result and conditional lake divides.
 	 */
 	@Override
 	public boolean coarse(RenderMode mode, boolean geometry, int x, int z, ReadyPreviewSource.Probe probe, ReadyPreviewLayers.Point out) {
 		out.clear();
-		int index = this.island(x, z);
+		int index = this.base.islandAt(x, z);
 		if (index < 0) return false;
-		if (mode == RenderMode.FLUVIAL_FLOW) {
-			var stored = probe.stored;
-			if (this.base.sampleFlow(x, z, this.flowByIsland, stored)) {
-				out.color = flowColor(stored.wet(), stored.channelWidth(), stored.runoffArea());
-				out.runoff = stored.runoffArea();
-			}
-			if (!geometry) return true;
-		}
 		var coarse = probe.coarse;
-		this.base.sampleCoarse(x, z, coarse);
-		out.solid = coarse.solidTopY();
-		out.fluid = coarse.waterTopY();
-		if (mode == RenderMode.FLUVIAL_FLOW) return true;
+		boolean heights = geometry || mode != RenderMode.FLUVIAL_FLOW;
+		if (!this.base.sampleOwned(index, x, z, coarse, heights)) return false;
+		if (heights) {
+			out.solid = coarse.solidTopY();
+			out.fluid = coarse.waterTopY();
+		}
 		out.runoff = this.areaAt(index, x, z);
+		if (mode == RenderMode.FLUVIAL_FLOW) {
+			out.color = flowColor(coarse.wet(), coarse.channelWidth(), out.runoff);
+			out.reading = this.mouth(index, x, z, coarse.wet()) ? RenderMode.FLOW_OUTLET : out.color;
+			return true;
+		}
+		if (showIce(mode, coarse.glacier(), probe.pixel, out)) return true;
 		if (mode.fluvialFacts()) {
-			probe.provisional.height = coarse.height() - coarse.correction();
+			probe.provisional.height = coarse.baseHeight();
 			probe.pixel.barFront = this.terrain.levels.barFront;
-			if (Double.isFinite(probe.provisional.height) && PreviewProjection.sample(this.identity, this.request,
-					probe.provisional, this.islands.get(index).reader(), this.base.quantizer(), x, z, probe.pixel)) {
+			var island = this.islands.get(index);
+			if (PreviewProjection.sample(this.identity, this.request, probe.provisional, island.reader(), island.rills(),
+					probe.snowy, this.base.quantizer(index), x, z, probe.pixel)) {
 				this.show(mode, index, x, z, probe, probe.pixel, out);
 			}
 		}
@@ -151,22 +174,47 @@ final class ReadyPreviewFacts implements PreviewProjection.Frame, FlowFrame, Rea
 		return this.base.nativeTileSide();
 	}
 
-	private boolean accepts(PreviewProjection.Request request) {
-		return this.current.getAsBoolean() && request.status() == PreviewProjection.Status.READY && this.identity.equals(request.identity());
+	// Two views that ask at once may each read an island's courses; both read the same.
+	@Override
+	public @Nullable FlowLines flowLines(ReadyPreviewBase.Viewport view, Runnable checkCurrent) {
+		if (view.step() <= 1.0F) return null;
+		int minX = view.blockX(0), minZ = view.blockZ(0), maxX = view.blockX(view.columns() - 1), maxZ = view.blockZ(view.rows() - 1);
+		var shown = new ArrayList<FlowLines.Courses>();
+		for (int i = 0; i < this.islands.size(); i++) {
+			checkCurrent.run();
+			var island = this.islands.get(i);
+			if (maxX < island.minX() || minX > island.maxX() || maxZ < island.minZ() || minZ > island.maxZ()) continue;
+			var known = this.courses.get(i);
+			if (known == null) {
+				known = FlowLines.Courses.of(island.reader().vectors(), checkCurrent);
+				checkCurrent.run();
+				this.courses.set(i, known);
+			}
+			shown.add(known);
+		}
+		return FlowLines.of(shown, view, checkCurrent);
 	}
 
-	/** The first island that owns the block, as the world reads it, or -1. */
-	private int island(int x, int z) {
-		return this.owners.indexAt(x, z);
+	private boolean accepts(PreviewProjection.Request request) {
+		return this.current.getAsBoolean() && request.status() == PreviewProjection.Status.READY && this.identity.equals(request.identity());
 	}
 
 	private boolean factsAt(PreviewProjection.RawBase raw, int index, int x, int z, boolean snowy, PreviewProjection.Pixel pixel) {
 		var island = this.islands.get(index);
 		pixel.barFront = this.terrain.levels.barFront;
-		return PreviewProjection.sample(this.identity, this.request, raw, island.reader(), island.rills(), snowy, this.base.quantizer(), x, z, pixel);
+		return PreviewProjection.sample(this.identity, this.request, raw, island.reader(), island.rills(), snowy, this.base.quantizer(index), x, z, pixel, this.divides);
+	}
+
+	private static boolean showIce(RenderMode mode, long ice, PreviewProjection.Pixel pixel, ReadyPreviewLayers.Point out) {
+		if (ice == 0 || mode != RenderMode.FLUVIAL_LANDFORM) return false;
+		var top = GlacierBlocks.top(ice);
+		out.color = mode.fluvialColor(pixel, top.getMapColor(EmptyBlockGetter.INSTANCE, BlockPos.ZERO));
+		out.reading = BuiltInRegistries.BLOCK.getId(top.getBlock());
+		return true;
 	}
 
 	private void show(RenderMode mode, int index, int x, int z, ReadyPreviewSource.Probe probe, PreviewProjection.Pixel pixel, ReadyPreviewLayers.Point out) {
+		if (showIce(mode, pixel.glacier(), pixel, out)) return;
 		if (mode != RenderMode.FLUVIAL_LANDFORM || pixel.surface() == null) {
 			out.color = mode.fluvialColor(pixel);
 			out.reading = mode.fluvialReading(pixel);
@@ -180,19 +228,24 @@ final class ReadyPreviewFacts implements PreviewProjection.Frame, FlowFrame, Rea
 	// What the flow view needs of a point, read with this raw base.
 	private boolean flowAt(PreviewProjection.RawBase raw, int x, int z, ReadyPreviewSource.Probe probe, FlowPoint out) {
 		out.clear();
-		int index = this.island(x, z);
+		int index = this.base.islandAt(x, z);
 		if (index < 0) return false;
 		double height = raw.at(x, z);
 		if (!Double.isFinite(height)) return false;
 		var island = this.islands.get(index);
-		island.reader().samplePoint(x, z, height, probe.point, probe.detail, this.base.quantizer(), island.rills(), probe.snowy);
+		island.reader().samplePreviewPoint(x, z, height, probe.point, probe.detail, this.base.quantizer(index), island.rills(), probe.snowy, this.divides);
 		if (!probe.point.owned) return false;
 		out.wet = PreviewProjection.water(probe.point, probe.detail);
+		out.mouth = this.mouth(index, x, z, out.wet);
 		out.channelWidth = probe.detail.channelWidth;
 		out.solidY = probe.point.solidTopY;
 		out.waterY = probe.point.waterY;
 		out.runoffArea = this.areaAt(index, x, z);
 		return true;
+	}
+
+	private boolean mouth(int index, int x, int z, WetKind wet) {
+		return (wet == WetKind.RIVER || wet == WetKind.OPEN_BRANCH) && RiverCoast.near(this.islands.get(index).reader(), x, z);
 	}
 
 	private float areaAt(int index, int x, int z) {
@@ -229,7 +282,8 @@ final class ReadyPreviewFacts implements PreviewProjection.Frame, FlowFrame, Rea
 	 * One frame of READY facts. Its colours belong to the view it was sampled for and are zero outside the fact views; its solid
 	 * and water tops hold for every view of the same result.
 	 *
-	 * @param reading {@link RenderMode#fluvialReading}, but in the view of the landforms the registry number of the block on top where a river has laid it
+	 * @param reading {@link RenderMode#fluvialReading}, but in the view of the landforms the registry number of the block on top where a river has laid
+	 *                it, and in the flow view the colour of the water at the sampled block, since the rivers are drawn wider than they are
 	 */
 	record Grid(RenderMode mode, int size, PreviewProjection.Identity identity, int[] colors, int[] solid, int[] fluid, float[] runoffArea, int[] reading) {
 		int reading(int x, int z) { return this.reading[z * this.size + x]; }
@@ -248,18 +302,21 @@ final class ReadyPreviewFacts implements PreviewProjection.Frame, FlowFrame, Rea
 	/**
 	 * The geometry of every view, and the colours of a fact view, read in one blocking pass from exact heights. The previews draw
 	 * through {@link ReadyPreviewJob}, whose finished frame equals this one.
+	 *
+	 * @param firstX where the first sample lies, see {@link ReadyPreviewBase.Viewport}
 	 */
-	static @Nullable Grid render(@Nullable FluvialPreviewCoordinator.ReadyFacts ready, RenderMode mode, float originX,
-		float originZ, float step, int size, BooleanSupplier current) {
-		return render(ready, mode, originX, originZ, step, size, current, null);
+	static @Nullable Grid render(@Nullable FluvialPreviewCoordinator.ReadyFacts ready, RenderMode mode, float firstX,
+		float firstZ, float step, int size, BooleanSupplier current) {
+		return render(ready, mode, firstX, firstZ, step, size, current, null);
 	}
 
-	static @Nullable Grid render(@Nullable FluvialPreviewCoordinator.ReadyFacts ready, RenderMode mode, float originX,
-		float originZ, float step, int size, BooleanSupplier current, @Nullable CellLookup climate) {
+	static @Nullable Grid render(@Nullable FluvialPreviewCoordinator.ReadyFacts ready, RenderMode mode, float firstX,
+		float firstZ, float step, int size, BooleanSupplier current, @Nullable CellLookup climate) {
 		if (ready == null || !current.getAsBoolean()) return null;
 		if (size < 1 || size > PreviewScale.MAP_SAMPLE_RESOLUTION || !(step > 0) || !Float.isFinite(step)) {
 			throw new IllegalArgumentException("Invalid fluvial fact frame");
 		}
+		var view = new ReadyPreviewBase.Viewport(firstX, firstZ, step, size, size);
 		var request = new PreviewProjection.Request(PreviewProjection.Status.READY, ready.identity());
 		try (var frame = ready.result().previewFacts(ready.identity(), current)) {
 			if (frame == null) return null;
@@ -270,21 +327,21 @@ final class ReadyPreviewFacts implements PreviewProjection.Frame, FlowFrame, Rea
 			float[] runoffArea = new float[count];
 			Arrays.fill(runoffArea, Float.NaN);
 			if (mode == RenderMode.FLUVIAL_FLOW && frame instanceof FlowFrame flow) {
-				sampleFlow(flow, request, originX, originZ, step, size, current, colors, solid, fluid, runoffArea, climate);
+				sampleFlow(flow, request, view, current, colors, solid, fluid, runoffArea, reading, climate);
 			} else {
 				var pixel = new PreviewProjection.Pixel();
 				var shown = new ReadyPreviewLayers.Point();
 				for (int z = 0; z < size; z++) {
 					if (!current.getAsBoolean()) throw new CancellationException("READY preview superseded");
-					int bz = (int) Math.floor(originZ + (z + 0.5) * step);
+					int bz = view.blockZ(z);
 					for (int x = 0; x < size; x++) {
-						int bx = (int) Math.floor(originX + (x + 0.5) * step);
+						int bx = view.blockX(x);
 						if (frame instanceof ReadyPreviewFacts facts) facts.blocking.climate(climate, x, z);
 						if (!frame.sample(request, bx, bz, pixel)) continue;
 						int at = z * size + x;
 						if (mode == RenderMode.FLUVIAL_FLOW) {
 							// A frame without flow detail still knows what is wet; its channels share one width.
-							colors[at] = flowColor(pixel.facts().wet, Double.NaN);
+							reading[at] = colors[at] = flowColor(pixel.facts().wet, Double.NaN);
 						} else if (mode.fluvialFacts()) {
 							if (frame instanceof ReadyPreviewFacts facts) {
 								facts.show(mode, facts.blockingIsland, bx, bz, facts.blocking, pixel, shown);
@@ -300,30 +357,41 @@ final class ReadyPreviewFacts implements PreviewProjection.Frame, FlowFrame, Rea
 						if (frame instanceof ReadyPreviewFacts readyFacts) runoffArea[at] = readyFacts.runoffArea;
 					}
 				}
-				if (mode == RenderMode.FLUVIAL_FLOW) markOutlets(colors, size);
+				if (mode == RenderMode.FLUVIAL_FLOW) finishFlow(colors, size, null, true);
 			}
 			if (!current.getAsBoolean()) throw new CancellationException("READY preview superseded");
 			return new Grid(mode, size, ready.identity(), colors, solid, fluid, runoffArea, reading);
 		}
 	}
 
-	private static void sampleFlow(FlowFrame frame, PreviewProjection.Request request, float originX, float originZ, float step, int size,
-		BooleanSupplier current, int[] colors, int[] solid, int[] fluid, float[] runoffArea, @Nullable CellLookup climate) {
+	private static void sampleFlow(FlowFrame frame, PreviewProjection.Request request, ReadyPreviewBase.Viewport view, BooleanSupplier current, int[] colors, int[] solid,
+		int[] fluid, float[] runoffArea, int[] reading, @Nullable CellLookup climate) {
 		var point = new FlowPoint();
+		int size = view.columns();
 		for (int z = 0; z < size; z++) {
 			if (!current.getAsBoolean()) throw new CancellationException("READY preview superseded");
-			int bz = (int) Math.floor(originZ + (z + 0.5) * step);
+			int bz = view.blockZ(z);
 			for (int x = 0; x < size; x++) {
-				int bx = (int) Math.floor(originX + (x + 0.5) * step);
+				int bx = view.blockX(x);
 				if (frame instanceof ReadyPreviewFacts facts) facts.blocking.climate(climate, x, z);
 				if (!frame.flow(request, bx, bz, point)) continue;
 				int at = z * size + x;
 				colors[at] = flowColor(point.wet, point.channelWidth, point.runoffArea);
+				reading[at] = point.mouth ? RenderMode.FLOW_OUTLET : colors[at];
 				solid[at] = point.solidY;
 				fluid[at] = point.waterY;
 				runoffArea[at] = point.runoffArea;
 			}
 		}
+		var lines = frame instanceof ReadyPreviewFacts facts ? facts.flowLines(view, () -> {
+			if (!current.getAsBoolean()) throw new CancellationException("READY preview superseded");
+		}) : null;
+		finishFlow(colors, size, lines, true);
+	}
+
+	/** Adjacent pixels can be many blocks apart. The yellow edge belongs only to the drawing. */
+	static void finishFlow(int[] colors, int size, @Nullable FlowLines lines, boolean finest) {
+		if (lines != null) lines.draw(colors, finest);
 		markOutlets(colors, size);
 	}
 
@@ -365,7 +433,8 @@ final class ReadyPreviewFacts implements PreviewProjection.Frame, FlowFrame, Rea
 		}
 	}
 
-	private static boolean channel(int color) {
+	/** Whether the flow view paints a river in this colour, whatever its width. */
+	static boolean channel(int color) {
 		return color != 0 && color != RenderMode.FLOW_LAND && color != RenderMode.FLOW_SEA && color != RenderMode.FLOW_LAKE
 			&& color != RenderMode.FLOW_WETLAND && color != RenderMode.FLOW_OUTLET;
 	}
@@ -379,12 +448,14 @@ interface FlowFrame {
 /** Caller-owned scratch for one flow sample. */
 final class FlowPoint {
 	WetKind wet = WetKind.DRY;
+	boolean mouth;
 	double channelWidth = Double.NaN;
 	float runoffArea = Float.NaN;
 	int solidY = Round6Contracts.NO_Y, waterY = Round6Contracts.NO_Y;
 
 	void clear() {
 		this.wet = WetKind.DRY;
+		this.mouth = false;
 		this.channelWidth = Double.NaN;
 		this.runoffArea = Float.NaN;
 		this.solidY = this.waterY = Round6Contracts.NO_Y;

@@ -50,6 +50,8 @@ public final class DeltaColumns {
     /** Per cell the number of the mouth whose delta it belongs to. Null together with {@link #mouths}. */
     private final short[] cellMouths;
     private final boolean riverTable;
+    /** Per mouth the ridges on its front, null until somebody asks. Whoever makes them comes to the same. Null without mouths. */
+    private final FrontSand[] sand;
 
     private DeltaColumns(int[] cells, short[] columns, byte[] widths, int[] mouths, short[] cellMouths, boolean riverTable) {
         this.cells = cells;
@@ -58,7 +60,13 @@ public final class DeltaColumns {
         this.mouths = mouths;
         this.cellMouths = cellMouths;
         this.riverTable = riverTable;
+        sand = mouths == null ? null : new FrontSand[mouths.length / 2];
     }
+
+    /** The ridges of sand on the front of a mouth, null as long as nobody has made them. Any thread. */
+    FrontSand sand(int mouth) { return sand[mouth]; }
+
+    void sand(int mouth, FrontSand ridges) { sand[mouth] = ridges; }
 
     /**
      * The columns of a stored form. The arrays are taken as they are, not copied. Refuses what no writer makes.
@@ -121,7 +129,8 @@ public final class DeltaColumns {
     /** Retained bytes with the array headers. */
     public long bytes() {
         return 56 + AdaptiveLeaves.arrayBytes(4L * cells.length) + AdaptiveLeaves.arrayBytes(2L * columns.length) + AdaptiveLeaves.arrayBytes(widths.length)
-            + (mouths == null ? 0L : AdaptiveLeaves.arrayBytes(4L * mouths.length) + AdaptiveLeaves.arrayBytes(2L * cellMouths.length));
+            + (mouths == null ? 0L : AdaptiveLeaves.arrayBytes(4L * mouths.length) + AdaptiveLeaves.arrayBytes(2L * cellMouths.length)
+                + AdaptiveLeaves.arrayBytes(8L * sand.length) + FrontSand.BYTES * sand.length);
     }
 
     private static int order(int[] cells, int k, int x, int z) {
@@ -129,7 +138,7 @@ public final class DeltaColumns {
         return byZ != 0 ? byZ : Integer.compare(cells[2 * k], x);
     }
 
-    /** Number of a cell, or -1. */
+    /** Number of a cell, or the complement of the insertion point. */
     private int find(int cellX, int cellZ) {
         int from = 0, to = widths.length - 1;
         while (from <= to) {
@@ -138,7 +147,7 @@ public final class DeltaColumns {
             if (order < 0) from = middle + 1;
             else to = middle - 1;
         }
-        return -1;
+        return ~from;
     }
 
     private static int inCell(int x, int z) { return (z & CELL_MASK) * CELL + (x & CELL_MASK); }
@@ -169,7 +178,70 @@ public final class DeltaColumns {
     /** The stored column of a block, 0 where there is none. */
     short at(int x, int z) {
         int cell = find(x >> CELL_BITS, z >> CELL_BITS);
+        return column(cell, x, z);
+    }
+
+    short column(int cell, int x, int z) {
         return cell < 0 ? 0 : columns[cell * COLUMNS + inCell(x, z)];
+    }
+
+    private int neighbor(BlockSample out, int i) {
+        if (out.deltaKnown < 0) return -1;
+        if ((out.deltaKnown & 1 << i) == 0) {
+            if (out.deltaNeighbors == null) out.deltaNeighbors = new int[9];
+            out.deltaNeighbors[i] = find(out.deltaCellX + i % 3 - 1, out.deltaCellZ + i / 3 - 1);
+            out.deltaKnown |= 1 << i;
+        }
+        return out.deltaNeighbors[i];
+    }
+
+    int cellAt(int x, int z, BlockSample out) {
+        int cx = x >> CELL_BITS, cz = z >> CELL_BITS;
+        int dx = cx - out.deltaCellX, dz = cz - out.deltaCellZ;
+        if (out.deltaSource != identity || Math.abs(dx) > 1 || Math.abs(dz) > 1) return find(cx, cz);
+        if ((dx | dz) == 0) return out.deltaCell;
+        return neighbor(out, 4 + 3 * dz + dx);
+    }
+
+    short at(int x, int z, BlockSample out) {
+        int cell = cellAt(x, z, out);
+        return cell < 0 ? 0 : columns[cell * COLUMNS + inCell(x, z)];
+    }
+
+    // All 256 coast queries of one cell. A row of the four-block halo plus the
+    // centre fits in 24 bits. Spread the hits four places either way, then clip.
+    int coast(int x, int z, short[] rows) {
+        int margin = RiverCoast.WATER_MARGIN;
+        int centre = -1;
+        Arrays.fill(rows, (short) 0);
+        for (int dz = -1; dz <= 1; dz++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                int cell = find((x >> CELL_BITS) + dx, (z >> CELL_BITS) + dz);
+                if (cell < 0) continue;
+                if ((dx | dz) == 0) centre = cell;
+                boolean wide = (widths[cell] & 255) >= RiverCoast.WIDE;
+                int start = Math.max(-margin, dx * CELL);
+                int end = Math.min(CELL + margin, dx * CELL + CELL);
+                int last = Math.min(CELL + margin, dz * CELL + CELL);
+                for (int j = Math.max(-margin, dz * CELL); j < last; j++) {
+                    int at = cell * COLUMNS + inCell(start, j);
+                    int hits = 0;
+                    for (int i = start; i < end; i++) {
+                        int kind = columns[at++] & KIND_MASK;
+                        if (kind == OPEN || wide && kind == ARM) hits |= 1 << (i + margin);
+                    }
+                    if (hits == 0) continue;
+                    hits |= hits >>> 1;
+                    hits |= hits >>> 2;
+                    hits |= hits >>> 4;
+                    hits |= hits >>> 1;
+                    for (int row = Math.max(0, j - margin); row <= Math.min(CELL_MASK, j + margin); row++) {
+                        rows[row] |= (short) hits;
+                    }
+                }
+            }
+        }
+        return centre;
     }
 
     /** Water in the lagoon and its gaps, including the water-side margin around a wide channel. */
@@ -224,7 +296,15 @@ public final class DeltaColumns {
     public void apply(int x, int z, double base, double seaLevel, BlockSample out) {
         int cellX = x >> CELL_BITS, cellZ = z >> CELL_BITS;
         if (out.deltaSource != identity || out.deltaCellX != cellX || out.deltaCellZ != cellZ) {
-            out.deltaCell = find(cellX, cellZ);
+            int cell = find(cellX, cellZ);
+            out.deltaCell = Math.max(-1, cell);
+            out.deltaKnown = 0;
+            if (cell < 0) {
+                // A gap between stored rows can exclude the whole three-by-three neighbourhood.
+                int next = ~cell;
+                if ((next == 0 || cells[2 * next - 1] < cellZ - 1)
+                        && (next == widths.length || cells[2 * next + 1] > cellZ + 1)) out.deltaKnown = -1;
+            }
             out.deltaSource = identity;
             out.deltaCellX = cellX;
             out.deltaCellZ = cellZ;
@@ -238,6 +318,14 @@ public final class DeltaColumns {
     // by placement. Keep the unsnapped value for offsets in the stored columns.
     static int seaTop(double seaLevel) {
         return (int) Math.round(seaLevel);
+    }
+
+    /**
+     * Whether water stands above the sea, so that a mouth has to keep away from it. Within one block of water the game has one surface.
+     * Land of the older rules kept a dry rim from a hundredth of a block on.
+     */
+    static boolean higher(double water, double seaLevel, ReadParameters rules) {
+        return rules.softWaters ? higherWaterBlock(water, seaLevel) : water > seaLevel + RIVER_ABOVE_SEA;
     }
 
     static boolean higherWaterBlock(double water, double seaLevel) {
@@ -302,7 +390,15 @@ public final class DeltaColumns {
     static final class Builder {
         private static final class Cell {
             final short[] columns = new short[COLUMNS];
-            int width, mouthX, mouthZ;
+            int width, mouthX, mouthZ, window = -1;
+            float apron;
+            boolean traced, turned, named;
+
+            void name(int x, int z) {
+                mouthX = x;
+                mouthZ = z;
+                named = true;
+            }
         }
 
         private final TreeMap<Long, Cell> cells = new TreeMap<>();
@@ -329,6 +425,10 @@ public final class DeltaColumns {
 
         /** @param armWidth width of the arm in blocks for {@link #ARM}, else not read */
         void put(int x, int z, short column, double armWidth) {
+            put(x, z, column, armWidth, kind(column) == ARM);
+        }
+
+        void put(int x, int z, short column, double armWidth, boolean countWidth) {
             long key = key(x >> CELL_BITS, z >> CELL_BITS);
             // Columns come cell by cell.
             if (last == null || lastKey != key) {
@@ -337,14 +437,28 @@ public final class DeltaColumns {
             }
             var cell = last;
             cell.columns[inCell(x, z)] = column;
-            if (kind(column) == ARM) cell.width = Math.max(cell.width, (int) Math.clamp(Math.round(armWidth), 1, 255));
+            if (countWidth) cell.width = Math.max(cell.width, (int) Math.clamp(Math.round(armWidth), 1, 255));
         }
 
         /** Says for all cells where the river of this delta left its old coast, blocks. To be called once its columns are put. */
         Builder from(int mouthX, int mouthZ) {
+            return from(mouthX, mouthZ, 0);
+        }
+
+        Builder from(int mouthX, int mouthZ, double apron) {
+            return from(mouthX, mouthZ, apron, false);
+        }
+
+        Builder from(int mouthX, int mouthZ, double apron, boolean traced) {
+            return from(mouthX, mouthZ, apron, traced, -1);
+        }
+
+        Builder from(int mouthX, int mouthZ, double apron, boolean traced, int stream) {
             for (var cell : cells.values()) {
-                cell.mouthX = mouthX;
-                cell.mouthZ = mouthZ;
+                cell.name(mouthX, mouthZ);
+                cell.window = stream;
+                cell.apron = (float) apron;
+                cell.traced = traced;
             }
             return this;
         }
@@ -361,6 +475,11 @@ public final class DeltaColumns {
                 both.width = Math.max(below.width, above.width);
                 both.mouthX = above.mouthX;
                 both.mouthZ = above.mouthZ;
+                both.named = above.named;
+                both.window = above.window;
+                both.apron = above.apron;
+                both.traced = above.traced;
+                both.turned = above.turned;
                 return both;
             }));
         }
@@ -414,17 +533,45 @@ public final class DeltaColumns {
         }
 
         void mouths(MouthFloor plan) {
-            cells.forEach((key, cell) -> plan.include(cell.mouthX, cell.mouthZ,
+            cells.forEach((key, cell) -> plan.include(cell.mouthX, cell.mouthZ, cell.apron, cell.traced, cell.turned,
                 ((int) (long) key ^ Integer.MIN_VALUE) << CELL_BITS, (int) (key >> 32) << CELL_BITS));
         }
 
         void extend(int x, int z, short code, int mouthX, int mouthZ) {
             boolean fresh = cell(x, z) == null;
             put(x, z, code, 1);
+            if (fresh) last.name(mouthX, mouthZ);
+        }
+
+        void shoulder(int x, int z, short code, int mouthX, int mouthZ, double width, double span) {
+            boolean fresh = cell(x, z) == null;
+            put(x, z, code, span);
             if (fresh) {
-                last.mouthX = mouthX;
-                last.mouthZ = mouthZ;
+                last.name(mouthX, mouthZ);
+                if (width >= 12) last.apron = (float) width;
             }
+        }
+
+        boolean traced(int x, int z) {
+            Cell cell = cells.get(key(x >> CELL_BITS, z >> CELL_BITS));
+            return cell != null && cell.traced;
+        }
+
+        boolean belongs(int x, int z, int mouthX, int mouthZ) {
+            Cell cell = cells.get(key(x >> CELL_BITS, z >> CELL_BITS));
+            return cell != null && cell.mouthX == mouthX && cell.mouthZ == mouthZ;
+        }
+
+        boolean foreign(int x, int z, int mouthX, int mouthZ, int stream) {
+            Cell cell = cells.get(key(x >> CELL_BITS, z >> CELL_BITS));
+            if (cell == null || !cell.named) return false;
+            // A window is named for its crossing of the raw coast, often upstream of the end.
+            return cell.window >= 0 ? cell.window != stream : cell.mouthX != mouthX || cell.mouthZ != mouthZ;
+        }
+
+        void turn(int x, int z, short code, int mouthX, int mouthZ, double width, double span) {
+            shoulder(x, z, code, mouthX, mouthZ, width, span);
+            last.turned = true;
         }
 
         /** Null when no delta has changed anything. */

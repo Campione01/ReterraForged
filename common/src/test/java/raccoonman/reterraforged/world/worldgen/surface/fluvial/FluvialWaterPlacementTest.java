@@ -1,13 +1,16 @@
 package raccoonman.reterraforged.world.worldgen.surface.fluvial;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -33,9 +36,13 @@ import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.LiquidBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.chunk.ProtoChunk;
 import net.minecraft.world.level.chunk.UpgradeData;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
+import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
+import raccoonman.reterraforged.data.worldgen.preset.settings.WorldRules;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
@@ -43,12 +50,15 @@ import raccoonman.reterraforged.world.worldgen.cell.fluvial.CountingOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialMarks;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialQueryOrigin;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.SyntheticOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.WaterFixtureOverlay;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Heightmap;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.WorldLookup;
 import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.ColumnClass;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverDeposit;
 import raccoonman.reterraforged.world.worldgen.util.PosUtil;
 
 /**
@@ -105,6 +115,255 @@ class FluvialWaterPlacementTest {
 
 	static ProtoChunk emptyChunk(int chunkX, int chunkZ) {
 		return new ProtoChunk(new ChunkPos(chunkX, chunkZ), UpgradeData.EMPTY, LevelHeightAccessor.create(MIN_Y, HEIGHT), biomes, null);
+	}
+
+	@Test
+	void aQuietStepIsOpenWaterFromBankToBank() {
+		var recipe = TestContexts.preset().forNewWorld();
+		recipe.rivers().hydrologyMode = HydrologyMode.REALISTIC;
+		recipe.rivers().waterfalls.enabled = true;
+		var on = new Levels(recipe);
+		recipe.rivers().waterfalls.enabled = false;
+		var off = new Levels(recipe);
+		Cell cell = new Cell();
+		for (int width : new int[] { 16, 17, 37, 68 }) {
+			for (boolean alongX : new boolean[] { false, true }) {
+				FluvialWaterPlanner.ColumnSampler sample = (x, z) -> {
+					cell.reset();
+					int across = (alongX ? x : z) + width / 2;
+					if (across < 0 || across >= width) return cell;
+					int y = (alongX ? z : x) < 0 ? 79 : 78;
+					cell.height = (y - 3.75F) / on.worldHeight;
+					cell.fluvialWaterLevel = (y + .25F) / on.worldHeight;
+					cell.fluvialLandform = FluvialLandform.CHANNEL;
+					cell.fluvialFlags = Cell.RIVER_SURFACE;
+					cell.fluvialReach = RiverDeposit.LARGE;
+					return cell;
+				};
+				int open = 0;
+				for (int start = -width / 2 & ~15; start <= (width - 1) / 2; start += 16) {
+					int x = alongX ? start : 0, z = alongX ? 0 : start;
+					WaterPlan base = FluvialWaterPlanner.plan(off, sample, x, z);
+					WaterPlan placed = FluvialWaterPlanner.plan(on, sample, x, z);
+					for (int i = 0; i < 256; i++) {
+						assertEquals(base.hasWater(i), placed.hasWater(i), width + " wide, column " + i);
+						if (!base.hasWater(i)) continue;
+						assertTrue(placed.sameProfile(i, base));
+						if ((alongX ? i >> 4 : i & 15) == 0) open++;
+					}
+				}
+				assertEquals(width, open);
+			}
+		}
+	}
+
+	@Test
+	void theBendBeyondBothSidesOfTheHaloFeedsTheSameFloodInBothChunks() {
+		var recipe = TestContexts.preset().forNewWorld();
+		recipe.rivers().hydrologyMode = HydrologyMode.REALISTIC;
+		recipe.rivers().waterfalls.enabled = true;
+		var levels = new Levels(recipe);
+		var cell = new Cell();
+		FluvialWaterPlanner.ColumnSampler sample = (x, z) -> {
+			cell.reset();
+			if (x < -5 || x > 44 || z < -32 || z > 27) return cell;
+			int y = x - z >= 50 ? 92 : 91;
+			cell.height = 87.25F / levels.worldHeight;
+			cell.fluvialWaterLevel = (y + .25F) / levels.worldHeight;
+			cell.fluvialLandform = FluvialLandform.CHANNEL;
+			cell.fluvialClass = ColumnClass.CHANNEL_FLOOR;
+			cell.fluvialFlags = Cell.RIVER_SURFACE;
+			cell.fluvialReach = RiverDeposit.LARGE;
+			return cell;
+		};
+		var west = new FluvialWaterPlanner.Columns(levels, sample, -17, -17, 50);
+		int[] reach = FluvialWaterPlanner.floodReach(west, 0, 0, 16);
+		assertTrue(reach[1] > 16 && reach[2] > 16);
+	}
+
+	@Test
+	void theSettledProfilesAgreeAcrossASeamWithADistantOrShortUpperShelf() {
+		var recipe = TestContexts.preset().forNewWorld();
+		recipe.rivers().hydrologyMode = HydrologyMode.REALISTIC;
+		recipe.rivers().waterfalls.enabled = true;
+		var levels = new Levels(recipe);
+		var cell = new Cell();
+		for (boolean separate : new boolean[]{true, false}) {
+			FluvialWaterPlanner.ColumnSampler sample = (x, z) -> {
+				cell.reset();
+				boolean other = separate && z == 0 && (x == -12 || x == -11);
+				if (!other && (x < -5 || x > 60 || z < -48 || z > 27 || !separate && x - z > 58)) return cell;
+				int y = (other ? x == -12 : x - z >= 50) ? 92 : 91;
+				cell.height = 87.25F / levels.worldHeight;
+				cell.fluvialWaterLevel = (y + .25F) / levels.worldHeight;
+				cell.fluvialLandform = FluvialLandform.CHANNEL;
+				cell.fluvialClass = ColumnClass.CHANNEL_FLOOR;
+				cell.fluvialFlags = Cell.RIVER_SURFACE;
+				cell.fluvialReach = RiverDeposit.LARGE;
+				return cell;
+			};
+			var west = FluvialWaterPlanner.plan(levels, sample, 0, 0);
+			var east = FluvialWaterPlanner.plan(levels, sample, 16, 0);
+			assertEquals(92, east.waterTop(0));
+			assertEquals(east.bed(0), west.bed(15));
+			assertArrayEquals(east.profile(0), west.profile(15));
+		}
+	}
+
+	@Test
+	void theStoredChannelFloorCarriesTheCornerFloodWithFallsOffEvenInAnOldWorld() {
+		var recipe = TestContexts.preset().forNewWorld();
+		recipe.rivers().hydrologyMode = HydrologyMode.REALISTIC;
+		recipe.rivers().waterfalls.enabled = false;
+		for (int rules : new int[]{1, WorldRules.BAR_FRONT, WorldRules.CURRENT}) {
+			var levels = new Levels(TestContexts.withRules(recipe, rules));
+			assertFalse(levels.waterfalls);
+			var cell = new Cell();
+			for (boolean marked : new boolean[]{false, true}) {
+				FluvialWaterPlanner.ColumnSampler sample = (x, z) -> {
+					cell.reset();
+					if (x < -5 || x > 60 || z < -48 || z > 27) return cell;
+					int y = x - z >= 50 ? 92 : 91;
+					cell.height = 87.25F / levels.worldHeight;
+					cell.fluvialWaterLevel = (y + .25F) / levels.worldHeight;
+					cell.fluvialLandform = FluvialLandform.CHANNEL;
+					cell.fluvialClass = ColumnClass.of(ColumnClass.GRAIN_ROCK, ColumnClass.PLACE_BED, 0, 0);
+					if (marked) cell.fluvialClass |= ColumnClass.CHANNEL_FLOOR;
+					cell.fluvialFlags = Cell.RIVER_SURFACE;
+					cell.fluvialReach = RiverDeposit.LARGE;
+					return cell;
+				};
+				var west = FluvialWaterPlanner.plan(levels, sample, 0, 0);
+				var east = FluvialWaterPlanner.plan(levels, sample, 16, 0);
+				for (int z = 0; z <= 8; z++) {
+					int a = WaterPlan.column(15, z), b = WaterPlan.column(0, z);
+					assertEquals(marked ? 92 : 91, west.waterTop(a));
+					assertEquals(92, east.waterTop(b));
+					if (marked) assertArrayEquals(east.profile(b), west.profile(a));
+				}
+			}
+		}
+	}
+
+	@Test
+	void bothChunksReachTheSourcesAtTheFarCornerOfAWideBend() {
+		var recipe = TestContexts.preset().forNewWorld();
+		recipe.rivers().hydrologyMode = HydrologyMode.REALISTIC;
+		recipe.rivers().waterfalls.enabled = true;
+		var levels = new Levels(recipe);
+		var cell = new Cell();
+		FluvialWaterPlanner.ColumnSampler sample = (x, z) -> {
+			cell.reset();
+			if (x < -5 || x > 90 || z < -75 || z > 27) return cell;
+			int y = x - z >= (x >= 70 || z <= -55 ? 76 : 80) ? 92 : 91;
+			cell.height = 87.25F / levels.worldHeight;
+			cell.fluvialWaterLevel = (y + .25F) / levels.worldHeight;
+			cell.fluvialLandform = FluvialLandform.CHANNEL;
+			cell.fluvialClass = ColumnClass.CHANNEL_FLOOR;
+			cell.fluvialFlags = Cell.RIVER_SURFACE;
+			cell.fluvialReach = RiverDeposit.LARGE;
+			return cell;
+		};
+		var west = FluvialWaterPlanner.plan(levels, sample, 0, 0);
+		var east = FluvialWaterPlanner.plan(levels, sample, 16, 0);
+		assertEquals(92, east.waterTop(0));
+		assertEquals(92, west.waterTop(15));
+		assertEquals(east.bed(0), west.bed(15));
+		assertArrayEquals(east.profile(0), west.profile(15));
+	}
+
+	@Test
+	void drainedFallLipSealsTheTwoLowerSourcesAcrossAChunkCorner() {
+		var high = new Levels(512, 63);
+		var cell = new Cell();
+		// The two rows end on unfed steps. The terrain below the eastern lip leaves seven and eight blocks of air.
+		FluvialWaterPlanner.ColumnSampler lip = (x, z) -> {
+			cell.reset();
+			if (z < -1 || z > 0 || x < -4 || x > 0) return cell;
+			int top = x < 0 ? 333 : 334 - z;
+			cell.height = high.scale(top - 1);
+			cell.fluvialWaterLevel = high.scale(top);
+			cell.fluvialLandform = FluvialLandform.CHANNEL;
+			cell.fluvialFlags = Cell.RIVER_SURFACE;
+			cell.fluvialClass = (short) (ColumnClass.CHANNEL_FLOOR | ColumnClass.OPEN_WATER);
+			return cell;
+		};
+		for (int z = -1; z <= 0; z++) {
+			int north = z & ~15;
+			WaterPlan west = FluvialWaterPlanner.plan(high, lip, -16, north);
+			WaterPlan east = FluvialWaterPlanner.plan(high, lip, 0, north);
+			assertEquals(WaterPlan.SOURCE, west.profile(WaterPlan.column(15, z & 15))[0]);
+			int i = WaterPlan.column(0, z & 15);
+			assertFalse(east.hasWater(i));
+			assertEquals(333, east.sealBottom(i));
+			assertEquals(333, east.sealTop(i));
+			var chunk = new ProtoChunk(new ChunkPos(0, z >> 4), UpgradeData.EMPTY, LevelHeightAccessor.create(0, 512), biomes, null);
+			var face = new BlockPos(0, 333, z);
+			chunk.setBlockState(face.below(8 + z), STONE, false);
+			FluvialWaterPlacement.apply(chunk, plains, east, STONE, null);
+			assertSame(STONE, chunk.getBlockState(face));
+			assertTrue(chunk.getBlockState(face.above()).isAir());
+			assertTrue(chunk.getBlockState(face.below()).isAir());
+			WaterPlan legacy = FluvialWaterPlanner.plan(high, (x, b) -> {
+				Cell original = lip.sample(x, b);
+				original.fluvialClass &= ~ColumnClass.OPEN_WATER;
+				return original;
+			}, 0, north);
+			assertFalse(legacy.hasSeal(i));
+		}
+		// An interior face cannot rely on the opposite chunk's roof pass to displace aquifer water.
+		var interior = FluvialWaterPlanner.plan(high, (x, z) -> lip.sample(x - 8, z - 8), 0, 0);
+		var chunk = new ProtoChunk(new ChunkPos(0, 0), UpgradeData.EMPTY, LevelHeightAccessor.create(0, 512), biomes, null);
+		var face = new BlockPos(8, 333, 8);
+		var slab = Blocks.OAK_SLAB.defaultBlockState().setValue(BlockStateProperties.WATERLOGGED, true);
+		chunk.setBlockState(face, Blocks.WATER.defaultBlockState(), false);
+		chunk.setBlockState(face.below(), Blocks.WATER.defaultBlockState(), false);
+		chunk.setBlockState(face.north(), slab, false);
+		assertEquals(FluvialLandform.CHANNEL, interior.landform(WaterPlan.column(8, 8)));
+		assertTrue(interior.hasSeal(WaterPlan.column(8, 7)));
+		FluvialWaterPlacement.apply(chunk, plains, interior, STONE, null);
+		assertSame(STONE, chunk.getBlockState(face));
+		assertSame(Blocks.WATER.defaultBlockState(), chunk.getBlockState(face.below()));
+		assertSame(slab, chunk.getBlockState(face.north()));
+	}
+
+	@Test
+	void aFreezingPoolSealsOnlyItsFinalFloorAtSeaLevel() {
+		var sea = new Levels(256, 63);
+		var chunk = emptyChunk(0, 0);
+		var facts = new FluvialWaterPlacement.BedFacts(chunk.getPos(), fixture, sea.waterY);
+		var cell = new Cell();
+		var plan = FluvialWaterPlanner.plan(sea, (x, z) -> {
+			cell.reset();
+			if (z < 6 || z > 8) return cell;
+			int top = x <= 8 ? 64 : 63;
+			cell.height = (top - 1) / 256F;
+			cell.fluvialWaterLevel = top / 256F;
+			cell.fluvialLandform = FluvialLandform.CHANNEL;
+			cell.fluvialFlags = Cell.RIVER_SURFACE;
+			cell.fluvialClass = ColumnClass.of(ColumnClass.GRAIN_ROCK, ColumnClass.PLACE_POOL, 0, 0);
+			if (z != 8) cell.fluvialClass |= ColumnClass.CHANNEL_FLOOR;
+			facts.surface(x, z, cell);
+			facts.place(x, z, cell.fluvialClass);
+			return cell;
+		}, 0, 0, (x, y, z) -> x == 7);
+		// The source under ice feeds the edge at x=8. Its original bed was 63.
+		assertEquals(62, plan.bed(WaterPlan.column(7, 7)));
+		assertEquals(62, plan.bed(WaterPlan.column(7, 8)));
+		assertEquals(63, plan.bed(WaterPlan.column(6, 7)));
+		var floor = new BlockPos(7, 62, 7);
+		var older = new BlockPos(7, 62, 8);
+		var higher = new BlockPos(6, 63, 7);
+		for (var pos : List.of(floor, floor.below(), older, higher)) {
+			chunk.setBlockState(pos, Blocks.WATER.defaultBlockState(), false);
+		}
+		FluvialWaterPlacement.apply(chunk, snowy, plan, STONE, facts);
+		assertSame(STONE, chunk.getBlockState(floor));
+		assertTrue(chunk.getBlockState(floor.above()).is(Blocks.WATER));
+		assertTrue(chunk.getBlockState(floor.above(2)).is(Blocks.ICE));
+		assertTrue(chunk.getBlockState(floor.below()).is(Blocks.WATER));
+		assertTrue(chunk.getBlockState(older).is(Blocks.WATER));
+		assertTrue(chunk.getBlockState(higher).is(Blocks.WATER));
 	}
 
 	/** A chunk as the noise stage builds it from the tile heights: stone up to the floor, sea water below sea level, air above. */
@@ -508,6 +767,114 @@ class FluvialWaterPlacementTest {
 			}
 		}
 		return text.toString();
+	}
+
+	// Under its mark a far view can be refused land, interrupted and put behind the players. A wrapper may break off a plan at the question
+	// for the rivers too: its own exception comes out, the mark is gone, and the next plan of the chunk is the whole one.
+	@Test
+	void aFarViewAsksForItsRiversUnderItsMark() {
+		int minX = fixture.originX() + 32 & -16, minZ = fixture.originZ() + Math.round(WaterFixtureOverlay.trunkCentreZ(32)) & -16;
+		for (boolean farView : new boolean[] { false, true }) {
+			List<Boolean> marks = new ArrayList<>(), owners = new ArrayList<>();
+			RuntimeException[] later = new RuntimeException[1];
+			FluvialOverlay overlay = new FluvialOverlay() {
+				@Override
+				public boolean owns(float x, float z) {
+					return fixture.owns(x, z);
+				}
+
+				@Override
+				public void mark(Cell cell, float x, float z) {
+					fixture.mark(cell, x, z);
+				}
+
+				@Override
+				public boolean compose(Cell cell, float x, float z) {
+					boolean changed = fixture.compose(cell, x, z);
+					// The bed of new land. Stone that the noise has left over such a river is opened.
+					if (cell.fluvialLandform == FluvialLandform.CHANNEL) cell.fluvialClass |= ColumnClass.CHANNEL_FLOOR;
+					return changed;
+				}
+
+				@Override
+				public boolean mayWetRiver(int minX, int minZ, int maxX, int maxZ) {
+					marks.add(FluvialQueryOrigin.isFarView());
+					if (later[0] != null) throw later[0];
+					return true;
+				}
+
+				@Override
+				public FluvialOverlay searchOwner() {
+					owners.add(FluvialQueryOrigin.isFarView());
+					return this;
+				}
+			};
+			GeneratorContext context = farView ? GeneratorContext.makeBackground(preset, TestContexts.noise(preset), SEED, TestContexts.TILE_SIZE,
+				TestContexts.BATCH_COUNT, false, overlay) : context(overlay);
+			if (farView) CONTEXTS.add(context);
+			WaterPlan plan = FluvialWaterPlacement.plan(context, minX, minZ);
+			assertFalse(marks.isEmpty(), "the plan has not asked");
+			assertEquals(List.of(farView), marks.stream().distinct().toList(), "far view " + farView);
+			later[0] = new IllegalStateException("later");
+			assertSame(later[0], assertThrows(IllegalStateException.class, () -> FluvialWaterPlacement.plan(context, minX, minZ)));
+			assertFalse(FluvialQueryOrigin.isFarView(), "the mark stays on the thread");
+			later[0] = null;
+			assertEquals(plan, FluvialWaterPlacement.plan(context, minX, minZ));
+
+			// Where the opening reaches the edge of the chunk, the age of the next column is asked for as well.
+			marks.clear();
+			owners.clear();
+			ProtoChunk chunk = emptyChunk(minX >> 4, minZ >> 4);
+			BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+			for (int i = 0; i < 140 * WaterPlan.COLUMNS; i++) chunk.setBlockState(pos.set(minX + i % 16, i / 256, minZ + i / 16 % 16), STONE, false);
+			chunk.setPersistedStatus(ChunkStatus.NOISE);
+			var surface = net.minecraft.world.level.levelgen.Heightmap.Types.WORLD_SURFACE_WG;
+			net.minecraft.world.level.levelgen.Heightmap.primeHeightmaps(chunk, EnumSet.of(surface));
+			assertTrue(FluvialWaterPlacement.place(chunk, plains, context, STONE));
+			int roof = owners.size() - marks.size();
+			assertTrue(roof > 0, "no age was asked for");
+			assertEquals(List.of(farView), owners.stream().distinct().toList(), roof + " questions of the roof, far view " + farView);
+		}
+	}
+
+	// The overlay shapes the bluff of a dry bank last, for any point that is not asked for its landform alone. It needs a page of
+	// neighbours for that, most of what a single column costs, and no plan reads the height of dry ground.
+	@Test
+	void noDryBankIsShapedForAPlanWhereNoTileIsThere() {
+		int[] shaped = new int[1], composed = new int[1];
+		FluvialOverlay counting = new FluvialOverlay() {
+			@Override
+			public boolean owns(float x, float z) {
+				return fixture.owns(x, z);
+			}
+
+			@Override
+			public void mark(Cell cell, float x, float z) {
+				fixture.mark(cell, x, z);
+			}
+
+			@Override
+			public boolean compose(Cell cell, float x, float z) {
+				boolean changed = fixture.compose(cell, x, z);
+				composed[0]++;
+				if (!FluvialLandform.holdsWater(cell.fluvialLandform) && !(cell instanceof Cell.LandformSample)) shaped[0]++;
+				return changed;
+			}
+		};
+		GeneratorContext single = context(counting), tiles = context(fixture);
+		int ox = fixture.originX(), oz = fixture.originZ();
+		for (int z = -2; z <= 2; z++) {
+			for (int x = -2; x <= 2; x++) tiles.cache.provide(Math.floorDiv(ox, TILE_BLOCKS) + x, Math.floorDiv(oz, TILE_BLOCKS) + z);
+		}
+		int wet = 0;
+		for (int x = ox - 64; x <= ox + 64; x += 16) {
+			int minX = x & -16, minZ = oz + Math.round(WaterFixtureOverlay.trunkCentreZ(x - ox)) & -16;
+			WaterPlan plan = FluvialWaterPlacement.plan(single, minX, minZ);
+			assertEquals(FluvialWaterPlacement.plan(tiles, minX, minZ), plan, "chunk at " + minX + ", " + minZ);
+			if (!plan.isEmpty()) wet++;
+		}
+		assertTrue(wet > 4 && composed[0] > 1000, wet + " chunks with water, " + composed[0] + " single columns");
+		assertEquals(0, shaped[0], "dry columns with a bluff of their own");
 	}
 
 	// The tile border: the ring of a chunk next to it lies in the neighbouring tile; whether that tile is cached must not change the plan.

@@ -184,7 +184,12 @@ class WorldHeightTest {
 		var data = encode(next);
 		assertFalse(properties(data).has(WorldHeight.AIR_SECTIONS));
 		assertFalse(properties(data).has(WorldHeight.REFERENCE));
-		assertEquals(saved.get("terrain"), data.get("terrain"));
+		var terrain = saved.getAsJsonObject("terrain").deepCopy();
+		assertFalse(terrain.has("stratovolcano"));
+		assertFalse(terrain.has("subOctaveDetail"));
+		terrain.add("stratovolcano", JsonParser.parseString("{\"enabled\":true}"));
+		terrain.addProperty("subOctaveDetail", true);
+		assertEquals(terrain, data.get("terrain"));
 		assertEquals(data, encode(next.forNewWorld()));
 		world.worldHeight = WorldHeight.MAX;
 		assertEquals(saved.toString(), encode(loaded).toString());

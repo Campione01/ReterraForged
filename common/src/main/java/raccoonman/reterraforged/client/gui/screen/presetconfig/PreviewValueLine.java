@@ -61,7 +61,6 @@ final class PreviewValueLine {
 	 * where it shows none.
 	 */
 	static String value(ReadyPreviewFacts.Grid facts, int x, int z) {
-		int color = facts.color(x, z, 0);
 		return switch (facts.mode()) {
 			case FLUVIAL_EROSION, FLUVIAL_DEPOSIT -> {
 				float blocks = Float.intBitsToFloat(facts.reading(x, z));
@@ -71,8 +70,8 @@ final class PreviewValueLine {
 				int reading = facts.reading(x, z);
 				yield reading > 0 ? BuiltInRegistries.BLOCK.byId(reading).getName().getString() : text(landformKey(-reading));
 			}
-			case FLUVIAL_PALEOCHANNEL -> color == 0 || color == RenderMode.FLOW_LAND ? "" : text(RTFTranslationKeys.enumValue(facts.mode()));
-			case FLUVIAL_FLOW -> text(waterKey(color));
+			case FLUVIAL_PALEOCHANNEL -> facts.reading(x, z) == 0 ? "" : text(RTFTranslationKeys.enumValue(facts.mode()));
+			case FLUVIAL_FLOW -> text(waterKey(facts.reading(x, z)));
 			default -> "";
 		};
 	}

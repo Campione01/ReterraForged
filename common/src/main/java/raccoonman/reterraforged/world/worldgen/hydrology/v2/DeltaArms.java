@@ -29,6 +29,10 @@ final class DeltaArms {
     private static final double LEAST_SHARE = 0.52, MOST_SHARE = 0.68;
     /** Width and depth follow the water as in our rivers, see {@link ChannelNetwork.Parameters}. */
     private static final double DEPTH_EXPONENT = 0.32;
+    /** Land that stays between two arms and between an arm and the shore, blocks. */
+    static final double LEAST_BETWEEN = 9, LEAST_SHORE = 5;
+    /** The two arms of a fork still lie beside each other over so many widths. */
+    static final double FORK_WIDTHS = 5;
 
     /** One arm between two divisions, or from the last one to the sea. */
     static final class Arm {
@@ -40,12 +44,17 @@ final class DeltaArms {
         final String key;
         /** Blocks from the start of the river's first arm to the start of this one. */
         final double before;
-        private double heading;
+        /** Where it points at its last point, and where its course without the wave does, radians. */
+        private double heading, quiet;
         final List<Arm> children = new ArrayList<>();
         double[] x = new double[32], z = new double[32];
+        /** The same points on the course that it would have taken without its own wave, until its bends are laid. */
+        double[] quietX = x.clone(), quietZ = z.clone();
         int points;
-        /** Blocks along the points. */
-        double length;
+        /** The point from which on it has grown by itself. Before that it is the river's line, or the end of the arm before. */
+        int own;
+        /** Blocks along the points, and along those up to {@link #own}. */
+        double length, given;
         /** Whether it divides no more. */
         boolean last;
 
@@ -61,13 +70,43 @@ final class DeltaArms {
             this.before = parent == null ? 0.0 : parent.before + parent.length;
         }
 
-        void add(double px, double pz) {
+        /** Whether it still lies between the banks of the river so many blocks from its start, as the first arm does. No shore counts there. */
+        boolean between(double along) { return generation == 0 && along < 2 * width + 24; }
+
+        /** A point that the arm has been given. */
+        private void begin(double px, double pz) {
+            if (points > 0) length += Math.sqrt((px - x[own]) * (px - x[own]) + (pz - z[own]) * (pz - z[own]));
+            add(px, pz, px, pz);
+            own = points - 1;
+            given = length;
+        }
+
+        private void add(double px, double pz, double qx, double qz) {
             if (points == x.length) {
                 x = Arrays.copyOf(x, 2 * points);
                 z = Arrays.copyOf(z, 2 * points);
+                quietX = Arrays.copyOf(quietX, 2 * points);
+                quietZ = Arrays.copyOf(quietZ, 2 * points);
             }
             x[points] = px;
-            z[points++] = pz;
+            z[points] = pz;
+            quietX[points] = qx;
+            quietZ[points++] = qz;
+        }
+
+        /** Sets its quiet course from {@link #own} on, as many points as it has. */
+        void course(double[] px, double[] pz) {
+            System.arraycopy(px, 0, quietX, own, points - own);
+            System.arraycopy(pz, 0, quietZ, own, points - own);
+        }
+
+        /** Takes over new points from {@link #own} on, as many as it has. The quiet course is no longer needed. */
+        void follow(double[] px, double[] pz) {
+            System.arraycopy(px, 0, x, own, points - own);
+            System.arraycopy(pz, 0, z, own, points - own);
+            quietX = quietZ = null;
+            length = 0;
+            for (int q = 1; q < points; q++) length += Math.sqrt((x[q] - x[q - 1]) * (x[q] - x[q - 1]) + (z[q] - z[q - 1]) * (z[q] - z[q - 1]));
         }
     }
 
@@ -77,8 +116,9 @@ final class DeltaArms {
      * @param arms    the river's own end first, every arm after the one it comes from
      * @param mouths  number of arms that end in the sea
      * @param planned the same if no division had been taken back
+     * @param seed    of their draws
      */
-    record Grown(List<Arm> arms, int mouths, int planned) {}
+    record Grown(List<Arm> arms, int mouths, int planned, long seed) {}
 
     private final DeltaSea sea;
     private final double[] riverX, riverZ;
@@ -117,7 +157,7 @@ final class DeltaArms {
             if (failed == null) {
                 int mouths = 0;
                 for (var arm : arms) if (arm.children.isEmpty()) mouths++;
-                return new Grown(arms, mouths, planned(1.0, 0));
+                return new Grown(arms, mouths, planned(1.0, 0), seed);
             }
             undone.add(failed);
         }
@@ -143,20 +183,20 @@ final class DeltaArms {
         double trunk = TRUNK_WIDTHS * width + TRUNK_REACH * reach;
         double first = (reach - TRUNK_REACH * reach) * (1 - SHORTER) / (1 - StrictMath.pow(SHORTER, divisions));
         var root = arm(null, 1.0, heading, "0");
-        root.add(riverX[0], riverZ[0]);
+        root.begin(riverX[0], riverZ[0]);
         for (int q = 1; q < riverX.length; q++) {
             double dx = riverX[q] - riverX[q - 1], dz = riverZ[q] - riverZ[q - 1], length = Math.sqrt(dx * dx + dz * dz);
             if (length == 0) continue;
-            root.add(riverX[q], riverZ[q]);
-            root.length += length;
+            root.begin(riverX[q], riverZ[q]);
             root.heading = StrictMath.atan2(dz, dx);
         }
+        root.quiet = root.heading;
         arms.add(root);
         var queue = new ArrayDeque<Arm>(List.of(root));
         while (!queue.isEmpty()) {
             var arm = queue.remove();
             // The draws of an arm do not depend on what became of the others.
-            var draw = new Draws(seed * 31 + arm.key.hashCode() * 0x9e3779b97f4a7c15L);
+            var draw = new Draws(seed(seed, arm.key));
             double longer = draw.between(0.82, 1.2), farther = draw.between(0.8, 1.1), wave = draw.between(9, 14) * arm.width + 40;
             double phase = draw.between(0, 2 * Math.PI), greater = draw.between(LEAST_SHARE, MOST_SHARE);
             int hand = draw.bits(1) != 0 ? 1 : -1;
@@ -183,7 +223,7 @@ final class DeltaArms {
     }
 
     /** The draws of one arm. They follow from its seed alone, in every JVM: a linear congruential generator with 48 bits. */
-    private static final class Draws {
+    static final class Draws {
         private static final long FACTOR = 0x5deece66dL, MASK = (1L << 48) - 1;
         private long state;
 
@@ -200,9 +240,13 @@ final class DeltaArms {
         }
     }
 
+    /** The seed of one arm of a delta. */
+    static long seed(long delta, String key) { return delta * 31 + key.hashCode() * 0x9e3779b97f4a7c15L; }
+
     private void divide(Arm from, double part, double turn, String name, List<Arm> arms, ArrayDeque<Arm> queue) {
         var child = arm(from, part, from.heading + turn, name);
-        child.add(from.x[from.points - 1], from.z[from.points - 1]);
+        child.quiet = from.quiet + turn;
+        child.begin(from.x[from.points - 1], from.z[from.points - 1]);
         from.children.add(child);
         arms.add(child);
         queue.add(child);
@@ -212,11 +256,12 @@ final class DeltaArms {
     private boolean extend(Arm arm, double planned, double wave, double phase, List<Arm> arms) {
         double w = arm.width, a = arm.heading;
         double x = arm.x[arm.points - 1], z = arm.z[arm.points - 1];
+        // What turns the arm turns its quiet course too, but for the wave.
+        double quiet = arm.quiet, qx = x, qz = z;
         while (arm.length < planned && sea.contains(x, z)) {
             double swing = 0.34 * StrictMath.sin(arm.length / wave * 2 * Math.PI + phase);
-            double vx = StrictMath.cos(a + swing * 0.5), vz = StrictMath.sin(a + swing * 0.5);
-            // At its start the first arm still lies between the banks of the river.
-            boolean between = arm.generation == 0 && arm.length < 2 * width + 24;
+            double own = a + swing * 0.5, vx = StrictMath.cos(own), vz = StrictMath.sin(own);
+            boolean between = arm.between(arm.length);
             if (!between) {
                 double near = 1.6 * StrictMath.exp(-sea.off(x, z) / (2.0 * w + 14));
                 vx += near * sea.shoreX(x, z);
@@ -230,7 +275,7 @@ final class DeltaArms {
             vz += pull * StrictMath.sin(axis);
             for (var other : arms) {
                 if (other == arm || other == arm.parent) continue;
-                boolean joint = other.parent == arm.parent && arm.length < 5 * w;
+                boolean joint = other.parent == arm.parent && arm.length < FORK_WIDTHS * w;
                 int k = 0;
                 double best = Double.POSITIVE_INFINITY;
                 for (int q = 0; q < other.points; q++) {
@@ -241,24 +286,29 @@ final class DeltaArms {
                     }
                 }
                 double d = Math.sqrt(best), gap = d - (w + other.width) / 2;
-                if (!joint && gap < 9 && arm.length > 5 * w) return false;
+                if (!joint && gap < LEAST_BETWEEN && arm.length > FORK_WIDTHS * w) return false;
                 double push = 1.1 * StrictMath.exp(-Math.max(gap, 0) / (1.2 * w + 16)) * (joint ? 0.35 : 1) / Math.max(d, 1);
                 vx += push * (x - other.x[k]);
                 vz += push * (z - other.z[k]);
             }
             double most = STEP / (3.2 * w + 6);
+            double pulledX = vx - StrictMath.cos(own) + StrictMath.cos(quiet), pulledZ = vz - StrictMath.sin(own) + StrictMath.sin(quiet);
+            quiet += Math.clamp(turn(StrictMath.atan2(pulledZ, pulledX) - quiet), -most, most);
             a += Math.clamp(turn(StrictMath.atan2(vz, vx) - a), -most, most);
             x += STEP * StrictMath.cos(a);
             z += STEP * StrictMath.sin(a);
+            qx += STEP * StrictMath.cos(quiet);
+            qz += STEP * StrictMath.sin(quiet);
             arm.length += STEP;
-            arm.add(x, z);
+            arm.add(x, z, qx, qz);
             if (!sea.contains(x, z)) break;
-            if (!between && sea.off(x, z) < w / 2 + 5 && arm.length > 3 * w) {
+            if (!between && sea.off(x, z) < w / 2 + LEAST_SHORE && arm.length > 3 * w) {
                 if (arm.parent == null) break;
                 return false;
             }
         }
         arm.heading = a;
+        arm.quiet = quiet;
         return true;
     }
 

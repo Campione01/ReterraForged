@@ -16,7 +16,9 @@ import net.minecraft.world.level.biome.Climate;
 import net.minecraft.world.level.levelgen.DensityFunction;
 import net.minecraft.world.level.levelgen.DensityFunctions;
 import net.minecraft.world.level.levelgen.NoiseChunk;
+import net.minecraft.world.level.levelgen.PositionalRandomFactory;
 import net.minecraft.world.level.levelgen.RandomState;
+import net.minecraft.world.level.levelgen.XoroshiroRandomSource;
 import raccoonman.reterraforged.RTFCommon;
 import raccoonman.reterraforged.world.worldgen.HydrologySearch;
 import raccoonman.reterraforged.world.worldgen.RTFRandomState;
@@ -180,7 +182,16 @@ public final class ManagedClimate {
 		var territory = cell(cells, CellSampler.Field.TERRITORY);
 		mark(state.sampler(), biomes, new Place(territory, cell(cells, CellSampler.Field.BIOME_REGION), cell(cells, CellSampler.Field.LAND),
 			cell(cells, CellSampler.Field.FORMATION), cell(cells, CellSampler.Field.WARMTH), cell(cells, CellSampler.Field.HEIGHT), rules.active() ? Place.source(territory) : null),
-			state.getOrCreateRandomFactory(LUCK_OF_THE_CAVES).at(0, 0, 0).nextLong());
+			caveSeed(state.getOrCreateRandomFactory(LUCK_OF_THE_CAVES)));
+	}
+
+	/** The preset Overworld's random factory before there is a RandomState. Keep all 64 bits of the world seed. */
+	public static long caveSeed(long worldSeed) {
+		return caveSeed(new XoroshiroRandomSource(worldSeed).forkPositional().fromHashOf(LUCK_OF_THE_CAVES).forkPositional());
+	}
+
+	private static long caveSeed(PositionalRandomFactory factory) {
+		return factory.at(0, 0, 0).nextLong();
 	}
 
 	/** Leaves the land to the biome source again, for whoever asks it with this sampler; nothing happens to one that is not marked. */
@@ -208,8 +219,23 @@ public final class ManagedClimate {
 		if (climate == null) {
 			return sampler;
 		}
+		return inChunk(sampler, climate.biomes, climate.place.map(chunk::wrap), climate.caveSeed);
+	}
+
+	/** As in the biome stage, bind the region as well as the climate and the ground to this search's filtered chunk. */
+	public static Climate.Sampler forSearchChunk(Climate.Sampler world, Climate.Sampler sampler, DensityFunction.Visitor bind) {
+		if ((Object) world instanceof TBClimateSampler source && source.getUniqueness() != null) {
+			((TBClimateSampler) (Object) sampler).setUniqueness(source.getUniqueness().mapAll(bind));
+		}
+		ManagedClimate climate = of(world);
+		if (climate == null) return sampler;
+		return inChunk(sampler, climate.biomes, climate.place.map(function -> function.mapAll(bind)), climate.caveSeed);
+	}
+
+	/** One filtered chunk and one resolver. Generation, area search and audit retain the same cell and phase down each column. */
+	public static Climate.Sampler inChunk(Climate.Sampler sampler, @Nullable SurfaceBiomes biomes, Place place, long caveSeed) {
 		Climate.Sampler managed = copy(sampler);
-		set(managed, new ManagedClimate(climate.biomes, sampler, climate.place.map(chunk::wrap), climate.caveSeed, new Column[CHUNK_QUARTS * CHUNK_QUARTS]));
+		set(managed, new ManagedClimate(biomes, sampler, place, caveSeed, new Column[CHUNK_QUARTS * CHUNK_QUARTS]));
 		return managed;
 	}
 
@@ -277,6 +303,10 @@ public final class ManagedClimate {
 		if (this.biomes == null) {
 			return chain.getNoiseBiome(quartX, quartY, quartZ, this.forChain);
 		}
+		if (this.columns == null && HydrologySearch.road() != null) {
+			var answer = this.roadBiome(quartX, quartY, quartZ);
+			if (answer != null) return answer;
+		}
 		Column column = this.column(quartX, quartZ, chain);
 		CaveChoice caves = this.biomes.caves();
 		boolean atSurface = (column.land() || caves != null) && this.isAtSurface(quartX, quartY, quartZ);
@@ -294,7 +324,8 @@ public final class ManagedClimate {
 				return found;
 			}
 		}
-		Holder<Biome> cave = caves.biome(this.caveSeed, QuartPos.toBlock(quartX), blockY, QuartPos.toBlock(quartZ), column.groundY(), column.climate());
+		Holder<Biome> cave = caves.inColumn(column.caveCell(), column.cavePhase(), QuartPos.toBlock(quartX), blockY,
+			QuartPos.toBlock(quartZ), column.groundY(), column.climate());
 		if (cave != null) {
 			return cave;
 		}
@@ -337,12 +368,32 @@ public final class ManagedClimate {
 		return column;
 	}
 
+	private Climate.TargetPoint surfaceClimate(DensityFunction.FunctionContext place) {
+		return new Climate.TargetPoint(quantized(this.sampler.temperature(), place), quantized(this.sampler.humidity(), place), quantized(this.sampler.continentalness(), place),
+			quantized(this.sampler.erosion(), place), 0L, quantized(this.sampler.weirdness(), place));
+	}
+
+	@Nullable
+	Holder<Biome> roadBiome(int quartX, int quartY, int quartZ) {
+		if (!this.keepsAnswers || this.cells == null || this.biomes == null || StrongholdRingLookup.placing() || CellSampler.onRenderThread()) return null;
+		int x = QuartPos.toBlock(quartX), z = QuartPos.toBlock(quartZ);
+		CaveChoice caves = this.biomes.caves();
+		if (caves == null || caves.possibleAt(this.caveSeed, x, QuartPos.toBlock(quartY), z)) return null;
+		var lookup = this.cells.deferredLookup().get();
+		if (lookup == null) return null;
+		var cell = lookup.plannerClimate(x, z);
+		if (cell == null || Formation.of(cell, lookup.getHeightmap()) != Formation.NONE) return null;
+		try (var ignored = HydrologySearch.road().climate(lookup, x, z, cell)) {
+			var point = this.surfaceClimate(new DensityFunction.SinglePointContext(x, 0, z));
+			return this.biomes.independentLand(point, cell, lookup.getHeightmap());
+		}
+	}
+
 	private Column evaluate(int quartX, int quartZ, BiomeResolver chain) {
 		// All but the depth are the same at every height.
 		var place = new DensityFunction.SinglePointContext(QuartPos.toBlock(quartX), 0, QuartPos.toBlock(quartZ));
-		var point = new Climate.TargetPoint(quantized(this.sampler.temperature(), place), quantized(this.sampler.humidity(), place), quantized(this.sampler.continentalness(), place),
-			quantized(this.sampler.erosion(), place), 0L, quantized(this.sampler.weirdness(), place));
-		return this.biomes.column(quartX, quartZ, point, (float) this.place.ground.compute(place), (float) this.place.land.compute(place), (float) this.place.territory.compute(place),
+		var point = this.surfaceClimate(place);
+		return this.biomes.column(quartX, quartZ, this.caveSeed, point, (float) this.place.ground.compute(place), (float) this.place.land.compute(place), (float) this.place.territory.compute(place),
 			(float) this.place.area.compute(place), (float) this.place.formation.compute(place), (float) this.place.warmth.compute(place), chain, this.forChain, this.cells,
 			this.place.sites == null ? null : this.place.sites.at(place.blockX(), place.blockZ()));
 	}

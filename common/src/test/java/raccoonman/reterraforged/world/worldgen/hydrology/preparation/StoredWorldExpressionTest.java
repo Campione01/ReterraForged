@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -104,7 +105,10 @@ public final class StoredWorldExpressionTest {
 		Map.entry(StoredFormFiles.POOL_LIPS_PROD_ALGORITHM_VERSION, "b89230219a639f7070eb97a0cb66c6f607c88e94f57a81c3198c5a6972b7962b"),
 		Map.entry(StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION, "47b822afba1fb225d07eef371ef0140e40e356b9a31701add0381edaa525e3ed"),
 		Map.entry(StoredFormFiles.FINER_RIVERS_PROD_ALGORITHM_VERSION, "061588a97f312b083112c357c0b4af82761803994e8c2e2a74d38e9c2f5c67ed"),
-		Map.entry(StoredFormFiles.OPEN_MOUTHS_PROD_ALGORITHM_VERSION, "6375dffd15aeede66781fb50b5e5a2e282c3be4cfe6a4d078662aed0e6fc6eb8"));
+		Map.entry(StoredFormFiles.OPEN_MOUTHS_PROD_ALGORITHM_VERSION, "6375dffd15aeede66781fb50b5e5a2e282c3be4cfe6a4d078662aed0e6fc6eb8"),
+		// The two unpublished producers bind the placement filter even without ice. Overlay pins stay unchanged.
+		Map.entry(StoredFormFiles.SOFT_WATERS_PROD_ALGORITHM_VERSION, "41bf6bfbece61e05e51c92aed64be1a8e3113d33f173ae302959321e38cb86bc"),
+		Map.entry(StoredFormFiles.WATERFALLS_PROD_ALGORITHM_VERSION, "54945d9f4d0960e63d794df7a6274a96d43d8ee17dc7a6c32549c41eb8cf0a90"));
 	// Keep the historical LEGACY expression immutable. The same verified payload
 	// rekeyed for the current reader uses the SECTION expression.
 	private static final Map<Integer, String> OVERLAY_SHA256 = overlayPins();
@@ -122,6 +126,9 @@ public final class StoredWorldExpressionTest {
 		StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION, "cfffda9e50ae8b9063414e87258fdae1de540959fbddf7de9f8dc6c3fc18869d",
 		StoredFormFiles.FINER_RIVERS_PROD_ALGORITHM_VERSION, "cfffda9e50ae8b9063414e87258fdae1de540959fbddf7de9f8dc6c3fc18869d"));
 		pins.put(StoredFormFiles.OPEN_MOUTHS_PROD_ALGORITHM_VERSION, "cfffda9e50ae8b9063414e87258fdae1de540959fbddf7de9f8dc6c3fc18869d");
+		pins.put(StoredFormFiles.SOFT_WATERS_PROD_ALGORITHM_VERSION, "cfffda9e50ae8b9063414e87258fdae1de540959fbddf7de9f8dc6c3fc18869d");
+		pins.put(StoredFormFiles.WATERFALLS_PROD_ALGORITHM_VERSION, pins.get(StoredFormFiles.SOFT_WATERS_PROD_ALGORITHM_VERSION));
+		pins.put(StoredFormFiles.ICE_SHORE_PROD_ALGORITHM_VERSION, pins.get(StoredFormFiles.WATERFALLS_PROD_ALGORITHM_VERSION));
 		return Map.copyOf(pins);
 	}
 	private static final String UPDATE = "reterraforged.updateStoredWorldExpression";
@@ -209,23 +216,33 @@ public final class StoredWorldExpressionTest {
 		var binding = WorldFluvialBinding.from(currentManifest);
 		byte[] regeneratedBinding = Files.readAllBytes(bundle.resolve(WorldFluvialBinding.FILE_NAME));
 		assertArrayEquals(binding.serialize(), regeneratedBinding, BUMP + "binding");
-		int previous = StoredFormFiles.FINER_RIVERS_PROD_ALGORITHM_VERSION;
-		var raster = HydrologyArtifactFingerprints.raster(historicalManifest.worldSeed(), terrain, settingsFingerprint,
-			island.domainId(), previous, StoredFormFiles.STORED_FORM_VERSION, island.originX(), island.originZ(), island.spacing(),
-			island.width(), island.height(), written.storedFormHash());
-		var priorIsland = new WorldFluvialManifest.IslandEntryV3(0, island.domainId(), raster,
-			HydrologyArtifactFingerprints.vectors(raster, written.storedFormHash()), written.storedFormHash(),
-			island.originX(), island.originZ(), island.width(), island.height(), island.spacing(), island.ownedMinX(),
-			island.ownedMinZ(), island.ownedMaxX(), island.ownedMaxZ(), island.enclosed(), island.riverContinents());
-		var prior = WorldFluvialManifest.V3.create(historicalManifest.worldSeed(), terrain,
-			settingsFingerprint, new WorldFluvialManifest.IslandEntryV3[] { priorIsland });
-		byte[] bytes = WorldFluvialBinding.from(prior).serialize();
-		ByteBuffer.wrap(bytes).putInt(ALGORITHM_VERSION_OFFSET, previous);
-		int body = bytes.length - ArtifactFingerprint.BYTE_LENGTH;
-		System.arraycopy(ArtifactFingerprint.hash(Arrays.copyOf(bytes, body)).bytes(), 0, bytes, body, ArtifactFingerprint.BYTE_LENGTH);
-		assertEquals(BINDING_SHA256.get(previous), ArtifactFingerprint.hash(bytes).value());
-		assertEquals(BINDING_SHA256.get(StoredFormFiles.PROD_ALGORITHM_VERSION), ArtifactFingerprint.hash(regeneratedBinding).value(),
-			BUMP + "binding SHA-256");
+		assertEquals(StoredFormFiles.ICE_SHORE_PROD_ALGORITHM_VERSION, ByteBuffer.wrap(regeneratedBinding).getInt(ALGORITHM_VERSION_OFFSET));
+		for (int producer : new int[] { StoredFormFiles.FINER_RIVERS_PROD_ALGORITHM_VERSION, StoredFormFiles.OPEN_MOUTHS_PROD_ALGORITHM_VERSION,
+				StoredFormFiles.SOFT_WATERS_PROD_ALGORITHM_VERSION, StoredFormFiles.WATERFALLS_PROD_ALGORITHM_VERSION,
+				StoredFormFiles.ICE_SHORE_PROD_ALGORITHM_VERSION }) {
+			// From 34 on the terrain key includes the droplet placement filter. Rebind each raster and
+			// manifest using its own terrain key while the expression of the original payload stays pinned.
+			var projected = FluvialRepository.Identity.ofWorld(preset(), historicalManifest.worldSeed(), producer).inputFingerprint();
+			var raster = HydrologyArtifactFingerprints.raster(historicalManifest.worldSeed(), projected, settingsFingerprint,
+				island.domainId(), producer, StoredFormFiles.STORED_FORM_VERSION, island.originX(), island.originZ(), island.spacing(),
+				island.width(), island.height(), written.storedFormHash());
+			var priorIsland = new WorldFluvialManifest.IslandEntryV3(0, island.domainId(), raster,
+				HydrologyArtifactFingerprints.vectors(raster, written.storedFormHash()), written.storedFormHash(),
+				island.originX(), island.originZ(), island.width(), island.height(), island.spacing(), island.ownedMinX(),
+				island.ownedMinZ(), island.ownedMaxX(), island.ownedMaxZ(), island.enclosed(), island.riverContinents());
+			var prior = WorldFluvialManifest.V3.create(historicalManifest.worldSeed(), projected,
+				settingsFingerprint, new WorldFluvialManifest.IslandEntryV3[] { priorIsland });
+			byte[] bytes = WorldFluvialBinding.from(prior).serialize();
+			if (producer == StoredFormFiles.ICE_SHORE_PROD_ALGORITHM_VERSION) {
+				assertArrayEquals(bytes, regeneratedBinding, BUMP + "binding from projected raster and vectors");
+			} else {
+				assertNotEquals(raster, written.raster().fingerprint());
+				ByteBuffer.wrap(bytes).putInt(ALGORITHM_VERSION_OFFSET, producer);
+				int body = bytes.length - ArtifactFingerprint.BYTE_LENGTH;
+				System.arraycopy(ArtifactFingerprint.hash(Arrays.copyOf(bytes, body)).bytes(), 0, bytes, body, ArtifactFingerprint.BYTE_LENGTH);
+				assertEquals(BINDING_SHA256.get(producer), ArtifactFingerprint.hash(bytes).value(), "producer " + producer);
+			}
+		}
 		List<String> expected = new java.util.ArrayList<>(List.of(WorldFluvialBinding.FILE_NAME));
 		for (var key : binding.artifactKeys()) {
 			assertArrayEquals(Files.readAllBytes(expectedStore.directory().resolve(key.fileName())), Files.readAllBytes(bundle.resolve(key.fileName())),

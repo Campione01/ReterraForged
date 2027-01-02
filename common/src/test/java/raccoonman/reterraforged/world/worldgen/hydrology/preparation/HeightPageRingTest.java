@@ -25,7 +25,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.artifact.ArtifactFinger
 class HeightPageRingTest {
 	private static TerrainScratch.Lease lease(Path dir, long limit) throws IOException {
 		var scratch = new TerrainScratch(dir, ArtifactFingerprint.hashUtf8("height-ring"), ignored -> 32L << 30);
-		var lease = scratch.openHeightRing(limit);
+		var lease = scratch.openHeightRing(limit, limit);
 		assertNotNull(lease);
 		return lease;
 	}
@@ -99,7 +99,7 @@ class HeightPageRingTest {
 			scans.incrementAndGet();
 			return 32L << 30;
 		});
-		var lease = scratch.openHeightRing(10 * 544 + 17);
+		var lease = scratch.openHeightRing(10 * 544 + 17, 10 * 544 + 17);
 		assertNotNull(lease);
 		try (var ring = new HeightPageRing(lease, 10)) {
 			for (int i = 0; i < 3; i++) assertTrue(put(ring, i, i + 1, i == 1, bits, sparse));
@@ -216,7 +216,7 @@ class HeightPageRingTest {
 			if (scans.incrementAndGet() > 1) throw new CancellationException();
 			return 32L << 30;
 		});
-		var lease = scratch.openHeightRing(544);
+		var lease = scratch.openHeightRing(544, 544);
 		assertNotNull(lease);
 		try (var ring = new HeightPageRing(lease, 1)) {
 			long[] valid = new long[16];

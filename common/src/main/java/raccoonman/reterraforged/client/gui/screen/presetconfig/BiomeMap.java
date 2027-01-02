@@ -18,9 +18,7 @@ import raccoonman.reterraforged.world.worldgen.cell.CellLookup;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
 
 /**
- * The biomes of one frame of a preview: which one stands at each sample, and the picture of them with a pressed line of one pixel along
- * every border. Water and beaches have the colours of every view that shows biomes. Made away from the render thread; nothing in it
- * changes afterwards.
+ * The final biome at each sample and the picture made from them, immutable after the frame worker finishes.
  */
 final class BiomeMap {
 	private static final float OTHER_BIOME = 0.84F, OTHER_GROUP = 0.78F;
@@ -48,6 +46,12 @@ final class BiomeMap {
 		@Nullable
 		Shade shade(@Nullable ResourceKey<Biome> biome);
 
+		/** The Atlas ink for a known key, zero for an unknown one. */
+		default int atlasColor(@Nullable ResourceKey<Biome> biome) {
+			Shade shade = this.shade(biome);
+			return shade == null ? 0 : RenderMode.rgba(shade.hue(), shade.saturation(), shade.brightness());
+		}
+
 		/** The colour of a place whose biome has no shade, as {@link #color} gives it. */
 		int ground(Cell cell, Levels levels);
 
@@ -67,6 +71,35 @@ final class BiomeMap {
 		this.size = size;
 		this.biomes = biomes;
 		this.colors = colors;
+	}
+
+	static BiomeMap atlas(CellLookup cells, int size, Levels levels, Places places, Look look, BooleanSupplier current, float step) {
+		return atlas(cells, size, levels, places, look, current, step, false);
+	}
+
+	static BiomeMap atlas(CellLookup cells, int size, Levels levels, Places places, Look look, BooleanSupplier current, float step, boolean solid) {
+		return atlas(cells, size, levels, places, look, current, step, solid, levels.waterY);
+	}
+
+	static BiomeMap atlas(CellLookup cells, int size, Levels levels, Places places, Look look, BooleanSupplier current, float step, boolean solid, int oceanSpan) {
+		if (cells instanceof BiomeGround.Frame frame) places.frame(frame);
+		@SuppressWarnings("unchecked")
+		ResourceKey<Biome>[] biomes = new ResourceKey[size * size];
+		int[] colors = new int[size * size];
+		AtlasRelief relief = new AtlasRelief(size, levels, step, solid, oceanSpan);
+		for (int z = 0; z < size; z++) {
+			if (!current.getAsBoolean()) throw new CancellationException("Atlas preview superseded");
+			for (int x = 0; x < size; x++) {
+				int at = z * size + x;
+				Cell cell = cells.lookup(x, z);
+				ResourceKey<Biome> biome = places.biome(cell, x, z);
+				int ink = look.atlasColor(biome);
+				biomes[at] = ink == 0 ? null : biome;
+				colors[at] = relief.sample(at, cell, ink);
+			}
+		}
+		relief.light(colors, current);
+		return new BiomeMap(size, biomes, colors);
 	}
 
 	/** @param size of the frame's side in samples; {@code cells} is asked from 0 on */
@@ -141,7 +174,11 @@ final class BiomeMap {
 	/** By the name the game shows in the player's language, or by its id where it has none; empty where no biome is known. */
 	Component biomeName(int x, int z) {
 		ResourceKey<Biome> biome = this.biome(x, z);
-		if (biome == null) return Component.empty();
+		return biome == null ? Component.empty() : name(biome);
+	}
+
+	/** The name of a biome, made from its ID where no language has one. */
+	static Component name(ResourceKey<Biome> biome) {
 		var id = biome.location();
 		return Component.translatableWithFallback(Util.makeDescriptionId("biome", id), readable(id.getPath()));
 	}

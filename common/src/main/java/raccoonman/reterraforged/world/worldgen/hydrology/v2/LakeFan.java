@@ -4,7 +4,8 @@ package raccoonman.reterraforged.world.worldgen.hydrology.v2;
 final class LakeFan {
     private LakeFan() {}
 
-    static double bed(double along, double across, double width, double level, double old, int x, int z, int seed) {
+    static double bed(double along, double across, double width, double level, double old, int x, int z,
+                      int seed, LakeBasin basin) {
         if (along <= -1 || along >= 3.7 || Math.abs(across) >= 3.3) return old;
         boolean large = width >= 20;
         double run = large ? 2.55 : 2.15;
@@ -26,6 +27,7 @@ final class LakeFan {
         edge = Math.min(edge, distance(along, cross - middle, run) - r * 1.07);
         double cover = ShoreCurve.fade(edge, 0.53) * ShoreCurve.fade(-along - 1, 0.58);
         if (cover == 0) return old;
+        if (basin != null) basin.fanCover = cover;
 
         double size = 0.6 + 0.86 * flow;
         double cut = Math.max(arm(along, cross - left, a, size * (large ? 0.17 : 0.22)),

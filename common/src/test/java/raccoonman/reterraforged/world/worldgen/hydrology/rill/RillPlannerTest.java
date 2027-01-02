@@ -56,6 +56,33 @@ class RillPlannerTest {
 	private static final int[] DZ = { 0, 1, 0, -1 };
 
 	@Test
+	void aDeferredBankStillDecidesTheRouteAndCostsOneSurvey() {
+		Fixture fixture = new Fixture();
+		fixture.source(ROW);
+		var solved = fixture.solve(1, null);
+		Survey ground = sourceSurvey(Z, 0);
+		var expected = RillPlanner.plan(fixture.input, solved, ground);
+		var screened = new Survey() {
+			int reads;
+
+			@Override public boolean mayHaveRiver(int x, int z) {
+				return x >= HEAD && Math.abs(z - Z) <= 1;
+			}
+
+			@Override public Site at(int x, int z) {
+				this.reads++;
+				return ground.at(x, z);
+			}
+		};
+		var actual = RillPlanner.plan(fixture.input, solved, screened);
+		assertEquals(1, actual.metrics().fittedSources());
+		assertEquals(expected.metrics(), actual.metrics());
+		assertEquals(expected.witnesses(), actual.witnesses());
+		assertEquals(expected.plan().columns(), actual.plan().columns());
+		assertTrue(screened.reads < actual.metrics().surveyedColumns());
+	}
+
+	@Test
 	void compositionBoundsCoverPlannerGrantsAndHistoricalLakeIds() {
 		var fixture = new Fixture();
 		fixture.source(ROW);

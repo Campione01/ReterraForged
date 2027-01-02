@@ -30,6 +30,7 @@ record Frequency(Noise input, Noise xFreq, Noise zFreq) implements Noise {
 
 	@Override
 	public Noise mapAll(Visitor visitor) {
+		if (visitor instanceof NoiseGraph graph) return graph.scaled(this);
 		return visitor.apply(new Frequency(this.input.mapAll(visitor), this.xFreq.mapAll(visitor), this.zFreq.mapAll(visitor)));
 	}
 

@@ -189,11 +189,13 @@ class ValleyDiscovery {
             int wide = 0;
             for (int k = 0; k < n; k++) if (states[k] == OPEN && radius[k] > narrow) wide++;
             // A lane ends its unit with every window it leaves, a wide one has up to 25 strips. A unit that finds
-            // nothing to do costs next to nothing.
-            crew.run(count, narrowOpen + 32 * (wide + count), (lane, unit) -> turn(lane));
+            // nothing to do costs next to nothing. The coordinator comes back a few times to say how far it is.
+            int units = Math.min(narrowOpen + 32 * (wide + count), Math.max(32 * count, Math.ceilDiv(n, 4)));
+            crew.run(count, units, (lane, unit) -> turn(lane));
             stats.workspace.claim(kept);
             claimed += kept;
             kept = 0;
+            PublicationProgress.report(stats.inputs.control(), PublicationProgress.Step.DISCOVER, n - undecided, n);
         }
         lanes = null;
         for (var window : idle) free += ValleyWindow.bytes(window.radius);

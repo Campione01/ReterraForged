@@ -11,7 +11,10 @@ import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -59,6 +62,7 @@ public final class RasterContainer implements AutoCloseable {
 		+ MAX_PARAMETERS * (2 + MAX_NAME_LENGTH + Double.BYTES) + 6 * Integer.BYTES + 2 * ArtifactFingerprint.BYTE_LENGTH
 		+ ComputationProfile.WIRE_BYTES;
 
+	private static final VarHandle WORDS = MethodHandles.byteArrayViewVarHandle(long[].class, ByteOrder.nativeOrder());
 	private static final int NODE_COUNT = EDGE * EDGE;
 	private static final int OWNED = 1;
 	private static final int LAKE = 2;
@@ -1039,30 +1043,25 @@ public final class RasterContainer implements AutoCloseable {
 	private static int tileFlags(Header header, int tx, int tz, Tile tile) throws ArtifactRejectedException {
 		int interiorWidth = Math.min(TILE, header.width() - tx * TILE);
 		int interiorHeight = Math.min(TILE, header.height() - tz * TILE);
-		boolean anyOwned = false;
-		boolean allOwned = true;
-		boolean allOcean = true;
+		int owned = 0;
+		int every = -1;
 		for (int z = APRON_LOW; z < APRON_LOW + interiorHeight; z++) {
-			for (int x = APRON_LOW; x < APRON_LOW + interiorWidth; x++) {
-				int flags = tile.flags()[z * EDGE + x];
-				anyOwned |= (flags & OWNED) != 0;
-				allOwned &= (flags & OWNED) != 0;
-				allOcean &= (flags & OCEAN) != 0;
-			}
+			int first = z * EDGE + APRON_LOW;
+			owned |= union(tile.flags(), first, first + interiorWidth, 0);
+			every &= ~union(tile.flags(), first, first + interiorWidth, -1);
 		}
-		if (!anyOwned) throw new ArtifactRejectedException("Present raster tile has no owned interior node");
-		boolean water = false;
-		boolean floor = false;
-		boolean lake = false;
-		byte[] flags2 = tile.flags2();
-		for (int i = 0; i < NODE_COUNT; i++) {
-			int flags = tile.flags()[i];
-			boolean lakeNode = (flags & LAKE) != 0;
-			water |= (flags & WATER) != 0;
-			floor |= (flags & FLOOR) != 0 || (flags2 != null && (flags2[i] & SECONDARY_FLOOR) != 0);
-			lake |= lakeNode;
-			if (tile.lake() != null && (lakeNode ? tile.lake()[i] <= 0 : tile.lake()[i] != 0)) {
-				throw new ArtifactRejectedException("Raster tile has an invalid lake index");
+		if ((owned & OWNED) == 0) throw new ArtifactRejectedException("Present raster tile has no owned interior node");
+		boolean allOwned = (every & OWNED) != 0;
+		boolean allOcean = (every & OCEAN) != 0;
+		int marks = union(tile.flags(), 0, NODE_COUNT, 0);
+		boolean water = (marks & WATER) != 0;
+		boolean lake = (marks & LAKE) != 0;
+		boolean floor = (marks & FLOOR) != 0 || tile.flags2() != null && (union(tile.flags2(), 0, NODE_COUNT, 0) & SECONDARY_FLOOR) != 0;
+		if (tile.lake() != null) {
+			for (int i = 0; i < NODE_COUNT; i++) {
+				if ((tile.flags()[i] & LAKE) != 0 ? tile.lake()[i] <= 0 : tile.lake()[i] != 0) {
+					throw new ArtifactRejectedException("Raster tile has an invalid lake index");
+				}
 			}
 		}
 		if (floor != (tile.zFinal() != null) || lake != (tile.lake() != null)) {
@@ -1073,6 +1072,18 @@ public final class RasterContainer implements AutoCloseable {
 		}
 		if (tile.joins() != null) validateJoins(header, tx, tz, tile.joins());
 		return (allOwned ? ALL_OWNED : 0) | (water ? HAS_WATER : 0) | (floor ? HAS_FLOOR : 0) | (allOcean ? ALL_OCEAN : 0);
+	}
+
+	/** The bits that any of these nodes holds, each node taken with these flips. */
+	private static int union(byte[] nodes, int from, int to, int flips) {
+		int single = 0;
+		long words = 0;
+		int i = from;
+		for (long flip = flips; i + Long.BYTES <= to; i += Long.BYTES) words |= (long) WORDS.get(nodes, i) ^ flip;
+		for (; i < to; i++) single |= nodes[i] ^ flips;
+		words |= words >>> 32;
+		words |= words >>> 16;
+		return (single | (int) (words | words >>> 8)) & 255;
 	}
 
 	private static void validateJoins(Header header, int tx, int tz, JoinedColumns joins) throws ArtifactRejectedException {
@@ -1347,13 +1358,18 @@ public final class RasterContainer implements AutoCloseable {
 				input.get(result);
 				return result;
 			}
+			int end = input.position() + NODE_COUNT * this.elementBytes;
+			Object result;
 			if (this.elementBytes == Float.BYTES) {
-				float[] result = new float[NODE_COUNT];
-				for (int i = 0; i < result.length; i++) result[i] = input.getFloat();
-				return result;
+				float[] floats = new float[NODE_COUNT];
+				input.asFloatBuffer().get(floats);
+				result = floats;
+			} else {
+				short[] shorts = new short[NODE_COUNT];
+				input.asShortBuffer().get(shorts);
+				result = shorts;
 			}
-			short[] result = new short[NODE_COUNT];
-			for (int i = 0; i < result.length; i++) result[i] = input.getShort();
+			input.position(end);
 			return result;
 		}
 	}

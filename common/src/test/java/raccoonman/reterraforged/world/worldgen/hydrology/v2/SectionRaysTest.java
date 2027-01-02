@@ -117,19 +117,6 @@ public class SectionRaysTest {
         }
     }
 
-    /** The reader of an owned 128-block square around the origin with one certified lake column. */
-    public static FluvialReader lakeShoreReader(int x, int z) {
-        byte[] flags = new byte[StoredForm.EDGE * StoredForm.EDGE];
-        Arrays.fill(flags, (byte) StoredForm.OWNED);
-        var tile = new StoredForm.Tile(0, 0, new short[flags.length], null, flags, null);
-        var channels = ChannelVectors.of(new int[]{0}, new float[0], new float[0], new float[0], new float[0],
-            new float[0], new int[0], new int[0], new byte[0], new float[]{76}, new int[]{1}, -64, -64, 4, 4, new int[17], new int[0]);
-        var form = new StoredForm(new StoredForm.Header(StoredForm.VERSION, -64, -64, 1, 128, 128, 63, new ReadParameters()),
-            new StoredForm.Tile[]{tile}, channels);
-        return new FluvialReader(form.withAdaptiveFacts(
-            new LakeShoreRefinement(List.of(new LakeShoreRefinement.WetColumn(x, z, 75, 74, 76, 0))), List.of()));
-    }
-
     /**
      * The published columns of the fixture. Without rows every section is measured in order. Otherwise the watch gets 1 when
      * a worker enters a row and -1 when it leaves it.

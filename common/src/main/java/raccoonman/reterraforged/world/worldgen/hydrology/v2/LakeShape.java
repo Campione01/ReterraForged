@@ -17,6 +17,10 @@ public final class LakeShape {
     public int perimeter;
     public int arms;
 
+    // Shallow fingers still belong to the lake. Only substantial arms may trigger or prolong a cut.
+    static final int MIN_ARM_NODES = 32;
+    int shapingArms;
+
     public double compactness() {
         return perimeter == 0 ? 0.0 : 4.0 * Math.PI * area / ((double) perimeter * perimeter);
     }
@@ -58,7 +62,7 @@ public final class LakeShape {
         for (int start : shape.grow(lat, bed, pit, level, mask, allowed, s)) {
             if (!s.has(start)) continue;
             shape.arms++;
-            part(lat, start, s);
+            if (part(lat, start, s) >= MIN_ARM_NODES) shape.shapingArms++;
         }
         return shape;
     }

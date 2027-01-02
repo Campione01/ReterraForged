@@ -18,8 +18,80 @@ import raccoonman.reterraforged.world.worldgen.hydrology.artifact.CompressionCod
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactCodecs;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.HydrologyArtifactStore;
 import raccoonman.reterraforged.world.worldgen.hydrology.artifact.StoredFormFiles;
+import raccoonman.reterraforged.world.worldgen.hydrology.landscape.store.StoredFormReaders;
 
 class DryRiversTest {
+    @Test void theLastPoolNarrowsWithTheRiverButKeepsWaterUpToTheSill() {
+        var network = ChannelNetwork.loopGeometry(new ChannelNetwork.Parameters());
+        var form = DryRivers.lay(valley(network), network.streams, SolveControl.NONE);
+        form.header.read.softWaters = true;
+        try (var reader = new FluvialReader(form)) {
+            var out = new BlockSample();
+            for (int x = 176; x <= 184; x++) {
+                reader.sample(x, 400, 90, out);
+                assertEquals(90, out.water);
+            }
+            reader.sample(184, 403, 90, out);
+            assertTrue(Double.isNaN(out.water));
+            reader.sample(188, 400, 88, out);
+            assertTrue(Double.isNaN(out.water));
+            assertTrue(out.height >= 91);
+            double previous = 91;
+            for (int x = 192; x <= 206; x++) {
+                reader.sample(x, 400, 90, out);
+                assertTrue(Double.isNaN(out.water));
+                assertTrue(previous - out.height <= 1, "sill step at " + x);
+                previous = out.height;
+            }
+            assertTrue(previous < 90);
+        }
+    }
+
+    /** Behind the sand of the last pool nothing narrows the bed that the river has left, on either side. */
+    @Test void aDryBedIsAsWideAsTheRiverThatHasLeftIt() {
+        var network = ChannelNetwork.loopGeometry(new ChannelNetwork.Parameters());
+        var form = DryRivers.lay(valley(network), network.streams, SolveControl.NONE);
+        form.header.read.softWaters = true;
+        try (var reader = new FluvialReader(form)) {
+            var out = new BlockSample();
+            for (int x = 200; x <= 380; x++) {
+                if (Math.abs(x - 260) < 10) continue;
+                for (int side = -1; side <= 1; side += 2) for (int d = 0; d <= 4; d++) {
+                    reader.sample(x, 400 + side * d, 100, out);
+                    assertEquals(d < 4, out.relict == 3, x + "/" + (400 + side * d));
+                }
+            }
+        }
+    }
+
+    @Test void tiedEndsRetainBothInflowsAndOnlyPullBackTheWiderRim() {
+        var form = GateFixtures.flatForm(0, null, 0, 0);
+        var a = new GateFixtures.Drawn().at(400, 600, 62, 64).to(400, 400, 62, 64, 8);
+        var b = new GateFixtures.Drawn().at(600, 400, 62, 12).to(400, 400, 62, 12, 8);
+        var v = GateFixtures.drawnVectors(form, a, b);
+        form.header.read.softWaters = true;
+        var tied = new StoredForm(form.header, form.tiles, v).withRiverTable(RiverTable.neutral(v, 1));
+        try (var reader = FluvialReader.forVerification(tied)) {
+            var out = new BlockSample();
+            for (int d = 0; d <= 40; d++) {
+                reader.sample(400, 400 + d, 65, out);
+                assertEquals(62, out.water);
+                reader.sample(400 + d, 400, 65, out);
+                assertEquals(62, out.water);
+            }
+            var radii = new java.util.HashSet<Integer>();
+            for (int x = 380; x <= 400; x++) {
+                for (int z = 367; z < 400; z++) {
+                    reader.sample(x, z, 65, out);
+                    if (!Double.isFinite(out.water)) continue;
+                    radii.add((int) Math.round(Math.hypot(x - 400, z - 400)));
+                    break;
+                }
+            }
+            assertTrue(radii.size() >= 3, radii.toString());
+        }
+    }
+
     @Test
     void onlyAnInflowWithWaterCanRestartTheDryTrunk() {
         var network = ChannelNetwork.loopGeometry(new ChannelNetwork.Parameters());
@@ -119,6 +191,33 @@ class DryRiversTest {
     }
 
     @Test
+    void onlyTheDryPartitionEndClosesOnReload(@TempDir Path directory) throws Exception {
+        var ground = GateFixtures.flatForm(0, null, 0, 0);
+        var lines = GateFixtures.drawnVectors(ground,
+            new GateFixtures.Drawn().at(100, 200, 90, 8).to(500, 200, 90, 8, 4),
+            new GateFixtures.Drawn().at(100, 400, 90, 8).to(500, 400, 90, 8, 4),
+            new GateFixtures.Drawn().at(260, 100, 90, 6).to(260, 200, 90, 6, 4));
+        // Two partition terminals as ChannelVectors builds them, and a real tributary of the dry one.
+        Arrays.fill(lines.end, ChannelVectors.END_JOIN);
+        lines.receiving[2] = 0;
+        int[] rows = RiverTable.rowStarts(lines.start, lines.x, lines.z);
+        var vectors = RiverTable.attach(lines, RiverTable.neutralColumns(rows[3], 1), new int[] {0, rows[1], rows[2]},
+            new byte[] {RiverTypes.WADI, RiverTypes.DESERT_GUEST, RiverTypes.WADI}, new byte[] {-1, -1, -1});
+        var form = new StoredForm(ground.header, ground.tiles, lines).withTableVectors(vectors).withCurrentVersion();
+        var packed = DryRivers.lay(form, java.util.List.of(stream(lines, 0), stream(lines, 1), stream(lines, 2)), SolveControl.NONE);
+        var store = new HydrologyArtifactStore(directory, ArtifactLimits.PREVIEW, HydrologyArtifactCodecs.production(), CompressionCodec.DEFLATE);
+        var seal = ArtifactFingerprint.hashUtf8("dry divide");
+        String domain = "1".repeat(32);
+        var files = StoredFormFiles.write(store, 42L, seal, seal, domain, 256, seal, packed);
+        var reader = StoredFormReaders.require(domain, StoredFormFiles.STORED_FORM_VERSION, StoredFormFiles.PROD_ALGORITHM_VERSION);
+        var content = reader.verifyContent(store, store.directory().resolve(files.raster().fileName()), files.raster(), files.vectors());
+        assertEquals(files.storedFormHash(), content.raster().header().storedFormHash());
+        assertArrayEquals(new byte[] {ChannelVectors.KIND_ACTIVE, ChannelVectors.KIND_DRY_RIVER, ChannelVectors.KIND_DRY_RIVER}, packed.vectors.kind);
+        assertArrayEquals(new int[] {-1, -1, 1}, packed.vectors.receiving);
+        assertArrayEquals(new byte[] {ChannelVectors.END_JOIN, ChannelVectors.END_CLOSED, ChannelVectors.END_JOIN}, packed.vectors.end);
+    }
+
+    @Test
     void aDrySourceKeepsItsOceanOutletAndItsLonePoolNeverFeedsTheBed() {
         var network = ChannelNetwork.loopGeometry(new ChannelNetwork.Parameters());
         var ground = GateFixtures.flatForm(0, null, 0, 0);
@@ -145,6 +244,46 @@ class DryRiversTest {
             for (int x : new int[] {112, 200, 340, 480}) {
                 r.sample(x, 200, 90, out);
                 assertTrue(Double.isNaN(out.water));
+            }
+        }
+    }
+
+    /** The store holds the spill height of a dry hollow, and the reader leaves its floor far under it. */
+    @Test
+    void noLonePoolStandsAtTheFillOfADryHollow() {
+        for (int fill : new int[] {0, 10}) {
+            var network = ChannelNetwork.loopGeometry(new ChannelNetwork.Parameters());
+            var flat = GateFixtures.flatForm(0, null, 0, 0);
+            var h = flat.header;
+            h.read.confinedTerrainWrites = true;
+            int nodes = h.width * h.height;
+            float[] change = new float[nodes], height = new float[nodes];
+            byte[] flags = new byte[nodes], details = new byte[nodes];
+            Arrays.fill(change, fill);
+            Arrays.fill(height, 90);
+            Arrays.fill(flags, (byte) (StoredForm.OWNED | StoredForm.FILLED));
+            Arrays.fill(details, (byte) StoredForm.WRITE_SUPPORT);
+            var lines = GateFixtures.drawnVectors(flat, new GateFixtures.Drawn().at(100, 200, 90, 8).to(500, 200, 90, 8, 4));
+            network.streams.add(stream(lines, 0));
+            var columns = RiverTable.neutralColumns(RiverTable.rowStarts(lines.start, lines.x, lines.z)[1], 1);
+            columns[RiverTable.Column.REACH.ordinal()][20] = ColumnClass.PLACE_POOL;
+            var vectors = RiverTable.attach(lines, columns, new int[] {0, 42}, new byte[] {RiverTypes.WADI, RiverTypes.MOUTH},
+                new byte[] {-1, -1});
+            var tiles = StoredForm.buildTiles(h, change, height, flags, new short[nodes], new byte[nodes], null, details);
+            var packed = DryRivers.lay(new StoredForm(h, tiles, lines).withTableVectors(vectors), network.streams, SolveControl.NONE);
+            assertEquals(fill == 0 ? 2 : 1, packed.vectors.kind.length);
+            if (fill > 0) {
+                packed.header.read.forProducer(StoredForm.CURRENT_PRODUCER);
+                try (var reader = new FluvialReader(packed)) {
+                    var meadow = new BlockSample();
+                    var centre = new BlockSample();
+                    reader.sample(300, 208, 80, meadow);
+                    reader.sample(300, 200, 80, centre);
+                    assertTrue(Double.isNaN(meadow.water) && Double.isNaN(centre.water));
+                    assertTrue(meadow.height > 80 && meadow.height < 82);
+                    assertEquals(ColumnClass.PLACE_DRY_BED, ColumnClass.place(centre.columnClass));
+                    assertEquals(2, meadow.height - centre.height, 1e-9);
+                }
             }
         }
     }

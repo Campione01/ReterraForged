@@ -30,8 +30,10 @@ public abstract class BaseRiverGenerator<T extends Continent> implements RiverGe
     protected WetlandConfig wetland;
     protected T continent;
     protected Levels levels;
+    private final int rules;
     
     public BaseRiverGenerator(T continent, GeneratorContext context) {
+        this.rules = context.preset.rulesVersion();
         this.continent = continent;
         this.levels = context.levels;
         this.continentScale = context.preset.world().continent.continentScale;
@@ -64,6 +66,10 @@ public abstract class BaseRiverGenerator<T extends Continent> implements RiverGe
         return Collections.emptyList();
     }
     
+    protected RiverWarp rootWarp(River river, Random random) {
+        return RiverWarp.create(0.1F, 0.85F, random).bind(this.rules, river.length);
+    }
+
     public void generateForks(Network.Builder parent, Variance spacing, RiverConfig config, Random random, GenWarp warp, List<Network.Builder> rivers, int depth) {
         if (depth > 2) {
             return;
@@ -96,7 +102,7 @@ public abstract class BaseRiverGenerator<T extends Continent> implements RiverGe
                             settings.connecting = true;
                             settings.fadeIn = config.fade;
                             settings.valleySize = valleyWidth;
-                            RiverWarp forkWarp = parent.carver.warp.createChild(0.15f, 0.75f, 0.65f, random);
+                            RiverWarp forkWarp = parent.carver.warp.createChild(0.15f, 0.75f, 0.65f, random).bind(this.rules, river.length);
                             RiverCarver fork = new RiverCarver(river, forkWarp, forkConfig, settings, this.levels);
                             Network.Builder builder = Network.builder(fork);
                             parent.children.add(builder);

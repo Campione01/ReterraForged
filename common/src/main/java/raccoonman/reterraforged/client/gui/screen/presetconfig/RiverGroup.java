@@ -40,17 +40,17 @@ final class RiverGroup extends SettingsGroup {
 		this.lakeMaxStartDistance = this.real(lake.maxStartDistance, 0.0F, 1.0F, RTFTranslationKeys.GUI_SLIDER_LAKE_MAX_START_DISTANCE, Change.MAP,
 			value -> lake.maxStartDistance = value);
 		this.lakeShape = List.of(
-			this.whole(lake.depth, 1, 20, RTFTranslationKeys.GUI_SLIDER_LAKE_DEPTH, Change.MAP, value -> lake.depth = value),
+			this.whole(lake.depth, 1, 20, RTFTranslationKeys.GUI_SLIDER_LAKE_DEPTH, Change.MAP, value -> lake.depth = value).covering(lake.depth, 0),
 			this.whole(lake.sizeMin, 1, 100, RTFTranslationKeys.GUI_SLIDER_LAKE_SIZE_MIN, Change.MAP, value -> lake.sizeMin = value),
 			this.whole(lake.sizeMax, 1, 500, RTFTranslationKeys.GUI_SLIDER_LAKE_SIZE_MAX, Change.MAP, value -> lake.sizeMax = value),
-			this.whole(lake.minBankHeight, 1, 10, RTFTranslationKeys.GUI_SLIDER_LAKE_MIN_BANK_HEIGHT, Change.MAP, value -> lake.minBankHeight = value),
-			this.whole(lake.maxBankHeight, 1, 10, RTFTranslationKeys.GUI_SLIDER_LAKE_MAX_BANK_HEIGHT, Change.MAP, value -> lake.maxBankHeight = value));
+			this.whole(lake.minBankHeight, 1, 10, RTFTranslationKeys.GUI_SLIDER_LAKE_MIN_BANK_HEIGHT, Change.MAP, value -> lake.minBankHeight = value).covering(lake.minBankHeight, 0),
+			this.whole(lake.maxBankHeight, 1, 10, RTFTranslationKeys.GUI_SLIDER_LAKE_MAX_BANK_HEIGHT, Change.MAP, value -> lake.maxBankHeight = value).covering(lake.maxBankHeight, 0));
 
 		RiverSettings.Wetland wetland = rivers.wetlands;
 		this.wetlands = List.of(
 			this.real(wetland.chance, 0.0F, 1.0F, RTFTranslationKeys.GUI_SLIDER_WETLAND_CHANCE, Change.MAP, value -> wetland.chance = value),
-			this.whole(wetland.sizeMin, 50, 500, RTFTranslationKeys.GUI_SLIDER_WETLAND_SIZE_MIN, Change.MAP, value -> wetland.sizeMin = value),
-			this.whole(wetland.sizeMax, 50, 500, RTFTranslationKeys.GUI_SLIDER_WETLAND_SIZE_MAX, Change.MAP, value -> wetland.sizeMax = value));
+			this.whole(wetland.sizeMin, 50, 500, RTFTranslationKeys.GUI_SLIDER_WETLAND_SIZE_MIN, Change.MAP, value -> wetland.sizeMin = value).covering(wetland.sizeMin, 1),
+			this.whole(wetland.sizeMax, 50, 500, RTFTranslationKeys.GUI_SLIDER_WETLAND_SIZE_MAX, Change.MAP, value -> wetland.sizeMax = value).covering(wetland.sizeMax, 1));
 	}
 
 	@Override
@@ -80,9 +80,9 @@ final class RiverGroup extends SettingsGroup {
 			this.name = name;
 			RiverGroup group = RiverGroup.this;
 			this.sliders = new Slider[] {
-				group.whole(river.bedDepth, 1, 10, this.names[0], Change.MAP, value -> river.bedDepth = value),
+				group.whole(river.bedDepth, 1, 10, this.names[0], Change.MAP, value -> river.bedDepth = value).covering(river.bedDepth, 0),
 				group.whole(river.minBankHeight, 0, 10, this.names[1], Change.MAP, value -> river.minBankHeight = value),
-				group.whole(river.maxBankHeight, 1, 10, this.names[2], Change.MAP, value -> river.maxBankHeight = value),
+				group.whole(river.maxBankHeight, 1, 10, this.names[2], Change.MAP, value -> river.maxBankHeight = value).covering(river.maxBankHeight, 0),
 				group.whole(river.bedWidth, 1, 20, this.names[3], Change.MAP, value -> river.bedWidth = value),
 				group.whole(river.bankWidth, 1, 50, this.names[4], Change.MAP, value -> river.bankWidth = value),
 				group.real(river.fade, 0.0F, 1.0F, this.names[5], Change.MAP, value -> river.fade = value) };

@@ -146,7 +146,7 @@ class RiverTableTest {
     void placementMarksFollowTheStoredTableAcrossOppositeProperties(@TempDir Path directory) throws Exception {
         var plain = ReleasedReadingTest.landmass();
         var store = store(directory);
-        assertEquals(StoredFormFiles.OPEN_MOUTHS_PROD_ALGORITHM_VERSION, RiverLine.WRITER);
+        assertEquals(StoredFormFiles.ICE_SHORE_PROD_ALGORITHM_VERSION, RiverLine.WRITER);
         for (var piece : List.of(RiverPieces.TYPES, RiverPieces.SURFACE, RiverPieces.PLANTS, RiverPieces.SIDES, RiverPieces.POOL_LIPS, RiverPieces.STARTS,
                 RiverPieces.LAKES, RiverPieces.BAY_GRASS, RiverPieces.SHORT_RIMS, RiverPieces.MIDDLE_BARS)) {
             System.setProperty("rtf.fluvial." + piece.key(), "true");
@@ -163,7 +163,7 @@ class RiverTableTest {
         assertTrue(restored.header.read.riverPlants && restored.header.read.valleySides && restored.header.read.poolLips);
         assertTrue(restored.header.read.bayGrass && restored.header.read.shortRims);
         assertTrue(restored.header.read.headHollows && restored.header.read.looseBanks);
-        assertTrue(restored.header.read.variedBars);
+        assertTrue(restored.header.read.variedBars && restored.header.read.softWaters);
         System.setProperty("rtf.fluvial.bayGrass", "true");
         System.setProperty("rtf.fluvial.shortRims", "true");
         System.setProperty("rtf.fluvial.middleBars", "true");
@@ -380,6 +380,12 @@ class RiverTableTest {
 
         first.vectors.water[0] += 1;
         assertTrue(DrainageFootprint.select(reference, formed, base).vectorFrames() > 0);
+    }
+
+    @Test
+    void bedContactReservesOneSampleAcrossAllPieces() {
+        // Seventeen first rows and two byte columns, fixed overhead, one sample as the point queries claim it.
+        assertEquals(112 + 2 * 64 + 512 + PublicationPointLeaseTest.SAMPLE, RiverTable.bedContactBytes(17));
     }
 
     @Test

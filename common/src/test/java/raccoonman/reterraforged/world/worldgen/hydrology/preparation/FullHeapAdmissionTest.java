@@ -34,6 +34,7 @@ class FullHeapAdmissionTest {
 
 	@BeforeEach
 	void aFullHeap() {
+		TestContexts.bootstrapMinecraft();
 		this.heap.freeBytes.set(MIB);
 		var preset = TestContexts.preset();
 		preset.rivers().hydrologyMode = HydrologyMode.REALISTIC;

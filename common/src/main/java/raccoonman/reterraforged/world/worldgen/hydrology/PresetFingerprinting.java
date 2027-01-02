@@ -17,10 +17,14 @@ import com.mojang.serialization.JsonOps;
 
 import raccoonman.reterraforged.data.worldgen.preset.settings.BiomeSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.ClimateSettings;
+import raccoonman.reterraforged.data.worldgen.preset.settings.GlacierSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.IslandGenerationMode;
+import raccoonman.reterraforged.data.worldgen.preset.settings.IslandSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
 import raccoonman.reterraforged.data.worldgen.preset.settings.ShoreProfileMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.SnowLayerSettings;
+import raccoonman.reterraforged.data.worldgen.preset.settings.StratovolcanoSettings;
+import raccoonman.reterraforged.data.worldgen.preset.settings.WaterfallSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.WorldHeight;
 import raccoonman.reterraforged.data.worldgen.preset.settings.WorldRules;
 import raccoonman.reterraforged.data.worldgen.preset.settings.WorldSettings;
@@ -32,6 +36,10 @@ final class PresetFingerprinting {
 	}
 
 	static JsonObject encode(Preset preset) {
+		return encode(preset, true);
+	}
+
+	static JsonObject encode(Preset preset, boolean currentProjection) {
 		JsonObject encoded = Preset.DIRECT_CODEC.encodeStart(JsonOps.INSTANCE, preset)
 			.result()
 			.orElseThrow(() -> new IllegalStateException("Failed to encode preset for fingerprint"))
@@ -41,10 +49,16 @@ final class PresetFingerprinting {
 		if (general.regionalMountainVariation == 0.0F || general.extendedRelief) {
 			encoded.getAsJsonObject("world").getAsJsonObject("properties").remove(WorldHeight.AIR_SECTIONS);
 		}
-		// Rules 5 to 7 by themselves change neither the terrain input nor the island's footprint.
-		if (preset.rulesVersion() >= WorldRules.EXTRA_AIR && preset.rulesVersion() <= WorldRules.BAR_FRONT) {
+		// Rules 9 change the scale floor and noise lattices even with every option off.
+		// Earlier producers keep the terrain projection they sealed.
+		int lastShared = currentProjection ? WorldRules.BEACH_TURF : WorldRules.WIDE_LATTICES;
+		// Cinders lie on the finished surface. They do not change the inputs of a stored landscape.
+		int rules = preset.rulesVersion() == WorldRules.CRATER_FLOOR ? WorldRules.WIDE_LATTICES : preset.rulesVersion();
+		if (rules != preset.rulesVersion()) encoded.addProperty(WorldRules.KEY, rules);
+		if (rules >= WorldRules.EXTRA_AIR && rules <= lastShared) {
 			encoded.addProperty(WorldRules.KEY, WorldRules.LARGE_LANDMASSES);
 		}
+		landscapeSettings(encoded, preset, currentProjection);
 		// Snow layers lie on the finished ground, so no landscape depends on them and changing them keeps every stored one.
 		encoded.getAsJsonObject("miscellaneous").remove(SnowLayerSettings.KEY);
 		// The biome management changes the climate a landscape is computed from, by its size and nothing else.
@@ -73,6 +87,62 @@ final class PresetFingerprinting {
 			settings.addProperty("runoffProfile", profile.getSerializedName());
 		}
 		return encoded;
+	}
+
+	private static void landscapeSettings(JsonObject encoded, Preset preset, boolean currentProjection) {
+		var terrain = encoded.getAsJsonObject("terrain");
+		var rivers = encoded.getAsJsonObject("rivers");
+		terrain.remove(StratovolcanoSettings.KEY);
+		terrain.remove("subOctaveDetail");
+		rivers.remove(WaterfallSettings.KEY);
+		encoded.remove(GlacierSettings.KEY);
+		rivers.remove("flowPushesSwimmers");
+		rivers.remove("quietFlowParticles");
+		encoded.getAsJsonObject("structures").remove("fitVillageSlope");
+		if (!currentProjection) return;
+
+		// Name even the values the save codec omits, so a change of default cannot reuse another landscape.
+		if (preset.stratovolcanoEnabled()) {
+			var settings = preset.terrain().stratovolcano;
+			var volcano = new JsonObject();
+			volcano.addProperty("revision", WorldRules.STRATOVOLCANOES);
+			volcano.addProperty("chance", settings.chance);
+			volcano.addProperty("oceanicChance", settings.oceanicChance);
+			volcano.addProperty("activeCraterChance", settings.activeCraterChance);
+			volcano.addProperty("radialErosion", settings.radialErosion);
+			volcano.addProperty("parasiticCones", settings.parasiticCones);
+			volcano.addProperty("remnantRangeChance", settings.remnantRangeChance);
+			volcano.addProperty("footprintScale", settings.footprintScale);
+			volcano.addProperty("heightScale", settings.heightScale);
+			terrain.add(StratovolcanoSettings.KEY, volcano);
+		}
+		if (preset.subOctaveDetailEnabled()) terrain.addProperty("subOctaveDetailRevision", WorldRules.SUB_OCTAVE_DETAIL);
+		if (preset.waterfallsEnabled()) {
+			var falls = new JsonObject();
+			falls.addProperty("revision", WorldRules.WATERFALLS);
+			falls.addProperty("tallFalls", preset.tallFallsEnabled());
+			rivers.add(WaterfallSettings.KEY, falls);
+		}
+		if (preset.glaciersEnabled()) {
+			var settings = preset.glaciers();
+			var glaciers = new JsonObject();
+			glaciers.addProperty("revision", WorldRules.GLACIERS);
+			glaciers.addProperty("count", settings.count);
+			glaciers.addProperty("reach", settings.reach);
+			glaciers.addProperty("thickness", settings.thickness);
+			glaciers.addProperty("cold", settings.cold);
+			glaciers.addProperty("crevasses", settings.crevasses);
+			glaciers.addProperty("mountains", settings.mountains);
+			glaciers.addProperty("tunnels", settings.tunnels);
+			glaciers.addProperty("meltwater", settings.meltwater);
+			encoded.add(GlacierSettings.KEY, glaciers);
+		}
+	}
+
+	static void copyWater(JsonObject encoded, JsonObject target) {
+		var rivers = encoded.getAsJsonObject("rivers");
+		if (rivers.has(WaterfallSettings.KEY)) copy(rivers, target, WaterfallSettings.KEY);
+		if (encoded.has(GlacierSettings.KEY)) copy(encoded, target, GlacierSettings.KEY);
 	}
 
 	private static JsonObject defaultFluvialFields() {
@@ -117,7 +187,9 @@ final class PresetFingerprinting {
 
 	// Keep the original fingerprint field convention when the save codec changes its omitted value.
 	static void copyIsland(JsonObject source, JsonObject target, IslandGenerationMode mode) {
-		JsonObject island = source.getAsJsonObject("island").deepCopy();
+		// The codec leaves the group out again where a datapack had none.
+		JsonObject island = source.has("island") ? source.getAsJsonObject("island").deepCopy()
+			: IslandSettings.CODEC.encodeStart(JsonOps.INSTANCE, IslandSettings.makeDefault()).getOrThrow().getAsJsonObject();
 		if (mode == IslandGenerationMode.LEGACY) {
 			island.remove("generationMode");
 		} else {

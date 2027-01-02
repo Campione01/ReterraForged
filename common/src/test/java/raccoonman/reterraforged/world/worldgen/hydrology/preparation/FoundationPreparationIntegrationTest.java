@@ -42,9 +42,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveEpochInput;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.AdaptiveFacts;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ChangeSet;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ContentHash;
-import raccoonman.reterraforged.world.worldgen.hydrology.v2.ErosionState;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologyResult;
-import raccoonman.reterraforged.world.worldgen.hydrology.v2.Lattice;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts.Terminal;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RowParallel;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.SolveControl;
@@ -141,44 +139,20 @@ class FoundationPreparationIntegrationTest {
 				grid.maxX(), grid.maxZ(), sampled.riverContinents());
 			var overlay = new RealisticFluvialOverlay(List.of(island), sampled.unitsPerNormalized());
 			RawHeightPages.Access old;
-			try (var scope = new NativeAdaptivePreparation.PublicationPages(incoming, source, overlay,
-					layout, SurfaceView.Stage.SHORE)) {
+			try (var scope = new NativeAdaptivePreparation.PublicationPages(incoming, source, layout);
+				 var renderer = new NativeAdaptivePlacementBase(world, overlay, layout, SolveControl.NONE)) {
 				assertSame(scope, source.publicationPages());
 				old = scope.filtered();
-				var plan = new HeightRetentionPlan(2);
-				assertTrue(plan.requireFiltered(old.source, 0, 0));
+				var plan = new HeightRetentionPlan(1);
 				assertTrue(plan.requirePublicationBase(scope.publicationBase().source, 0, 0));
-				var cache = scope.shore(plan.freeze(), overlay, layout);
-				try (var renderer = NativeAdaptivePlacementBase.shore(world, overlay, layout, SolveControl.NONE,
-						bounds -> true, cache)) {
-					double blocks = renderer.height(0, 0);
-					assertEquals(blocks, cache.lookup(0, 0) * (double) sampled.unitsPerNormalized());
-					assertTrue(Double.isNaN(scope.base(0, 0)));
-					assertTrue(scope.retainBase(plan, 0, 0, blocks));
-					assertEquals(Double.doubleToRawLongBits(blocks), Double.doubleToRawLongBits(scope.base(0, 0)));
-				}
-				// One adjacent lake node makes (0,0) a frozen SHORE interest.
-				var header = reader.header();
-				var lattice = new Lattice(header.width, header.height, header.spacing);
-				int n = lattice.size;
-				var state = new ErosionState(lattice, new float[n], new byte[n], new float[n], new float[n], 0);
-				int row = (int) (-header.originZ / header.spacing);
-				int col = (int) (-header.originX / header.spacing);
-				state.lakeId.set(row * header.width + col + 1, state.addLake(64, -1));
-				PublicationMemory grant = bytes -> true;
-				try (var rows = new RowParallel(1);
-					 var exact = new NativePublicationSurvey(world, overlay, layout, source, box -> true, rows,
-						SolveControl.NONE, grant)) {
-					scope.bindShore(exact, grant, header, state, SolveControl.NONE);
-					assertThrows(IllegalStateException.class, () -> exact.bindShore(cache));
-					assertEquals(scope.base(0, 0), exact.shoreline().height(0, 0));
-					assertNull(exact.finiteCounts());
-				}
+				double blocks = renderer.height(0, 0);
+				assertTrue(Double.isNaN(scope.base(0, 0)));
+				assertTrue(scope.retainBase(plan.freeze(), 0, 0, blocks));
+				assertEquals(Double.doubleToRawLongBits(blocks), Double.doubleToRawLongBits(scope.base(0, 0)));
 			}
 			assertThrows(IllegalStateException.class, old::check);
 			NativeAdaptivePreparation.PublicationPages previous;
-			try (var scope = new NativeAdaptivePreparation.PublicationPages(incoming, source, overlay,
-					layout, SurfaceView.Stage.FINAL)) {
+			try (var scope = new NativeAdaptivePreparation.PublicationPages(incoming, source, layout)) {
 				previous = scope;
 				assertTrue(Double.isNaN(scope.base(0, 0)));
 				var plan = new HeightRetentionPlan(1);
@@ -187,8 +161,7 @@ class FoundationPreparationIntegrationTest {
 			}
 			// Mutation: identical island, overlay, layout, layer and coordinates, but
 			// a retired FINAL access. It must fail even before the first PLAN job.
-			try (var retry = new NativeAdaptivePreparation.PublicationPages(incoming, source, overlay,
-					layout, SurfaceView.Stage.FINAL);
+			try (var retry = new NativeAdaptivePreparation.PublicationPages(incoming, source, layout);
 				 var rows = new RowParallel(1);
 				 var exact = new NativePublicationSurvey(world, overlay, layout, source, box -> true, rows,
 					SolveControl.NONE, bytes -> true)) {
@@ -307,14 +280,9 @@ class FoundationPreparationIntegrationTest {
 						generation = sample.generation();
 						assertEquals(-1, events.costs().filteredRebuilt());
 						assertEquals(-1, events.costs().filteredRetainedAtGeneration());
-						if (sample.phase().equals("SHORE")) {
-							assertNull(receipt.finite());
-							assertEquals(0L, receipt.evidenceBytes());
-						} else {
-							assertEquals("FINAL", sample.phase());
-							assertNotNull(receipt.finite());
-							assertTrue(receipt.directoryBytes() > 0 && receipt.evidenceBytes() > 0);
-						}
+						assertEquals("FINAL", sample.phase());
+						assertNotNull(receipt.finite());
+						assertTrue(receipt.directoryBytes() > 0 && receipt.evidenceBytes() > 0);
 					}
 					assertEquals("FINAL", this.surveys.getLast().events().costs().sample().phase());
 					var keys = StoredFormFiles.keys(SEED, request.inputFingerprint(), request.settingsFingerprint(), domain,

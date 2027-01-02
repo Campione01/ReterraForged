@@ -22,8 +22,8 @@ import raccoonman.reterraforged.world.worldgen.surface.fluvial.FluvialFeatureGua
 @Mixin({ SeagrassFeature.class, KelpFeature.class })
 class MixinWaterPlantFeature {
 
-	// REALISTIC: the game's seagrass, tall seagrass and kelp grow only in still (source) water of a river or lake with no flowing or
-	// falling water within one block; a waterlogged plant on planned flowing water would turn it into a source. Everything but water
+	// Check the actual water read after the feature offsets its origin. Seagrass and kelp must stay clear of glacier lakes,
+	// rills and nearby flow. A waterlogged plant on planned flowing water would turn it into a source. Everything but water
 	// passes after one block test, and so does a level that is not the game's own (MixinConfiguredFeature). A wrap, not a redirect:
 	// another mod's redirect of the same call would make Mixin skip ours and fail the required injection.
 	@WrapOperation(

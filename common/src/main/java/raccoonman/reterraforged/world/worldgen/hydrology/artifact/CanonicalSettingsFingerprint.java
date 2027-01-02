@@ -49,10 +49,13 @@ public final class CanonicalSettingsFingerprint {
      * this identity, were others, so number and identity only fit together.
      */
     public static @Nullable ArtifactFingerprint ofWorld(FluvialErosionSettings settings, int producer) {
-        // Open mouths changed the drawing only. Both releases name the same settings.
-        if (producer == StoredFormFiles.FINER_RIVERS_PROD_ALGORITHM_VERSION
-                || producer == StoredFormFiles.PROD_ALGORITHM_VERSION) return of(settings);
         return switch (producer) {
+            case StoredFormFiles.WATERFALLS_PROD_ALGORITHM_VERSION, StoredFormFiles.ICE_SHORE_PROD_ALGORITHM_VERSION -> of(settings);
+            case StoredFormFiles.SOFT_WATERS_PROD_ALGORITHM_VERSION, StoredFormFiles.OPEN_MOUTHS_PROD_ALGORITHM_VERSION,
+                StoredFormFiles.FINER_RIVERS_PROD_ALGORITHM_VERSION -> {
+                validate(settings);
+                yield ReleasedSettingsFingerprint.ofFinerRivers(settings);
+            }
             case StoredFormFiles.RIVER_PLAN_PROD_ALGORITHM_VERSION -> ReleasedSettingsFingerprint.ofRiverPlan(settings);
             case StoredFormFiles.POOL_LIPS_PROD_ALGORITHM_VERSION -> ReleasedSettingsFingerprint.ofPoolLips(settings);
             case StoredFormFiles.RIVER_KINDS_PROD_ALGORITHM_VERSION -> ReleasedSettingsFingerprint.ofRiverKinds(settings);
@@ -64,9 +67,13 @@ public final class CanonicalSettingsFingerprint {
         };
     }
 
+    private static void validate(FluvialErosionSettings settings) {
+        FluvialSettingDescriptor.validate(settings).ifPresent(error -> { throw new IllegalArgumentException(error); });
+    }
+
     static ArtifactFingerprint of(FluvialErosionSettings settings, ErosionForcing forcing, ErosionOverrides overrides,
             NativeStrata.Model model) {
-        FluvialSettingDescriptor.validate(settings).ifPresent(error -> { throw new IllegalArgumentException(error); });
+        validate(settings);
         var bytes = ByteBuffer.allocate(40);
 		bytes.putInt(0x52544653).putInt(VERSION).putInt(FluvialInputFingerprint.publicParametersVersion(forcing));
         bytes.putDouble(settings.erosionStrength).putDouble(settings.valleyWidth).putDouble(settings.lakeAmount);

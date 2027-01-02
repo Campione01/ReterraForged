@@ -166,7 +166,7 @@ class BiomeModMapTest {
 		MapViews.offerChanged(button, quick);
 		assertEquals(RenderMode.BIOME_TYPE, button.getValue(), "the full mode was left");
 
-		button.setValue(RenderMode.FLUVIAL_FLOW);
+		button.setValue(RenderMode.ATLAS);
 		MapViews.offerChanged(button, quick);
 		next(button);
 		assertEquals(RenderMode.BIOME_TYPE, button.getValue(), "after the last view the first");

@@ -1,5 +1,6 @@
 package raccoonman.reterraforged.client.gui.screen.presetconfig;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -7,7 +8,9 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.FilterOutputStream;
 import java.io.IOException;
+import java.io.RandomAccessFile;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.FileSystems;
 import java.nio.charset.StandardCharsets;
@@ -88,37 +91,41 @@ class RealisticPublicationTest {
 	}
 
 	@Test
-	void aPresetWithRealisticOffKeepsApplyPresetAndNothingElse() {
-		Preset flat = Presets.makeRTFDefault();
+	void onlyAPresetWithRealisticOnNeedsAComputedResult() {
 		List<String> calls = new ArrayList<>();
-		assertTrue(DoneRouting.done(flat, () -> calls.add("applyPreset"), failure -> calls.add("failed"), () -> {
-			calls.add("realistic");
-			return false;
-		}), "the editor closes as before");
-		assertEquals(List.of("applyPreset"), calls);
-
-		assertFalse(DoneRouting.done(flat, () -> {
-			throw new IOException("export failed");
-		}, failure -> calls.add("failed: " + failure.getMessage()), () -> {
-			calls.add("realistic");
-			return false;
-		}), "a failed applyPreset keeps the editor open, so Done saves nothing");
-		assertFalse(DoneRouting.done(flat, () -> {
-			throw new IllegalStateException("reload refused");
-		}, failure -> calls.add("failed: " + failure.getMessage()), () -> {
-			calls.add("realistic");
-			return false;
-		}));
-		assertEquals(List.of("applyPreset", "failed: export failed", "failed: reload refused"), calls);
-
 		Preset realistic = Presets.makeRTFDefault();
 		realistic.rivers().hydrologyMode = HydrologyMode.REALISTIC;
-		assertFalse(DoneRouting.done(realistic, () -> calls.add("applyPreset"), failure -> calls.add("failed"), () -> {
-			calls.add("realistic");
-			return false;
-		}));
-		assertEquals(List.of("applyPreset", "failed: export failed", "failed: reload refused", "realistic"), calls,
-			"REALISTIC goes through the transaction only");
+		for (Preset preset : List.of(Presets.makeRTFDefault(), realistic)) DoneRouting.done(preset, () -> calls.add("plain"), () -> calls.add("realistic"));
+		assertEquals(List.of("plain", "realistic"), calls);
+	}
+
+	/** As the game leaves it when a registry cannot be read: it closes nothing, and Windows then neither replaces nor deletes the file. */
+	@Test
+	void aPackThatTheFailedLoadStillHoldsOpenIsRolledBackAndReplaced() throws IOException {
+		var result = result(FluvialBundle.File.ofBytes("binding.bin", bytes("B")));
+		this.publication.publishPreset(this.host, null);
+		try (var first = new ZipFile(this.output().toFile())) {
+			this.host.completion.accept(new IllegalStateException("fixture reload failure"));
+			assertEquals(DatapackPublicationTransaction.State.FAILED, this.publication.transaction().state());
+			assertTrue(!Files.exists(this.output()) || entries(this.output()).isEmpty(), "there was no pack before, and Create World would take this one along");
+			assertEquals(List.of(), this.host.selected);
+
+			this.publication.publish(this.host, result, SEED);
+			this.host.completion.accept(null);
+			assertEquals(3, entries(this.output()).size(), "the next Done takes its place");
+			assertEquals(0, this.backups());
+			byte[] computed = Files.readAllBytes(this.output());
+
+			this.publication.publishPreset(this.host, null);
+			assertEquals(2, entries(this.output()).size());
+			try (var second = new ZipFile(this.output().toFile())) {
+				this.host.completion.accept(new IllegalStateException("fixture reload failure"));
+				assertArrayEquals(computed, Files.readAllBytes(this.output()), "byte for byte");
+				assertEquals(List.of(RealisticPublication.PACK_ID), this.host.selected);
+				assertEquals(0, this.backups());
+				assertEquals(0, this.leftovers());
+			}
+		}
 	}
 
 	@Test
@@ -185,12 +192,10 @@ class RealisticPublicationTest {
 		assertEquals("old seed words", host.seedBox.getValue());
 		assertFalse(host.closed);
 
-		Preset flat = Presets.makeRTFDefault();
-		assertTrue(DoneRouting.done(flat, () -> {}, failure -> {
-			throw new AssertionError("FLAT Done failed", failure);
-		}, () -> {
-			throw new AssertionError("FLAT Done must not publish a REALISTIC result or rewrite the seed");
-		}));
+		this.publication.publishPreset(this.host, null);
+		this.host.completion.accept(null);
+		assertTrue(this.host.closed);
+		assertNull(this.host.seed, "a world without computed rivers can have any seed");
 		assertEquals("old seed words", host.state.getSeed());
 		assertEquals("old seed words", host.seedBox.getValue());
 	}
@@ -201,16 +206,6 @@ class RealisticPublicationTest {
 		this.publication.publish(this.host, result(FluvialBundle.File.ofBytes("binding.bin", bytes("B"))), SEED);
 		assertEquals(DatapackPublicationTransaction.State.APPLYING, this.publication.transaction().state());
 		assertTrue(this.host.forced, "tryApplyNewDataPacks would skip an unchanged selection");
-	}
-
-	@Test
-	void aPackWrittenASecondTimeIsKnownToNeedAReload() throws IOException {
-		var packs = this.host.packs();
-		assertFalse(packs.selectWritten(RealisticPublication.PACK_ID), "a new pack changes the selection");
-		assertTrue(packs.selectWritten(RealisticPublication.PACK_ID), "the same selection holds another file");
-		this.host.selected.clear();
-		this.host.rejectPack = true;
-		assertThrows(IOException.class, () -> packs.selectWritten(RealisticPublication.PACK_ID));
 	}
 
 	@Test
@@ -249,6 +244,50 @@ class RealisticPublicationTest {
 				}
 			}
 		}
+	}
+
+	/** A disk that fills up can say so only when the file is closed. */
+	@Test
+	@EnabledOnOs(OS.WINDOWS)
+	void aZipThatCannotBeClosedAfterItWasWrittenGivesWayToTheOneBefore() throws IOException {
+		for (boolean restores : new boolean[] { true, false }) {
+			Path output = Files.writeString(this.output(), "previous"), staged = Files.writeString(DatapackZipPublication.stagedPath(this.output()), "replacement");
+			int[] opened = { 0 };
+			try (var held = new RandomAccessFile(output.toFile(), "r")) {
+				assertThrows(IOException.class, () -> DatapackZipPublication.install(staged, output, target -> new FilterOutputStream(DatapackZipPublication.Opener.FILE.open(target)) {
+					private final boolean fails = opened[0]++ == 0 || !restores;
+
+					@Override
+					public void close() throws IOException {
+						super.close();
+						if (this.fails) throw new IOException("disk full");
+					}
+				}));
+			}
+			assertEquals(2, opened[0], "written, then the one before again");
+			assertEquals(restores ? 0 : 1, this.backups(), "a backup stays only while it may be the last whole copy");
+			assertEquals("previous", Files.readString(output));
+		}
+	}
+
+	@Test
+	@EnabledOnOs(OS.WINDOWS)
+	void aBackupThatCannotBeDeletedDoesNotTakeBackWhatCreateWorldHasLoaded() throws IOException {
+		Files.writeString(this.output(), "previous");
+		this.publication.publishPreset(this.host, null);
+		Path backup;
+		try (var files = Files.list(this.directory)) {
+			backup = files.filter(path -> path.getFileName().toString().contains(".backup-")).findFirst().orElseThrow();
+		}
+		try (var held = new RandomAccessFile(backup.toFile(), "r")) {
+			this.host.completion.accept(null);
+			assertTrue(Files.exists(backup), "the clean-up has failed");
+		}
+		assertEquals(DatapackPublicationTransaction.State.SUCCEEDED, this.publication.transaction().state());
+		assertTrue(this.host.closed);
+		assertNull(this.host.failure);
+		assertEquals(2, entries(this.output()).size(), "the new pack");
+		assertEquals(List.of(RealisticPublication.PACK_ID), this.host.selected);
 	}
 
 	@Test
@@ -485,7 +524,7 @@ class RealisticPublicationTest {
 
 	static class FakeHost implements RealisticPublication.Host, RealisticPublication.PackSelection {
 		final Path directory;
-		final List<String> selected = new ArrayList<>();
+		final List<String> selected;
 		boolean rejectPack;
 		boolean failPresetWrite;
 		int presetWrites;
@@ -497,7 +536,12 @@ class RealisticPublicationTest {
 		String failure;
 
 		FakeHost(Path directory) {
+			this(directory, new ArrayList<>());
+		}
+
+		FakeHost(Path directory, List<String> selected) {
 			this.directory = directory;
+			this.selected = selected;
 		}
 
 		@Override

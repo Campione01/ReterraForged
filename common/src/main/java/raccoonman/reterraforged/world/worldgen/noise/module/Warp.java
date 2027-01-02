@@ -29,6 +29,7 @@ record Warp(Noise input, Domain domain) implements Noise {
 
 	@Override
 	public Noise mapAll(Visitor visitor) {
+		if (visitor instanceof NoiseGraph graph) return graph.warped(this);
 		return visitor.apply(new Warp(this.input.mapAll(visitor), this.domain.mapAll(visitor)));
 	}
 

@@ -101,7 +101,7 @@ public final class RiverTable {
     public final byte[] deepAt;
     /** How much deeper the bed lies than the depth of the vertices says, {@link #FINE_BLOCKS}, signed. */
     public final byte[] deepBy;
-    /** Height in unsigned eighths, {@link #BANK_AS_GROUND} or a marked {@link #SHORT_BANK}. */
+    /** Original banks for water, seal and features. Only the dry profile reads the graded tops. */
     public final byte[] bankLeft, bankRight;
     /** What shaped the left bank in the four low bits, the right bank in the others. */
     public final byte[] causes;
@@ -124,6 +124,10 @@ public final class RiverTable {
     private final byte[][] columns;
 
     private RiverTable(int[] start, byte[][] columns, RiverTypes types) {
+        this(start, columns, types, false);
+    }
+
+    private RiverTable(int[] start, byte[][] columns, RiverTypes types, boolean graded) {
         this.start = start;
         this.columns = columns;
         this.types = types;
@@ -132,8 +136,8 @@ public final class RiverTable {
         this.barRight = columns[Column.BAR_RIGHT.ordinal()];
         this.deepAt = columns[Column.DEEP_AT.ordinal()];
         this.deepBy = columns[Column.DEEP_BY.ordinal()];
-        this.bankLeft = columns[Column.BANK_LEFT.ordinal()];
-        this.bankRight = columns[Column.BANK_RIGHT.ordinal()];
+        this.bankLeft = graded ? BankHandover.rims(leftTop(), start) : leftTop();
+        this.bankRight = graded ? BankHandover.rims(rightTop(), start) : rightTop();
         this.causes = columns[Column.CAUSES.ordinal()];
         this.islandAt = columns[Column.ISLAND_AT.ordinal()];
         this.islandHalf = columns[Column.ISLAND_HALF.ordinal()];
@@ -192,6 +196,11 @@ public final class RiverTable {
      * @param columns in the order of {@link Column}, with or without those of the second island, one entry a row
      */
     public static RiverTable of(int[] vertexStart, float[] x, float[] z, byte[][] columns, int[] firstTypeRow, byte[] type, byte[] typeStrength) {
+        return of(vertexStart, x, z, columns, firstTypeRow, type, typeStrength, false);
+    }
+
+    private static RiverTable of(int[] vertexStart, float[] x, float[] z, byte[][] columns, int[] firstTypeRow,
+                                 byte[] type, byte[] typeStrength, boolean graded) {
         int[] start = rowStarts(vertexStart, x, z);
         int rows = start[start.length - 1];
         if (columns.length != Column.ISLAND2_AT.ordinal() && columns.length != Column.values().length) {
@@ -200,7 +209,7 @@ public final class RiverTable {
         for (byte[] column : columns) {
             if (column.length != rows) throw new IllegalArgumentException("river table of " + column.length + " rows for lines of " + rows);
         }
-        var table = new RiverTable(start, columns, RiverTypes.of(start, firstTypeRow, type, typeStrength));
+        var table = new RiverTable(start, columns, RiverTypes.of(start, firstTypeRow, type, typeStrength), graded);
         for (int row = 0; row < rows; row++) {
             int grain = table.grain[row] & 0xff, causes = table.causes[row] & 0xff;
             if ((grain & (1 << GRAIN_STRENGTH_SHIFT) - 1) > ColumnClass.GRAIN_MUD || grain >> GRAIN_STRENGTH_SHIFT > ColumnClass.STRENGTH_MAX
@@ -214,8 +223,17 @@ public final class RiverTable {
 
     /** Decode and bind in one operation. The row starts are derived once from the very lines being returned. */
     public static ChannelVectors attach(ChannelVectors lines, byte[][] columns, int[] firstTypeRow, byte[] type, byte[] strength) {
-        return lines.withBoundTable(of(lines.start, lines.x, lines.z, columns, firstTypeRow, type, strength));
+        return attach(lines, columns, firstTypeRow, type, strength, false);
     }
+
+    /** Restore the untouched rim once when opening a marked product. */
+    public static ChannelVectors attach(ChannelVectors lines, byte[][] columns, int[] firstTypeRow, byte[] type, byte[] strength,
+                                        boolean softWaters) {
+        return lines.withBoundTable(of(lines.start, lines.x, lines.z, columns, firstTypeRow, type, strength, softWaters));
+    }
+
+    byte[] leftTop() { return columns[Column.BANK_LEFT.ordinal()]; }
+    byte[] rightTop() { return columns[Column.BANK_RIGHT.ordinal()]; }
 
     /**
      * Columns without a second island that read like a landmass without a table, for a writer to fill.
@@ -303,7 +321,7 @@ public final class RiverTable {
     }
 
     public static StoredForm lay(StoredForm form, ChannelNetwork network, HydrologyInput input) {
-        return lay(form, network.streams, input.control, network, input.erosion.threads, input.threadFactory, input.paleRock);
+        return lay(form, network.streams, input.control, network, input.erosion.threads, input.threadFactory, input);
     }
 
     /** Both packs came from the same network. Incision can pin extra vertices between the two packs. */
@@ -333,8 +351,9 @@ public final class RiverTable {
 
     private static StoredForm lay(StoredForm form, List<ChannelNetwork.Stream> rivers, SolveControl control,
                                   ChannelNetwork network, int threads, java.util.concurrent.ThreadFactory factory,
-                                  HydrologyInput.PaleRock rock) {
+                                  HydrologyInput input) {
         if (!RiverPieces.table()) return form;
+        var rock = input == null ? null : input.paleRock;
         var lease = control.riverLease();
         var v = form.vectors;
         long index = AdaptiveLeaves.arrayBytes(4L * v.start.length);
@@ -350,18 +369,19 @@ public final class RiverTable {
         var types = typed ? RiverTypes.of(start, v, rivers, pieces) : RiverTypes.neutral(start, pieces);
         RiverTable table = new RiverTable(start, neutralColumns(rows, form.header.read.freeboard, count), types);
         lease.allocated(PART, data);
-        if (typed) RiverRows.write(table, v, rivers, network, threads, factory, control, null);
+        var land = input == null ? BankMarks.Land.UNKNOWN : new BankMarks.Land(form, input.baseElevation, input.climateRunoff);
+        if (typed) RiverRows.write(table, v, rivers, network, threads, factory, control, null, land);
         if (network != null && RiverPieces.LAKES.on()) LakeOutletSill.rows(table, v, network);
         var laid = form.withTableVectors(v.withBoundTable(table));
         // Check pale rock against the finished depth, including the lake sill. Only rejected rivers need new rows.
         if (typed && rock != null && rivers.stream().anyMatch(s -> s.kinds != null && s.kinds.needsBedContact())) {
-            long scratch = RiverTypes.arrayBytes(pieces) + 512;
+            long scratch = bedContactBytes(pieces);
             lease.reserveRequired(PART, scratch);
             try {
                 var confirmed = RiverTypes.finish(start, laid, rivers, pieces, rock, lease);
                 if (!types.equals(confirmed)) {
                     var corrected = new RiverTable(start, table.columns, confirmed);
-                    RiverRows.write(corrected, v, rivers, network, threads, factory, control, types);
+                    RiverRows.write(corrected, v, rivers, network, threads, factory, control, types, land);
                     if (network != null && RiverPieces.LAKES.on()) LakeOutletSill.rows(corrected, v, network);
                     laid = form.withTableVectors(v.withBoundTable(corrected));
                 }
@@ -373,12 +393,20 @@ public final class RiverTable {
             if (RiverPieces.MOUTHS.on()) laid = DryRivers.lay(laid, rivers, control);
             laid = RiverSteps.finish(laid);
             RiverRows.grade(laid.vectors);
+            if (laid.header.read.softWaters) {
+                BankHandover.write(laid, input == null ? null : input.baseElevation, network == null ? 0 : network.params.seed, lease);
+            }
         }
         // Only finished grades have pool ends. A reader used to test bed contact
         // earlier in the solve must not supply the finished profile from its cache.
         laid.header.read.poolLips |= RiverPieces.POOL_LIPS.on();
         laid.header.read.riffleFronts |= typed && laid.header.read.poolLips && RiverPieces.riffleFronts();
         return laid;
+    }
+
+    // One contact probe serves every karst piece while the second type table is live.
+    static long bedContactBytes(int pieces) {
+        return RiverTypes.arrayBytes(pieces) + 512 + FluvialReader.PointDetail.SAMPLE_BYTES;
     }
 
     /** The columns as stored, in the order of {@link Column}, one entry a row. Not to be written. */
@@ -389,7 +417,7 @@ public final class RiverTable {
 
     /** Retained bytes with the array headers, the types included. */
     public long bytes() {
-        return AdaptiveLeaves.arrayBytes(4L * start.length) + columnBytes(columns.length, rows(), types.firstRow().length);
+        return AdaptiveLeaves.arrayBytes(4L * start.length) + columnBytes(columns.length, rows(), types.firstRow().length) + rimBytes();
     }
 
     /** Named part of the solve lease, shared with the owner of the frozen columns. */
@@ -402,7 +430,11 @@ public final class RiverTable {
     private static long directoryBytes(int count) { return 224 + AdaptiveLeaves.arrayBytes(8L * count); }
 
     /** The part of {@link #bytes} beside the stored arrays: both objects, the list of the columns and the first rows. */
-    public long derivedBytes() { return directoryBytes(columns.length) + AdaptiveLeaves.arrayBytes(4L * start.length); }
+    public long derivedBytes() { return directoryBytes(columns.length) + AdaptiveLeaves.arrayBytes(4L * start.length) + rimBytes(); }
+
+    private long rimBytes() {
+        return ((bankLeft == leftTop() ? 0 : 1) + (bankRight == rightTop() ? 0 : 1)) * AdaptiveLeaves.arrayBytes(rows());
+    }
 
     @Override public boolean equals(Object other) {
         return other instanceof RiverTable that && Arrays.equals(start, that.start) && Arrays.deepEquals(columns, that.columns)

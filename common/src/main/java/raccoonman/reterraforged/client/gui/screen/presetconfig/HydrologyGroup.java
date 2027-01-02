@@ -23,6 +23,7 @@ import raccoonman.reterraforged.client.gui.widget.ParagraphLabel;
 import raccoonman.reterraforged.data.worldgen.preset.settings.ContinentType;
 import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Preset;
+import raccoonman.reterraforged.data.worldgen.preset.settings.RiverSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.EffectiveFluvialSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialErosionSettings;
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialPreparationOptions;
@@ -52,6 +53,11 @@ final class HydrologyGroup extends SettingsGroup {
 	private final CycleButton<Boolean> precomputedIslands;
 	private final CycleButton<NewIslands> newIslands;
 	private final CycleButton<Boolean> rills;
+	private final CycleButton<Boolean> waterfalls;
+	private final CycleButton<Boolean> tallFalls;
+	private final CycleButton<Boolean> flowPushesSwimmers;
+	private final CycleButton<Boolean> quietFlowParticles;
+	private final GlacierGroup glaciers;
 	private final FluvialEstimateLabel estimate;
 	private boolean estimateSpeaks;
 	private final List<Round6Controls.Round6Control> age;
@@ -81,6 +87,17 @@ final class HydrologyGroup extends SettingsGroup {
 		this.newIslands = PresetWidgets.createNamedCycle(List.of(NewIslands.values()), NewIslands.of(settings), RTFTranslationKeys.GUI_BUTTON_NEW_ISLANDS, NewIslands::label,
 			(button, value) -> editor.changed(value.choose(settings) ? Change.MAP : Change.WORLD));
 		this.rills = this.toggle(this.preset.rivers().rillsEnabled, RTFTranslationKeys.GUI_BUTTON_RILLS, Change.MAP, value -> this.preset.rivers().rillsEnabled = value);
+		RiverSettings rivers = this.preset.rivers();
+		this.waterfalls = this.toggle(rivers.waterfalls.enabled, RTFTranslationKeys.GUI_RIVERS_WATERFALLS, Change.COMPUTATION, value -> {
+			rivers.waterfalls.enabled = value;
+			this.useTallFalls();
+		});
+		this.tallFalls = this.toggle(rivers.waterfalls.tallFalls, RTFTranslationKeys.GUI_RIVERS_TALL_FALLS, Change.COMPUTATION, value -> rivers.waterfalls.tallFalls = value);
+		this.useTallFalls();
+		// The running world reads these two, no computation does.
+		this.flowPushesSwimmers = this.toggle(rivers.flowPushesSwimmers, RTFTranslationKeys.GUI_RIVERS_FLOW_PUSHES_SWIMMERS, Change.WORLD, value -> rivers.flowPushesSwimmers = value);
+		this.quietFlowParticles = this.toggle(rivers.quietFlowParticles, RTFTranslationKeys.GUI_RIVERS_QUIET_FLOW_PARTICLES, Change.WORLD, value -> rivers.quietFlowParticles = value);
+		this.glaciers = new GlacierGroup(editor);
 		// Quick Hydrology has no time to show, but the row still says when memory is short.
 		this.estimate = new FluvialEstimateLabel(computation.estimateSession());
 		var request = this.request();
@@ -93,6 +110,10 @@ final class HydrologyGroup extends SettingsGroup {
 		}).tooltip(Tooltips.create(Tooltips.translationKey(RTFTranslationKeys.GUI_FLUVIAL_CACHE_CLEAR))).build();
 	}
 
+	private void useTallFalls() {
+		this.tallFalls.active = this.preset.rivers().waterfalls.enabled;
+	}
+
 	@Override
 	void show(Rows rows) {
 		if (this.preset.rivers().hydrologyMode != HydrologyMode.REALISTIC) return;
@@ -101,6 +122,8 @@ final class HydrologyGroup extends SettingsGroup {
 		rows.heading(name(SettingGroup.BASICS)).add(this.controls.get("quality"), this.precomputedIslands, this.newIslands).add(widgets(this.age)).add(this.controls.get("evolutionSeed"));
 		rows.heading(name(SettingGroup.SHAPE)).add(this.controls.get("erosionStrength"), this.controls.get("valleyWidth"), this.rills);
 		rows.heading(name(SettingGroup.LAKES)).add(this.controls.get("lakeAmount"));
+		rows.heading(RTFTranslationKeys.GUI_SECTION_WATERFALLS_AND_FLOW).add(this.waterfalls, this.tallFalls, this.flowPushesSwimmers, this.quietFlowParticles);
+		this.glaciers.show(rows);
 		if (!rows.unfolded(this.advanced)) return;
 		rows.heading(RTFTranslationKeys.GUI_LABEL_FLUVIAL_EVOLUTION).add(widgets(this.evolution));
 		rows.heading(RTFTranslationKeys.GUI_LABEL_FLUVIAL_PREPARATION).add(this.controls.get(ISLANDS)).add(widgets(this.preparation)).add(this.clearCache);

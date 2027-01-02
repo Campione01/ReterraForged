@@ -17,6 +17,7 @@ import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.populator.IslandGenerationPolicy;
 import raccoonman.reterraforged.world.worldgen.noise.NoiseUtil;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
+import raccoonman.reterraforged.world.worldgen.noise.module.NoiseGraph;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noises;
 
 public record Climate(int randomSeed, Noise offsetX, Noise offsetZ, int offsetDistance, Levels levels, ClimateModule biomeNoise,
@@ -128,10 +129,12 @@ public record Climate(int randomSeed, Noise offsetX, Noise offsetZ, int offsetDi
 		ClimateModule biomeNoise = IslandGenerationPolicy.isEnhanced(preset.island())
 			? new EnhancedIslandClimateModule(context.seed, continent, worldSettings.controlPoints, climateSettings, context.levels, continental)
 			: new ClimateModule(context.seed, continent, worldSettings.controlPoints, climateSettings, context.levels, continental);
+		biomeNoise.bindTemperature(preset.rulesVersion());
 		Levels levels = context.levels;
 		int randSeed = context.seed.next();
 		
 		Noise biomeEdgeShape = PresetNoiseData.getNoise(noiseLookup, PresetClimateNoise.BIOME_EDGE_SHAPE);
+		biomeEdgeShape = NoiseGraph.bind(biomeEdgeShape, preset.rulesVersion(), 1.0F);
 		Noise offsetX = Noises.shiftSeed(biomeEdgeShape, context.seed.next());
 		Noise offsetZ = Noises.shiftSeed(biomeEdgeShape, context.seed.next());
 		int offsetDistance = climateSettings.biomeEdgeShape.strength;

@@ -2,22 +2,32 @@ package raccoonman.reterraforged.world.worldgen.hydrology.v2;
 
 import java.util.Arrays;
 
-/** One transverse profile per isolated one-block fall. Only wet positions borrow a later station. */
+/**
+ * The marks of the drops of a landmass, one byte a row, and the way from a mark to the shape it stands for. In a landmass without soft
+ * waters every isolated one-block fall has one transverse profile, and only wet positions borrow a later station.
+ */
 final class RiffleFront {
+    static final int WATER = 1;
     static final int GRAVEL = 2;
     static final int SHOAL = 3;
     private static final int STEP = RiverTable.ROW_BLOCKS, REACH = 24;
     // Offset of the lip from the row start, in eighths. Zero is ordinary water.
     private static final int SCALE = 8, ZERO = 2 * SCALE + 1;
-    private static final byte PIN = -1;
+    static final byte PIN = -1;
 
     private RiffleFront() {}
+
+    static boolean exposed(int front) {
+        return front == SHOAL || front == StepFront.BOULDER;
+    }
 
     static long bytes(int rows) {
         return 8L + AdaptiveLeaves.arrayBytes(rows);
     }
 
-    static byte[] build(ChannelVectors v, double[] arc) {
+    static byte[] build(FluvialReader r) {
+        ChannelVectors v = r.v;
+        double[] arc = r.arcAt;
         byte[] out = new byte[v.table.rows()];
         for (int s = 0; s < v.streamCount; s++) {
             int parent = v.receiving[s];
@@ -25,25 +35,40 @@ final class RiffleFront {
             protect(v, arc, out, parent, v.start[s]);
             protect(v, arc, out, parent, v.start[s + 1] - 1);
         }
+        Riffle riffle = r.rp.softWaters ? new Riffle() : null;
         for (int s = 0; s < v.streamCount; s++) {
-            if (v.kind != null && v.kind[s] != ChannelVectors.KIND_ACTIVE) continue;
-            int first = v.start[s], last = v.start[s + 1] - 1;
-            double previous = 0, lip = -1;
-            int segment = -1;
-            for (int q = first; q < last; q++) {
-                double a = v.water[q], b = v.water[q + 1];
-                for (int high = (int) Math.floor(a); high > Math.floor(b); high--) {
-                    double threshold = 0.5 * (high + (double) Math.nextDown((float) high));
-                    double next = arc[q] + (arc[q + 1] - arc[q]) * ((a - threshold) / (a - b));
-                    if (segment >= 0) mark(v, arc, s, out, segment, previous, lip, next);
-                    previous = Math.max(0, lip);
-                    lip = next;
-                    segment = q;
-                }
-            }
-            if (segment >= 0) mark(v, arc, s, out, segment, previous, lip, arc[last]);
+            // Where a lake may hold the first drops, the river waits for its answer, see FluvialReader.fronts.
+            if (riffle == null || r.pending == null || r.pending[s] == null) mark(r, riffle, s, out);
         }
         return out;
+    }
+
+    /** The drops of one river of a landmass with soft waters. */
+    static void mark(FluvialReader r, int s, byte[] out) {
+        mark(r, new Riffle(), s, out);
+    }
+
+    private static void mark(FluvialReader r, Riffle riffle, int s, byte[] out) {
+        ChannelVectors v = r.v;
+        double[] arc = r.arcAt;
+        if (v.kind != null && v.kind[s] != ChannelVectors.KIND_ACTIVE) return;
+        int first = v.start[s], last = v.start[s + 1] - 1;
+        double previous = 0, lip = -1;
+        int segment = -1;
+        for (int q = first; q < last; q++) {
+            double a = v.water[q], b = v.water[q + 1];
+            for (int high = (int) Math.floor(a); high > Math.floor(b); high--) {
+                double threshold = 0.5 * (high + (double) Math.nextDown((float) high));
+                double next = arc[q] + (arc[q + 1] - arc[q]) * ((a - threshold) / (a - b));
+                // The reader takes the lip from its mark, in the same eighths.
+                if (riffle != null) next = Math.round(next * SCALE) / (double) SCALE;
+                if (segment >= 0) mark(r, riffle, s, out, segment, previous, lip, next);
+                previous = Math.max(0, lip);
+                lip = next;
+                segment = q;
+            }
+        }
+        if (segment >= 0) mark(r, riffle, s, out, segment, previous, lip, arc[last]);
     }
 
     private static void protect(ChannelVectors v, double[] arc, byte[] out, int parent, int q) {
@@ -53,6 +78,11 @@ final class RiffleFront {
         int row = start + (int) (arc[pin] / STEP);
         int radius = 1 + (int) Math.ceil((v.width[pin] + 0.5 * v.width[q]) / STEP);
         Arrays.fill(out, Math.max(start, row - radius), Math.min(end, row + radius + 1), PIN);
+    }
+
+    private static void mark(FluvialReader r, Riffle riffle, int stream, byte[] out, int q, double before, double lip, double after) {
+        if (riffle != null) riffle.mark(r, stream, out, before, lip, after);
+        else mark(r.v, r.arcAt, stream, out, q, before, lip, after);
     }
 
     private static void mark(ChannelVectors v, double[] arc, int stream, byte[] out, int q,
@@ -166,9 +196,32 @@ final class RiffleFront {
 
     /** Move the wet projection or mark a dry spur at the original upper level. */
     static int move(FluvialReader r, int s, double row, double across, int x, int z, BlockSample out) {
+        return move(r, s, row, across, x, z, out, null);
+    }
+
+    static int move(FluvialReader r, int s, double row, double across, int x, int z, BlockSample out, RiverEdges edges) {
         int i = (int) row;
-        byte tag = r.derived().fronts()[i];
-        if (tag == 0 || tag == PIN) return 0;
+        byte tag = r.fronts(s)[i];
+        if (tag == 0) return 0;
+        if (tag == PIN) {
+            if (edges != null) edges.bedShift = edges.pool(r, i).turn(r, s, row, across, x, z);
+            return 0;
+        }
+        if (!r.rp.softWaters) return spurs(r, s, i, tag, across, x, z, out);
+        if (Riffle.marks(tag)) return edges == null && Riffle.beds(r, tag) ? 0 : Riffle.move(r, s, i, tag, across, x, z, out);
+        if (tag == StepFront.RUBBLE) return StepFront.loose(r, s, row, across, x, z, out);
+        // The level of a tributary or a lake holds this drop where it is.
+        if (StepFront.held(tag)) return 0;
+        int front = tag == StepFront.PLUNGE ? StepFront.landing(r, s, row, across, out)
+            : StepFront.move(r, s, i, tag, across, x, z, out);
+        // Keep the local bank. Only the submerged profile follows the water station.
+        if (edges != null && front != 0 && !exposed(front)) {
+            edges.bedShift = RiverSection.row(r.v, r.arcAt, s, out.waterSegment, out.waterParameter) - row;
+        }
+        return front;
+    }
+
+    private static int spurs(FluvialReader r, int s, int i, byte tag, double across, int x, int z, BlockSample out) {
         double[] arc = r.arcAt;
         int q = out.waterSegment;
         double base = arc[q] + (arc[q + 1] - arc[q]) * out.waterParameter;
@@ -194,6 +247,6 @@ final class RiffleFront {
         while (arc[q + 1] < next) q++;
         out.waterSegment = q;
         if (arc[q + 1] > arc[q]) out.waterParameter = (next - arc[q]) / (arc[q + 1] - arc[q]);
-        return Math.abs(distance - shift) > 1.8 ? 1 : GRAVEL;
+        return Math.abs(distance - shift) > 1.8 ? WATER : GRAVEL;
     }
 }

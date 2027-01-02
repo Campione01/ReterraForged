@@ -143,6 +143,10 @@ final class ReliefRows {
                     if (row.trials == ALONE) doubt(queue);
                     if (!ended && crew.late(lane)) return false;
                 }
+            } catch (ReliefBasin.Outside beyond) {
+                synchronized (this) {
+                    queue.panel.outside = true;
+                }
             } catch (ReliefPatch.Full overflow) {
                 full = true;
             }
@@ -230,7 +234,7 @@ final class ReliefRows {
         var panel = queue.panel;
         // A row in vain may end after its panel.
         if (panel.outcome() != null) return;
-        while (panel.goesOn()) {
+        while (!panel.outside && panel.goesOn()) {
             int next = panel.next();
             if (next == queue.end) {
                 // The others still read what the panel is about to change.

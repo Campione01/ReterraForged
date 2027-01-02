@@ -261,7 +261,7 @@ class FoundationRetryReplayTest {
 			var watched = new AdaptiveEpochInput(epoch.domainKey(), epoch.domain(), (state, topology) -> {
 				bound.add(FoundationEpochBoundaryTest.identity(state, topology));
 				return epoch.surface().bind(state, topology);
-			}, epoch.corridors(), epoch.channelArea(), epoch.shore(), (form, state, control) -> {
+			}, epoch.corridors(), epoch.channelArea(), (form, state, control) -> {
 				var facts = epoch.exactFinish().compile(form, state, control);
 				account.verify(facts);
 				checkSupport(form.adaptiveFacts().coverage());

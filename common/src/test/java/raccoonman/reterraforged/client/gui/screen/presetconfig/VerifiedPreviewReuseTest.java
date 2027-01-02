@@ -108,7 +108,7 @@ class VerifiedPreviewReuseTest {
 
 			preset.filters().smoothing.iterations++;
 			var edited = RealisticPreparation.draft(preset, 42L);
-			assertEquals(draft.inputFingerprint(), edited.inputFingerprint());
+			assertNotEquals(draft.inputFingerprint(), edited.inputFingerprint());
 			assertEquals(draft.settingsFingerprint(), edited.settingsFingerprint());
 			assertNotEquals(draft.filterFingerprint(), edited.filterFingerprint());
 			coordinator.updateDraft(true, edited);

@@ -65,14 +65,14 @@ final class BiomeHomes {
 	/** From this depth on a place lies under the surface: half way to where the game's caves begin. */
 	static final long BELOW_SURFACE = Climate.quantizeCoord(0.1F);
 
-	private static final Set<TagKey<Biome>> UNDERGROUND = Set.of(common("is_cave"), common("is_underground"), common("caves"));
+	static final Set<TagKey<Biome>> UNDERGROUND = Set.of(common("is_cave"), common("is_underground"), common("caves"));
 	private static final Set<TagKey<Biome>> WATER_AND_COAST = Set.of(
 		BiomeTags.IS_OCEAN, BiomeTags.IS_DEEP_OCEAN, BiomeTags.IS_RIVER, BiomeTags.IS_BEACH,
 		common("is_ocean"), common("is_shallow_ocean"), common("is_river"), common("is_beach"), common("is_stony_shores"));
 	private static final Comparator<ResourceKey<Biome>> BY_NAME = Comparator.comparing(key -> key.location().toString());
 	private static final Comparator<Climate.Parameter> BY_LIMITS = Comparator.comparingLong(Climate.Parameter::min).thenComparingLong(Climate.Parameter::max);
 	/** Sums over the rows come out the same however the mods have ordered them. */
-	private static final Comparator<Climate.ParameterPoint> BY_RANGE = Comparator.comparing(Climate.ParameterPoint::temperature, BY_LIMITS)
+	static final Comparator<Climate.ParameterPoint> BY_RANGE = Comparator.comparing(Climate.ParameterPoint::temperature, BY_LIMITS)
 		.thenComparing(Climate.ParameterPoint::humidity, BY_LIMITS).thenComparing(Climate.ParameterPoint::continentalness, BY_LIMITS)
 		.thenComparing(Climate.ParameterPoint::erosion, BY_LIMITS).thenComparing(Climate.ParameterPoint::weirdness, BY_LIMITS)
 		.thenComparing(Climate.ParameterPoint::depth, BY_LIMITS).thenComparingLong(Climate.ParameterPoint::offset);

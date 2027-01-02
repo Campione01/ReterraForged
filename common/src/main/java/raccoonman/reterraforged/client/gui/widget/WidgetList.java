@@ -69,7 +69,8 @@ public class WidgetList<T extends AbstractWidget> extends ContainerObjectSelecti
 
 	// The game's list knows one height for every row. What follows asks the rows for theirs.
 
-	private int heightOfRowsBefore(int index) {
+	/** Asked for every row in every frame, so a list of thousands has to know it. */
+	protected int heightOfRowsBefore(int index) {
 		int height = 0;
 		for (int i = 0; i < index; i++) height += this.children().get(i).rowHeight(this.itemHeight);
 		return height;

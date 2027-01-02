@@ -16,7 +16,8 @@ final class DeltaShape {
     /** The bank rises this much per block from the edge of the water, over this many blocks. */
     private static final double BANK_SLOPE = 0.45, BANK_FOOT = 0.02;
     static final double BANK_BLOCKS = 8.0;
-    private static final double LEAST_LAND = 0.03, LEAST_BED = 1.05;
+    private static final double LEAST_LAND = 0.03;
+    static final double LEAST_BED = 1.05;
     /** The land beside an arm ends at this share of its length, and tapers over this share before it. */
     private static final double LAND_END = 0.9, LAND_TAPER = 0.55;
     /** More blocks than rounding moves the shore by. */
@@ -76,14 +77,12 @@ final class DeltaShape {
     static double uneven(double scale) { return Math.clamp(LEAST_ROUGH + ROUGH_PER_SCALE * scale, LEAST_ROUGH, MOST_ROUGH); }
 
     /**
-     * What lies inside the shore, blocks, with the shore's own unevenness. Where the land ends at a strait it only widens the strait.
+     * What lies inside the shore, blocks, with the shore's own unevenness, also where the land ends at a strait: a strait is as wide as
+     * {@link DeltaMouths#STRAIT} on the average.
      *
      * @param most what {@link #uneven} says for the scale
      */
-    static double inside(double merged, double rough, double most, double room) {
-        double uneven = rough * most;
-        return Math.min(merged + uneven, room + Math.min(uneven, 0.0));
-    }
+    static double inside(double merged, double rough, double most, double room) { return Math.min(merged, room) + rough * most; }
 
     /** As far inside as this no place is land, nor has the front of the land come up to the floor of the sea at this height. */
     static double outside(double floor) { return Math.min(0.0, (floor - FRONT_TOP) / FRONT_SLOPE); }

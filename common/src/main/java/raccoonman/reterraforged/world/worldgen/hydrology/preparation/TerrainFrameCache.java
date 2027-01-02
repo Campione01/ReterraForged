@@ -39,10 +39,10 @@ final class TerrainFrameCache implements AutoCloseable {
 	}
 
 	/** Borrow only the scratch provider. The page owner outlives individual frame caches. */
-	static HeightPageRing openRing(TerrainScratch scratch, long bytes, int directorySlots) {
-		if (scratch == null || bytes == 0 || directorySlots == 0) return null;
+	static HeightPageRing openRing(TerrainScratch scratch, long least, long most, int directorySlots) {
+		if (scratch == null || least == 0 || directorySlots == 0) return null;
 		try {
-			var grant = scratch.openHeightRing(bytes);
+			var grant = scratch.openHeightRing(least, most);
 			return grant == null ? null : new HeightPageRing(grant, directorySlots);
 		} catch (IOException | InvalidPathException | SecurityException failure) {
 			if (failure instanceof ClosedByInterruptException) throw interrupted(failure);

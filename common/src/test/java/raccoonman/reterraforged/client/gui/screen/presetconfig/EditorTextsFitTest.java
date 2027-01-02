@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.Consumer;
+import java.util.stream.Collectors;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -32,6 +33,11 @@ import raccoonman.reterraforged.world.worldgen.TestContexts;
 class EditorTextsFitTest {
 	private static final List<String> LANGUAGES = List.of("en_us", "zh_cn");
 	private static final List<EditorLayout> LAYOUTS = List.of(EditorLayout.of(640, 400), EditorLayout.of(480, 270));
+	private static final EditorLayout PAIR = EditorLayout.split(640, 400);
+	/** Beside two maps the game's buttons scroll these, and the row of a mod cuts its name and tells it on hover. No slider and no label is among them. */
+	private static final Set<String> TOO_LONG_BESIDE_A_PAIR = Set.of(
+		"en_us: 'Continent Type: Improved Multiple Continents'", "en_us: 'Precomputed Islands: Quick Hydrology'", "en_us: 'Spawn Type: Nearest Continent Center'",
+		"en_us: '\u25BE Advanced Evolution & Preparation'", "en_us: 'Oh The Biomes We've Gone'", "zh_cn: 'Oh The Biomes We've Gone'");
 	/** On either side of a label, as the game's buttons and sliders have it. */
 	private static final int MARGIN = 2;
 	private static final int FIELD_MARGIN = 4;
@@ -73,6 +79,18 @@ class EditorTextsFitTest {
 
 	@Test
 	void everyRowOfEveryTabWithEveryValue() throws Exception {
+		this.everyRow(LAYOUTS);
+		this.assertAllFit(10_000);
+	}
+
+	@Test
+	void besideTwoMapsOnlyAFewLongButtonsAreCut() throws Exception {
+		this.everyRow(List.of(PAIR));
+		assertEquals(TOO_LONG_BESIDE_A_PAIR, this.tooLong.stream().map(text -> text.substring(0, text.lastIndexOf(" is "))).collect(Collectors.toSet()));
+		assertTrue(this.measured >= 5_000, "texts measured: " + this.measured);
+	}
+
+	private void everyRow(List<EditorLayout> layouts) throws Exception {
 		var states = new ArrayList<>(EditorTabStandIn.STATES);
 		states.add(preset -> {
 			preset.world().continent.continentType = ContinentType.SINGLE;
@@ -81,7 +99,7 @@ class EditorTextsFitTest {
 		});
 		for (String code : LANGUAGES) {
 			GameLanguage.use(code);
-			for (EditorLayout layout : LAYOUTS) {
+			for (EditorLayout layout : layouts) {
 				for (Consumer<Preset> state : states) {
 					for (EditorTab tab : EditorTab.values()) this.rows(new EditorTabStandIn(tab, state, layout), code);
 				}
@@ -91,12 +109,11 @@ class EditorTextsFitTest {
 				}
 			}
 		}
-		this.assertAllFit(10_000);
 	}
 
 	private void rows(EditorTabStandIn tab, String code) {
 		int width = tab.layout().settingsRowWidth();
-		String where = code + " " + tab.layout().screenWidth();
+		String where = tab.layout().pair() == null ? code + " " + tab.layout().screenWidth() : code;
 		for (var row : tab.rows()) {
 			AbstractWidget widget = row.getWidget();
 			if (row instanceof LandformRow) {
@@ -171,7 +188,7 @@ class EditorTextsFitTest {
 			String fit = text(RTFTranslationKeys.GUI_BUTTON_FIT_ISLAND);
 			for (EditorLayout layout : LAYOUTS) {
 				for (int label : new int[] { 0, width(fit) }) {
-					var spans = layout.viewRow(label);
+					var spans = layout.viewRow(label, false);
 					String where = code + " " + layout.screenWidth();
 					for (String key : List.of(RTFTranslationKeys.GUI_BUTTON_VIEW_2D, RTFTranslationKeys.GUI_BUTTON_VIEW_3D)) this.check(text(key), spans[1].width() - 2 * MARGIN, where);
 					if (label != 0) this.check(fit, spans[2].width() - 2 * MARGIN, where);
@@ -180,6 +197,37 @@ class EditorTextsFitTest {
 			}
 		}
 		this.assertAllFit(100);
+	}
+
+	@Test
+	void theControlsOfTwoMapsNameTheirViews() throws Exception {
+		for (String code : LANGUAGES) {
+			GameLanguage.use(code);
+			String where = code + " pair";
+			var row = PAIR.solidRow();
+			for (RenderMode view : RenderMode.values()) {
+				String name = text(RTFTranslationKeys.enumValue(view));
+				this.check(name, PAIR.flatView().width() - 2 * MARGIN, where);
+				this.check(name, row[0].width() - 2 * MARGIN, where);
+			}
+			for (PreviewKind kind : PreviewKind.values()) this.check(kind.label().getString(), row[2].width() - 2 * MARGIN, where);
+			String fit = text(RTFTranslationKeys.GUI_BUTTON_FIT_ISLAND);
+			this.check(fit, PAIR.pairFit(width(fit)).width() - 2 * MARGIN, where);
+			this.check(text(RTFTranslationKeys.GUI_SLIDER_ZOOM) + ": 100", PAIR.zoomRow()[1].width() - 2 * MARGIN, where);
+			this.check(Long.toString(Long.MIN_VALUE), PAIR.seedRow()[0].width() - 2 * FIELD_MARGIN, where);
+			for (int quarters = 0; quarters < 4; quarters++) this.check(PreviewInfo.solidArea(131_072, quarters), PAIR.pair().columnWidth(), where);
+			this.check(PreviewInfo.flatArea(131_072), PAIR.pair().columnWidth(), where);
+			var properties = new WorldSettings.Properties(SpawnType.CONTINENT_CENTER, 256, 64, 63, 0);
+			for (SpawnType type : SpawnType.values()) {
+				properties.spawnType = type;
+				assertEquals(PreviewInfo.spawn(properties), PreviewInfo.spawnBeside(properties, PAIR.pair().columnWidth(), GameFontWidth.INSTANCE), "whole without Fit Island");
+				int left = PAIR.pair().columnWidth() - PAIR.pairFit(width(fit)).width() - EditorLayout.CONTROL_GAP;
+				assertTrue(PreviewInfo.spawnBeside(properties, left, GameFontWidth.INSTANCE).endsWith(PreviewInfo.spawnPlace(properties)), "with its place beside Fit Island");
+			}
+		}
+		this.assertAllFit(80);
+		GameLanguage.use("zh_cn");
+		assertEquals("平面 12800×12800, 立体 6400×6400 · 朝东", PreviewInfo.flatArea(12_800) + ", " + PreviewInfo.solidArea(6_400, 1));
 	}
 
 	@Test

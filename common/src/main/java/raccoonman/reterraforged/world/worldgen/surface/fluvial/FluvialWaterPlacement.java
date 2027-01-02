@@ -11,6 +11,7 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.LiquidBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.biome.BiomeSource;
 import net.minecraft.world.level.biome.Climate;
 import net.minecraft.world.level.levelgen.DensityFunction;
@@ -22,19 +23,24 @@ import raccoonman.reterraforged.world.worldgen.biome.territory.ManagedClimate;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
+import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialQueryOrigin;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.WorldLookup;
 import raccoonman.reterraforged.world.worldgen.densityfunction.CellSampler;
+import raccoonman.reterraforged.world.worldgen.densityfunction.tile.TileCache;
 import raccoonman.reterraforged.world.worldgen.hydrology.current.ChunkCurrent;
 import raccoonman.reterraforged.world.worldgen.hydrology.current.CurrentHooks;
+import raccoonman.reterraforged.world.worldgen.hydrology.runtime.RiverLevels;
+import raccoonman.reterraforged.world.worldgen.hydrology.runtime.SoftWaterColumns;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.BlockFacts;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ColumnClass;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.Round6Contracts;
 import raccoonman.reterraforged.world.worldgen.surface.FluvialPlanSlot;
+import raccoonman.reterraforged.world.worldgen.surface.fluvial.FluvialWaterPlanner.Rivers;
 import raccoonman.reterraforged.world.worldgen.terrablender.TBClimateSampler;
 
 /**
- * Puts the fluvial water above sea level into a chunk at the head of SurfaceSystem.buildSurface. The noise stage fills fluid only
- * below sea level, so a channel carved above it is air until here. Running before the surface rules lets them see the water above
+ * Puts the fluvial water above sea level into a chunk at the head of SurfaceSystem.buildSurface. An aquifer can span a gorge
+ * above a narrow channel. Running before the surface rules lets them see the water above
  * the beds (underwater materials) and give raised banks the local surface material.
  */
 public final class FluvialWaterPlacement {
@@ -52,12 +58,12 @@ public final class FluvialWaterPlacement {
 	 */
 	public static boolean place(ChunkAccess chunk, BiomeManager biomes, GeneratorContext context, BlockState stone) {
 		if (context.fluvialOverlay() == null) return false;
-		var facts = new BedFacts(chunk.getPos(), context.fluvialOverlay());
+		var facts = new BedFacts(chunk.getPos(), context.fluvialOverlay(), context.levels.waterY);
 		WaterPlan plan = planFor(chunk, biomes, context, facts);
 		return plan != null && apply(chunk, biomes, plan, stone, facts);
 	}
 
-	/** The chunk's plan, or null before any lookup without an overlay or out of its reach, and null when it plans nothing. */
+	/** Null outside the overlay or when neither water nor an adjacent cut can reach the chunk. */
 	private static WaterPlan planFor(ChunkAccess chunk, BiomeManager biomes, GeneratorContext context, BedFacts facts) {
 		FluvialOverlay overlay = context.fluvialOverlay();
 		if (overlay == null) {
@@ -68,7 +74,7 @@ public final class FluvialWaterPlacement {
 		}
 		WaterPlan plan = plan(context, chunk.getPos().getMinBlockX(), chunk.getPos().getMinBlockZ(), freezer(biomes), facts);
 		if (facts.mouth != null) facts.mouth.protect(chunk, context.levels.waterY);
-		return plan.isEmpty() ? null : plan;
+		return plan.isEmpty() && facts.faces == 0 ? null : plan;
 	}
 
 	/** Whether the overlay owns anything in the chunk or the one-block ring its plan reads. */
@@ -115,11 +121,11 @@ public final class FluvialWaterPlacement {
 				}
 			});
 		}
-		var facts = new BedFacts(chunk.getPos(), overlay);
+		var facts = new BedFacts(chunk.getPos(), overlay, context.levels.waterY);
 		WaterPlan plan = plan(context, chunk.getPos().getMinBlockX(), chunk.getPos().getMinBlockZ(), freezer(beyond), facts);
 		if (facts.mouth != null) facts.mouth.protect(chunk, context.levels.waterY);
 		if (plan.isEmpty()) {
-			return false;
+			return facts.faces != 0 && apply(chunk, beyond, plan, stone, facts);
 		}
 		boolean changed = apply(chunk, beyond, plan, stone, facts);
 		if (CurrentHooks.records(context.preset)) {
@@ -144,7 +150,7 @@ public final class FluvialWaterPlacement {
 			if (flows == null) flows = new byte[WaterPlan.COLUMNS];
 			if (scratch == null) scratch = overlay.newScratch();
 			flows[column] = overlay.plannedRiverFlow(plan.minBlockX() + column % WaterPlan.CHUNK_SIZE,
-				plan.minBlockZ() + column / WaterPlan.CHUNK_SIZE, plan.surface(column), flows[column], scratch);
+				plan.minBlockZ() + column / WaterPlan.CHUNK_SIZE, plan.surface(column), flows[column] & ~BedFacts.FLOOR, scratch);
 		}
 		return flows == null ? ChunkCurrent.EMPTY : ChunkCurrent.of(flows, column -> plan.openSurface(column, minY, maxY));
 	}
@@ -262,6 +268,9 @@ public final class FluvialWaterPlacement {
 				chunk.setBlockState(pos, stone, false);
 				filled++;
 			}
+			if (cell.fluvialLandform == FluvialLandform.GLACIER) {
+				GlacierBlocks.place(chunk, pos, stone, overlay.glacier(x, z), x, z);
+			}
 		}
 		return filled;
 	}
@@ -279,7 +288,7 @@ public final class FluvialWaterPlacement {
 	 * At the end of the surface step: the surface rules dress the top of the ground, seals included, and some of their blocks let
 	 * water through. Every seal position that does not block motion is made solid again: powder snow becomes a snow block, any other
 	 * dressing the block the seal had (the default block, which the seal was written as or which the noise stage left there). Fluids
-	 * are left as they are, as placement does.
+	 * are left as they are. Placement already displaced plain aquifer water inside drained lips.
 	 *
 	 * @return the number of blocks changed
 	 */
@@ -332,7 +341,11 @@ public final class FluvialWaterPlacement {
 		return plan(context, minBlockX, minBlockZ, FluvialWaterPlanner.Freezer.NEVER);
 	}
 
-	/** The plan of the chunk at (minBlockX, minBlockZ), from cached tiles where present and the uncached path elsewhere. */
+	/**
+	 * The plan of the chunk at (minBlockX, minBlockZ), from cached tiles where present and the uncached path elsewhere. Beside a wide river
+	 * it reads columns up to 445 blocks from the chunk ({@link BroadFlood#REACH} and the ring around it), so land that is ready for the
+	 * chunk's tile is not always enough for it.
+	 */
 	public static WaterPlan plan(GeneratorContext context, int minBlockX, int minBlockZ, FluvialWaterPlanner.Freezer freezer) {
 		return plan(context, minBlockX, minBlockZ, freezer, null);
 	}
@@ -340,26 +353,89 @@ public final class FluvialWaterPlacement {
 	private static WaterPlan plan(GeneratorContext context, int minBlockX, int minBlockZ, FluvialWaterPlanner.Freezer freezer,
 			@Nullable BedFacts facts) {
 		WorldLookup lookup = context.lookup;
-		Cell scratch = lookup.inBoundedSearch() ? new Cell() : new Cell.WaterSample();
-		return FluvialWaterPlanner.plan(context.levels, (x, z) -> {
-			lookup.applyCell(scratch.reset(), x, z, false, false);
-			if (facts != null && scratch.fluvialSurface()) facts.surface(x, z, scratch);
-			if (facts != null && scratch.fluvialBlock != null) facts.record(x, z, scratch.fluvialBlock);
-			if (facts != null && scratch.fluvialLandform == FluvialLandform.CHANNEL && scratch.fluvialClass != 0) {
-				facts.place(x, z, ColumnClass.place(scratch.fluvialClass));
+		// A bounded search computes each column whole and never asks for a tile.
+		boolean search = lookup.inBoundedSearch();
+		TileCache cache = search ? null : context.cache;
+		Cell tiled = new Cell.WaterSample(), single = search ? new Cell() : new Cell.LandformSample();
+		if (facts != null) {
+			facts.lookup = lookup;
+			facts.farView = context.generator.isFarView();
+		}
+		FluvialOverlay overlay = context.fluvialOverlay();
+		return FluvialWaterPlanner.plan(context.levels, new FluvialWaterPlanner.ColumnSampler() {
+			private int tileX, tileZ;
+			private Cell last;
+
+			/**
+			 * A column without a tile is computed alone, and most of that would go into the bluff of a dry bank, which no plan reads. A
+			 * tile has it already and is read faster as water.
+			 */
+			private Cell scratch(int x, int z) {
+				if (cache == null) return single;
+				int atX = cache.chunkToTile(x >> 4), atZ = cache.chunkToTile(z >> 4);
+				if (this.last == null || atX != this.tileX || atZ != this.tileZ) {
+					this.last = cache.provideIfPresent(atX, atZ) == null ? single : tiled;
+					this.tileX = atX;
+					this.tileZ = atZ;
+				}
+				return this.last;
 			}
-			return scratch;
+
+			@Override
+			public Cell sample(int x, int z) {
+				Cell scratch = this.scratch(x, z);
+				lookup.applyCell(scratch.reset(), x, z, false, false);
+				if (facts != null && scratch.fluvialSurface()) facts.surface(x, z, scratch);
+				if (facts != null && scratch.fluvialBlock != null) facts.record(x, z, scratch.fluvialBlock);
+				if (facts != null && scratch.fluvialLandform == FluvialLandform.CHANNEL && scratch.fluvialClass != 0) {
+					facts.place(x, z, scratch.fluvialClass);
+				}
+				return scratch;
+			}
+
+			@Override
+			public @Nullable Rivers rivers() {
+				return overlay == null ? null : (x, z, box, broad) -> {
+					// A far view asks under its mark, as for a single column (WorldLookup.applyCell): this land can have left memory too.
+					try (var scope = context.generator.isFarView() ? FluvialQueryOrigin.farView() : null) {
+						// No river and unknown are infinite levels. Their top blocks are NO_WATER and Integer.MAX_VALUE.
+						return RiverLevels.highestBlock(overlay, x, z, box, broad, context.levels);
+					}
+				};
+			}
 		}, minBlockX, minBlockZ, freezer);
 	}
 
-	static final class BedFacts {
-		private final int x0, z0;
+	static final class BedFacts implements ChannelRoof.Ground {
+		private static final int FLOOR = 64;
+		private final int x0, z0, waterY;
 		private final FluvialOverlay overlay;
 		private BlockFacts.Column[] columns;
 		private java.util.BitSet dressed;
 		private FluvialFreezeProtection.Mouth mouth;
 		// Reused as the flow bytes after settling, so a classified channel needs no second placement read.
 		private byte[] places;
+		private long edges;
+		private long faces;
+		private WorldLookup lookup;
+		private boolean farView;
+		private Cell bank;
+
+		@Override
+		public int floor(int x, int z) {
+			if (this.lookup == null) return Integer.MAX_VALUE;
+			if (this.bank == null) this.bank = new Cell.WaterSample();
+			if (!this.lookup.applyCell(this.bank.reset(), x, z, true, false)) return Integer.MAX_VALUE;
+			return this.lookup.getHeightmap().levels().scale(this.bank.height);
+		}
+
+		@Override
+		public boolean marked(int x, int z) {
+			// The mark of a far view, as for the rivers of a plan.
+			try (var scope = this.farView ? FluvialQueryOrigin.farView() : null) {
+				return SoftWaterColumns.at(this.overlay, x, z);
+			}
+		}
 
 		void surface(int x, int z, Cell cell) {
 			int dx = x - this.x0, dz = z - this.z0;
@@ -373,17 +449,23 @@ public final class FluvialWaterPlacement {
 			this.dressed.set(WaterPlan.column(dx, dz));
 		}
 
-		void place(int x, int z, int place) {
+		void place(int x, int z, short marks) {
 			int dx = x - this.x0, dz = z - this.z0;
-			if (dx < 0 || dx >= WaterPlan.CHUNK_SIZE || dz < 0 || dz >= WaterPlan.CHUNK_SIZE) return;
+			if ((marks & ColumnClass.CHANNEL_FLOOR) != 0) this.faces |= ChannelRoof.facing(dx, dz);
+			if (dx < 0 || dx >= WaterPlan.CHUNK_SIZE || dz < 0 || dz >= WaterPlan.CHUNK_SIZE) {
+				if ((marks & ColumnClass.CHANNEL_FLOOR) != 0) this.edges |= ChannelRoof.edge(dx, dz);
+				return;
+			}
 			if (this.places == null) this.places = new byte[WaterPlan.COLUMNS];
-			this.places[WaterPlan.column(dx, dz)] = (byte) place;
+			int floor = (marks & ColumnClass.CHANNEL_FLOOR) == 0 ? 0 : FLOOR;
+			this.places[WaterPlan.column(dx, dz)] = (byte) (ColumnClass.place(marks) | floor);
 		}
 
-		BedFacts(ChunkPos pos, FluvialOverlay overlay) {
+		BedFacts(ChunkPos pos, FluvialOverlay overlay, int waterY) {
 			this.x0 = pos.getMinBlockX();
 			this.z0 = pos.getMinBlockZ();
 			this.overlay = overlay;
+			this.waterY = waterY;
 		}
 
 		/** The block of a wetted bed without exact material facts. */
@@ -425,6 +507,8 @@ public final class FluvialWaterPlacement {
 		int maxY = chunk.getMaxBuildHeight() - 1;
 		BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
 		boolean changed = false;
+		ChannelRoof roof = null;
+		boolean noise = facts != null && chunk.getPersistedStatus() == ChunkStatus.NOISE;
 		for (int column = 0; column < WaterPlan.COLUMNS; column++) {
 			boolean rill = plan.landform(column) == FluvialLandform.RILL;
 			if (!rill && !plan.hasSeal(column)) {
@@ -432,15 +516,33 @@ public final class FluvialWaterPlacement {
 			}
 			int x = plan.minBlockX() + column % WaterPlan.CHUNK_SIZE;
 			int z = plan.minBlockZ() + column / WaterPlan.CHUNK_SIZE;
+			boolean channel = plan.landform(column) == FluvialLandform.CHANNEL;
+			boolean drained = channel && !plan.hasWater(column);
+			boolean floor = channel && !drained && facts != null && facts.places != null && (facts.places[column] & BedFacts.FLOOR) != 0;
 			if (rill) {
 				changed |= FluvialRillPlacement.open(chunk, pos, x, z, plan.bed(column), plan.waterTop(column), stone);
+			} else if (noise && floor && plan.waterTop(column) > facts.waterY) {
+				int high = ChannelRoof.highest(chunk, x, z);
+				if (high > plan.waterTop(column)) {
+					if (roof == null) roof = new ChannelRoof();
+					roof.channel(chunk, pos, column, x, z, high, plan.waterTop(column), stone);
+				}
 			}
 			for (int y = Math.max(minY, plan.sealBottom(column)); y <= Math.min(maxY, plan.sealTop(column)); y++) {
-				if (chunk.getBlockState(pos.set(x, y, z)).isAir()) {
+				// Compare the settled bed, including any extra depth under ice,
+				// with the last sea block. Keep cave water below the seal.
+				BlockState state = chunk.getBlockState(pos.set(x, y, z));
+				if (state.isAir() || state.is(Blocks.WATER) && (drained || floor && y == plan.bed(column) && y <= facts.waterY)) {
 					chunk.setBlockState(pos, stone, false);
 					changed = true;
 				}
 			}
+		}
+		if (noise && (roof != null || facts.edges != 0)) {
+			changed |= ChannelRoof.banks(roof, chunk, plan, facts, facts.edges, facts.waterY, pos, stone);
+		}
+		if (noise && facts.faces != 0) {
+			changed |= ChannelRoof.closeBorder(chunk, plan, facts, facts.faces, facts.edges, facts.waterY, pos, stone);
 		}
 		for (int column = 0; column < WaterPlan.COLUMNS; column++) {
 			if (!plan.hasWater(column)) {

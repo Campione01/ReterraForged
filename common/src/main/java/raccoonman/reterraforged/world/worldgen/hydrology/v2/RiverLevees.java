@@ -76,6 +76,7 @@ public final class RiverLevees {
         // Springs define the head widths. Only ponds depend on the new swamp marks.
         RiverPools.apply(in, state, net, true, () -> lay(in, state, flow, net, surface, belt, touched, banks, rows));
         if (belt != null && RiverPieces.TYPES.on()) CourseBranches.lay(in, state, net);
+        PublicationProgress.report(in.control, PublicationProgress.Step.LEVEES, 1, 1);
         return belt;
     }
 
@@ -98,7 +99,7 @@ public final class RiverLevees {
         }
         boolean metrics = banks && Boolean.getBoolean("rtf.fluvial.memoryMetrics");
         long scratch = (metrics ? 16384L : 4096L) + 8L * net.streams.size() + 7L * cells + 80L * largest;
-        boolean split = banks && LeveeDry.needed(net);
+        boolean split = (banks || belt != null && state.epochWriteMask != null) && LeveeDry.needed(net);
         if (split) for (var s : net.streams) scratch += 96L + 8L * Math.ceilDiv(s.x.length, Long.SIZE);
         long live = banks ? LeveeMarks.bytes(state.lattice.size, surface != null) : 0;
         var lease = in.control.riverLease();
@@ -110,12 +111,15 @@ public final class RiverLevees {
             long startCpu = EvolutionMetrics.threadCpu();
             if (belt != null) BeltPlaning.swept(state, flow, net, in, run.patch, rows);
             long cpu = EvolutionMetrics.threadCpu();
+            PublicationProgress.report(in.control, PublicationProgress.Step.LEVEES, 1, 3);
             var dry = split ? LeveeDry.segments(in, state, net) : null;
             if (banks) LeveeTiles.draw(run, dry, rows);
+            PublicationProgress.report(in.control, PublicationProgress.Step.LEVEES, 2, 3);
             if (banks) run.patch.connect(run);
             if (metrics) run.gaps = net.leveeGaps = run.patch.crossings();
-            run.gaps(dry);
+            run.gaps(banks ? dry : null);
             run.patch.drain(run, surface, belt, touched);
+            if (belt != null) PlainHollows.mark(in, state, net, dry);
             if (banks) {
                 lease.allocated(PART, live);
                 live = 0;

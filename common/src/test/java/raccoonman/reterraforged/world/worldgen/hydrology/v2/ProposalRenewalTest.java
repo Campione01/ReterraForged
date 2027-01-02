@@ -55,7 +55,7 @@ public class ProposalRenewalTest {
                 assertTrue(backed());
                 bound.accept(state, topology);
                 return leaf -> leaf.site().base();
-            }, null, 16, null, ProposalRenewalTest::verifyPackedColumn);
+            }, null, 16, ProposalRenewalTest::verifyPackedColumn);
         }
 
         public boolean backed() { return store != null; }
@@ -235,7 +235,7 @@ public class ProposalRenewalTest {
         return new AdaptiveEpochInput("renewal", domain, (state, topology) -> {
             bound.accept(state, topology);
             return leaf -> leaf.site().base();
-        }, null, 16, null, ProposalRenewalTest::verifyPackedColumn);
+        }, null, 16, ProposalRenewalTest::verifyPackedColumn);
     }
 
     private static BlockFacts verifyPackedColumn(StoredForm packed, ErosionState state, SolveControl control) {

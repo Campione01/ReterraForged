@@ -86,6 +86,7 @@ public class PresetConfigScreen extends Screen {
 	private final RealisticPublication realisticPublication;
 	private final DatapackExport datapackExport;
 	private final BiomeOverviewLoader biomeOverview;
+	private final BiomeAuditView biomeCheck = new BiomeAuditView(biome -> BiomeMap.name(biome).getString());
 	private FluvialDraftSource draftSource = RealisticPreparation::draft;
 	private FluvialPreparationOptions fluvialPreparationOptions = FluvialPreparationOptions.DEFAULT;
 	private RealisticPreparation realisticPreparation;
@@ -100,10 +101,13 @@ public class PresetConfigScreen extends Screen {
 	// The Create World screen's editor state, which outlives this screen; null for a screen that owns its own (tests).
 	@Nullable
 	private final PresetEditorSession session;
+	// The editor's own, which Create World gets with the datapack; and the one it has until then.
+	private long seed, createWorldSeed;
 
 	public PresetConfigScreen(CreateWorldScreen parent) {
 		this(((DatapackApplicationBridge) parent).reterraforged$editorSession(), Util.backgroundExecutor(), (task) -> Minecraft.getInstance().execute(task));
 		this.parent = parent;
+		this.takeSeed(this.getSettings().options().seed());
 		this.edit(this.library.find(this.session.openPreset));
 	}
 
@@ -132,6 +136,7 @@ public class PresetConfigScreen extends Screen {
 		this.realisticPublication = new RealisticPublication(background, client, new DatapackPublicationTransaction(fluvialCoordinator::stateRevision,
 			() -> FluvialStartLabel.of(fluvialCoordinator.state(), fluvialCoordinator.hasResult())));
 		this.datapackExport = new DatapackExport(background, client);
+		fluvialCoordinator.holdStarts(this::writing);
 		this.biomeOverview = new BiomeOverviewLoader(BiomeOverview::read, background, client);
 		this.presetFiles = presetFiles;
 		this.session = session;
@@ -144,7 +149,7 @@ public class PresetConfigScreen extends Screen {
 			this.preview = new PreviewPanel(this, this.hydrology, this.settings);
 			this.fluvialCoordinator.setDrawnChangedListener(this.preview::drawnChanged);
 		}
-		this.layout = EditorLayout.of(this.width, this.height);
+		this.layout = this.preview.layout(this.width, this.height);
 		this.tabs = new EditorTabs(this.settings.open(), this.layout, this::openTab);
 		this.addRenderableWidget(this.tabs.bar());
 		this.addRenderableWidget(this.settings.init(this.minecraft, this.layout));
@@ -175,9 +180,20 @@ public class PresetConfigScreen extends Screen {
 		this.saveFailure = null;
 	}
 
+	/** Shows the page of the biome check, which comes back through {@link #reshow}. */
+	void checkBiomes() {
+		this.show(new BiomeAuditScreen(this, this.preview.audit(), this.biomeCheck));
+	}
+
 	/** A setting that the preview shows has been changed. */
 	void mapEdited() {
 		this.preview.changed();
+	}
+
+	/** A setting that only the computation reads has been changed. */
+	void computationEdited() {
+		if (this.preview == null) this.hydrology.updateDraft();
+		else this.preview.computationChanged();
 	}
 
 	/** The open tab has a map of the biome mods now, or none any more. {@code arrived}: the mods had not been read before. */
@@ -213,6 +229,20 @@ public class PresetConfigScreen extends Screen {
 		return PresetListPage.freeName(name, taken -> PresetListPage.isTaken(taken, presets));
 	}
 
+	/**
+	 * Opens the editor on the seed of Create World. As long as that has not changed, the editor goes on with the seed it was left with, for
+	 * which a computed result may be waiting.
+	 */
+	void takeSeed(long createWorldSeed) {
+		var unapplied = this.session == null ? null : this.session.unappliedSeed;
+		this.createWorldSeed = createWorldSeed;
+		this.seed = unapplied != null && unapplied.createWorld() == createWorldSeed ? unapplied.editor() : createWorldSeed;
+	}
+
+	private void rememberSeed() {
+		if (this.session != null) this.session.unappliedSeed = this.seed == this.createWorldSeed ? null : new PresetEditorSession.UnappliedSeed(this.seed, this.createWorldSeed);
+	}
+
 	/** The next editor opens with the preset this one has open. */
 	void rememberPreset() {
 		if (this.session != null && this.edited != null) this.session.openPreset = this.presetKey();
@@ -231,12 +261,14 @@ public class PresetConfigScreen extends Screen {
 
 	/** The player has clicked a preset of the list. */
 	void choose(PresetEntry preset) {
-		if (preset == this.editedEntry()) return;
+		if (preset == this.editedEntry() || this.locked()) return;
 		this.leave(PresetExitGuard.Exit.SWITCH, () -> this.edit(preset));
 	}
 
 	/** A setting has been changed. With the first change the copy of a shipped preset takes its place in the list. */
 	void presetEdited() {
+		// World and computation settings can change without asking the map for a new picture.
+		if (this.preview != null) this.preview.audit().invalidate();
 		if (this.listed == null || !this.listed.isBuiltin()) return;
 		PresetEntry entry = this.editedEntry();
 		if (entry == this.listed) return;
@@ -280,11 +312,13 @@ public class PresetConfigScreen extends Screen {
 		}
 		this.clearFailures();
 		this.rememberPreset();
+		this.rememberSeed();
 		if (this.estimateSession != null) {
 			this.estimateSession.close();
 		}
 		if (!this.resourcesClosed) {
 			this.resourcesClosed = true;
+			this.fluvialCoordinator.holdStarts(() -> false);
 			this.settings.close();
 			if (this.preview != null) {
 				this.fluvialCoordinator.setDrawnChangedListener(null);
@@ -305,12 +339,28 @@ public class PresetConfigScreen extends Screen {
 	}
 
 	void donePressed() {
+		if (this.locked()) return;
 		this.clearFailures();
 		PresetEntry entry = this.editedEntry();
-		if (entry == null || this.done(entry)) this.commitAndClose(entry, entry == null ? null : entry.getPreset());
+		if (entry == null) {
+			this.commitAndClose(null, null);
+			return;
+		}
+		this.done(entry);
+		// Before the next frame, as a second click can come first.
+		if (this.footer != null && this.locked()) {
+			this.lockControls(true);
+			this.footer.update(true);
+		}
 	}
 
-	// Done saves the preset it applied or published without asking. A failed save keeps the editor open under the reason: Done tries
+	private void lockControls(boolean locked) {
+		this.tabs.setLocked(locked);
+		this.settings.update(locked);
+		this.preview.setLocked(locked);
+	}
+
+	// Done saves the preset it published without asking. A failed save keeps the editor open under the reason: Done tries
 	// again, and Cancel asks whether to leave without saving.
 	void commitAndClose(@Nullable PresetEntry entry, @Nullable Preset preset) {
 		if (this.writing()) {
@@ -380,10 +430,9 @@ public class PresetConfigScreen extends Screen {
 		return failure instanceof AccessDeniedException ? Component.translatable(RTFTranslationKeys.GUI_PRESET_SAVE_READ_ONLY) : Component.literal(reason(failure));
 	}
 
-	// A legacy Done whose datapack could not be written or applied: the editor stays open and nothing is saved.
-	void reportApplyFailure(PresetEntry entry, Exception failure) {
-		RTFCommon.LOGGER.error("Failed to apply preset {}", entry.getName().getString(), failure);
-		Toasts.notify(RTFTranslationKeys.GUI_PRESET_APPLY_FAILED, Component.literal(entry.getName().getString() + ": " + reason(failure)), SystemToastId.PACK_LOAD_FAILURE,
+	// The datapack of a preset without computed rivers could not be written or applied: the editor stays open and nothing is saved.
+	private static void reportApplyFailure(PresetEntry entry, String reason) {
+		Toasts.notify(RTFTranslationKeys.GUI_PRESET_APPLY_FAILED, Component.literal(entry.getName().getString() + ": " + reason), SystemToastId.PACK_LOAD_FAILURE,
 			StatusTone.FAILED);
 	}
 
@@ -421,6 +470,10 @@ public class PresetConfigScreen extends Screen {
 	}
 
 	/** What the biome settings show of the mods. */
+	PreviewPanel preview() {
+		return this.preview;
+	}
+
 	BiomeOverviewLoader biomeOverview() {
 		return this.biomeOverview;
 	}
@@ -438,17 +491,15 @@ public class PresetConfigScreen extends Screen {
 		this.fluvialCoordinator.tick();
 		this.tickEstimate();
 		boolean locked = this.locked();
-		this.tabs.setLocked(locked);
-		this.settings.update(locked);
-		this.preview.setLocked(locked);
-		this.preview.beginRenderPass();
+		this.lockControls(locked);
+		this.preview.beginRenderPass(mouseX, mouseY);
 		this.footer.update(locked);
 		Component message = this.publicationStatus();
 		var status = message == null ? null : PublicationStatusLine.fit(this.layout, message.getString(), this.font::width,
 			RealisticRefusalScreen.locale(this.minecraft.getLanguageManager().getSelected()));
 		this.settings.endAt(status == null ? this.height : status.listBottom());
 		super.render(guiGraphics, mouseX, mouseY, partialTicks);
-		this.preview.renderInfo(guiGraphics, this.font, mouseX, mouseY);
+		this.preview.renderAround(guiGraphics, this.font, mouseX, mouseY);
 		RenderSystem.enableBlend();
 		guiGraphics.blit(Screen.FOOTER_SEPARATOR, 0, this.layout.footerY(), 0.0F, 0.0F, this.width, 2, 32, 2);
 		RenderSystem.disableBlend();
@@ -524,7 +575,7 @@ public class PresetConfigScreen extends Screen {
 		java.util.Objects.requireNonNull(options);
 		if (this.session == null) this.fluvialPreparationOptions = options;
 		else this.session.preparationOptions = options;
-		if (this.edited != null) this.hydrology.updateDraft();
+		if (this.edited != null) this.computationEdited();
 	}
 
 	@Nullable
@@ -533,52 +584,38 @@ public class PresetConfigScreen extends Screen {
 		return draft == null ? null : draft.withTimeBudgetSeconds(this.fluvialPreparationOptions().timeBudgetSeconds());
 	}
 
-	/** Done of the editor: whether the screen closes now. REALISTIC presets publish and close the screen themselves. */
-	public boolean done(PresetEntry preset) {
-		return DoneRouting.done(preset.getPreset(), () -> this.applyPreset(preset), failure -> this.reportApplyFailure(preset, failure), () -> {
-			this.publishRealistic(preset);
-			return false;
+	/** Done of the editor: publishes the preset as it is now. The publication saves it and closes the screen once Create World has loaded the datapack. */
+	void done(PresetEntry entry) {
+		Preset frozen = entry.getPreset().copy();
+		long seed = this.seed();
+		// Without computed rivers any seed will do. One that was not changed here stays in Create World as the player wrote it, or left it empty.
+		DoneRouting.done(frozen, () -> this.publication().publishPreset(this.publicationHost(entry, frozen), seed == this.createWorldSeed ? null : seed), () -> {
+			this.publication().publish(this.publicationHost(entry, frozen), this.fluvialCoordinator.readyResult(this.fluvialDraft(frozen, seed)), seed);
 		});
 	}
 
-	private void publishRealistic(PresetEntry entry) {
-		long seed = this.getSettings().options().seed();
-		Preset frozen = entry.getPreset().copy();
-		PublicationHost host = new PublicationHost(entry, frozen, entry.getName().getString(), this.getSettings().worldgenLoadContext());
-		this.publication().publish(host, this.fluvialCoordinator.readyResult(this.fluvialDraft(frozen, seed)), seed);
+	RealisticPublication.Host publicationHost(PresetEntry entry, Preset frozen) {
+		return new PublicationHost(entry, frozen, entry.getName().getString(), this.getSettings().worldgenLoadContext());
 	}
 
-	// The editor's random seed reaches Create World's seed box too, so the world is made with the seed the previews show.
-	public void setSeed(long seed) {
+	/** The seed that the previews show and the computation takes. Create World gets it only once it has loaded the datapack of Done. */
+	void setSeed(long seed) {
+		this.seed = seed;
+	}
+
+	/** Create World has loaded the datapack: the world is made with the seed the previews show. */
+	void applySeed(long seed) {
+		this.writeCreateWorldSeed(seed);
+		this.createWorldSeed = seed;
+		this.seed = seed;
+	}
+
+	void writeCreateWorldSeed(long seed) {
 		writePublishedSeed(this.parent.getUiState(), this.parent.children(), seed);
 	}
-	
+
 	public WorldCreationContext getSettings() {
 		return this.parent.getUiState().getSettings();
-	}
-
-	public void applyPreset(PresetEntry preset) throws IOException {		
-		Pair<Path, PackRepository> path = this.parent.getDataPackSelectionSettings(this.parent.getUiState().getSettings().dataConfiguration());
-		Path exportPath = path.getFirst().resolve("reterraforged-preset.zip");
-		this.exportAsDatapack(exportPath, preset);
-		PackRepository repository = path.getSecond();
-		RealisticPublication.PackSelection packs = packs(repository);
-		packs.reload();
-		boolean selectedBefore = packs.selectWritten("file/" + exportPath.getFileName());
-		DatapackApplicationBridge bridge = (DatapackApplicationBridge) this.parent;
-		bridge.reterraforged$setDatapackApplicationListener(this::legacyApplied);
-		try {
-			if (selectedBefore) {
-				bridge.reterraforged$reloadSelectedDataPacks(repository, (data) -> {
-				});
-			} else {
-				this.parent.tryApplyNewDataPacks(repository, false, (data) -> {
-				});
-			}
-		} catch (RuntimeException failure) {
-			bridge.reterraforged$clearDatapackApplicationListener();
-			throw failure;
-		}
 	}
 
 	private static RealisticPublication.PackSelection packs(PackRepository repository) {
@@ -603,19 +640,6 @@ public class PresetConfigScreen extends Screen {
 				repository.setSelected(ids);
 			}
 		};
-	}
-
-	// Create World shows itself once it has applied the packs of a legacy Done, after Done has tried to save; a save that failed
-	// brings the editor back over it, with the reason, so Done can try again.
-	void legacyApplied(@Nullable Throwable failure) {
-		if (failure == null && this.saveFailure != null && !this.resourcesClosed && (this.minecraft == null || this.minecraft.screen != this)) {
-			this.reshow();
-		}
-	}
-	
-	// applyPreset: the datapack written now, on the client thread, before Create World applies it.
-	public void exportAsDatapack(Path outputPath, PresetEntry presetEntry) throws IOException {
-		this.datapackWriter(outputPath, presetEntry).write();
 	}
 
 	/**
@@ -671,7 +695,7 @@ public class PresetConfigScreen extends Screen {
 	}
 
 	long seed() {
-		return this.getSettings().options().seed();
+		return this.seed;
 	}
 
 	// The zip is built under a staged name and installed in one step, so a failure leaves the previous datapack in place.
@@ -784,14 +808,17 @@ public class PresetConfigScreen extends Screen {
 
 		@Override
 		public void writeSeed(long seed) {
-			CreateWorldScreen parent = PresetConfigScreen.this.parent;
-			writePublishedSeed(parent.getUiState(), parent.children(), seed);
+			PresetConfigScreen.this.applySeed(seed);
 		}
 
 		@Override
 		public void showFailure(String message, boolean notReady) {
 			if (PresetConfigScreen.this.minecraft.screen != PresetConfigScreen.this) {
 				PresetConfigScreen.this.minecraft.setScreen(PresetConfigScreen.this);
+			}
+			if (this.preset.rivers().hydrologyMode != HydrologyMode.REALISTIC) {
+				reportApplyFailure(this.entry, message);
+				return;
 			}
 			Component description = PresetConfigScreen.this.realisticPublication.transaction().status();
 			Toasts.notify(RTFTranslationKeys.GUI_DATAPACK_PUBLICATION_FAILED, description, SystemToastId.PACK_LOAD_FAILURE, StatusTone.FAILED);

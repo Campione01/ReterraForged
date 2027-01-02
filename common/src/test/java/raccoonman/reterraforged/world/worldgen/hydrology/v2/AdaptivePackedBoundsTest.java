@@ -9,7 +9,6 @@ class AdaptivePackedBoundsTest {
     @Test void emptySurveyIsChargedUntilNormalized() {
         var empty = new LakeShoreRefinement(List.of());
         assertEquals(64, LakeShoreRefinement.actualShoreBytes(empty));
-        assertEquals(64, LakeShoreRefinement.aprioriShoreBytes(0, 1));
         assertEquals(0, LakeShoreRefinement.actualShoreBytes(null));
         assertSame(AdaptiveFacts.EMPTY, AdaptiveFacts.of(empty, List.of(), null));
     }

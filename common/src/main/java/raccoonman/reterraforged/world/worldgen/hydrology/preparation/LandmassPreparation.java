@@ -85,6 +85,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.HydrologySolver;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.FlowRouting;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.HeapRegions;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.NetworkWorkspace;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.PublicationProgress;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RunoffProfile;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverTable;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.SolveControl;
@@ -1200,6 +1201,10 @@ public final class LandmassPreparation {
 					solved = detailed.result;
 					if (detailed.solve != null) previewRouting = detailed.solve.routing;
 				}
+				PublicationProgress.report(run.control, PublicationProgress.Step.RILLS, 1, 1);
+				if (prepared.input().read.glaciers && !solved.empty) {
+					solved = GlacierTerrain.finish(context, prepared.input(), sampled, solved, rills);
+				}
 			}
 			heap.releaseHeights();
 			run.control.finishSolve();
@@ -1746,7 +1751,7 @@ public final class LandmassPreparation {
 		private long stagedOutput;
 
 		BlockCompositionAssembly.Lease readerLease(StoredForm form) {
-			if (this.heights != null) this.heights.report("PRE_SHORE");
+			if (this.heights != null) this.heights.report("PRE_DELTAS");
 			return pinReader(form);
 		}
 
@@ -2960,7 +2965,7 @@ public final class LandmassPreparation {
 
 		/**
 		 * At the start others can have been in the way, or garbage that no collection had shown yet. The sampling can take minutes, so the pool is
-		 * asked for once more behind it. That is the last use: the census fills the pages, and hardly anything behind the shore reads them.
+		 * asked for once more behind it. That is the last use: the census fills the pages, and hardly anything behind the joins reads them.
 		 */
 		boolean planPagesAgain() {
 			if (this.surveyPeak == 0L || this.heights != null) return false;

@@ -15,7 +15,10 @@ class ReaderDerived {
 
     static ReaderDerived of(FluvialReader r, double[] key, BendRuns runs, int[] starts, double[] levels,
                             double[] correction, double[] first, double[] last) {
-        if (r.rp.riffleFronts && r.v.table != null) return new WithFronts(r, key, runs, starts, levels, correction, first, last);
+        if (r.rp.riffleFronts && r.v.table != null) {
+            return r.rp.softWaters ? new WithFolds(r, key, runs, starts, levels, correction, first, last)
+                : new WithFronts(r, key, runs, starts, levels, correction, first, last);
+        }
         if (r.rp.poolLips && r.v.table != null) return new WithPoolLips(r, key, runs, starts, levels, correction, first, last);
         if (r.rp.lakeEnds && r.v.table != null) return new WithLakes(r, key, runs, starts, levels, correction, first, last);
         return r.v.table == null ? new ReaderDerived(r, key, runs, starts, levels, correction, first, last)
@@ -51,13 +54,51 @@ class ReaderDerived {
 
     byte[] fronts() { return null; }
 
-    private static final class WithFronts extends WithPoolLips {
+    byte[] folds() { return null; }
+    int[] joinEnds() { return null; }
+    /** Per row of the table where a river has a bed of its own, see {@link BedReach}. Null without soft waters or a table. */
+    byte[] bedReach() { return null; }
+    BrookJogs jogs() { return null; }
+    long[] outletContacts() { return null; }
+
+    static void markStream(FluvialReader r, int s, byte[] fronts, byte[] folds) {
+        StepFront.build(r, s, fronts);
+        if (r.rp.lakeEnds) OutletRapid.keepProjection(r, s, fronts);
+        BedTurn.mark(r.v, r.arcAt, s, fronts, folds);
+        RapidRocks.mark(r, s, fronts);
+    }
+
+    private static final class WithFolds extends WithFronts {
+        private final byte[] folds;
+        private final long[] contacts;
+
+        WithFolds(FluvialReader r, double[] key, BendRuns runs, int[] starts, double[] levels,
+                  double[] correction, double[] first, double[] last) {
+            super(r, key, runs, starts, levels, correction, first, last);
+            folds = new byte[r.v.x.length];
+            for (int s = 0; s < r.v.streamCount; s++) {
+                // The fold strength needs geometry alone. Its pins must follow the final steps.
+                if (r.pending != null && r.pending[s] != null) BedTurn.mark(r.v, r.arcAt, s, null, folds);
+                else markStream(r, s, fronts(), folds);
+            }
+            contacts = OutletRapid.contacts(r, fronts());
+        }
+
+        @Override byte[] folds() { return folds; }
+        @Override long[] outletContacts() { return contacts; }
+        @Override long bytes() {
+            return super.bytes() + BedTurn.foldBytes(folds.length)
+                + (contacts == null ? 8L : OutletRapid.contactBytes(folds.length));
+        }
+    }
+
+    private static class WithFronts extends WithPoolLips {
         private final byte[] fronts;
 
         WithFronts(FluvialReader r, double[] key, BendRuns runs, int[] starts, double[] levels,
                    double[] correction, double[] first, double[] last) {
             super(r, key, runs, starts, levels, correction, first, last);
-            fronts = RiffleFront.build(r.v, r.arcAt);
+            fronts = RiffleFront.build(r);
         }
 
         @Override byte[] fronts() { return fronts; }
@@ -93,15 +134,32 @@ class ReaderDerived {
     }
 
     private static class WithBanks extends ReaderDerived {
-        private final byte[] extremes;
+        private final byte[] extremes, bedReach;
+        private final int[] joinEnds;
+        private final BrookJogs jogs;
 
         WithBanks(FluvialReader r, double[] key, BendRuns runs, int[] starts, double[] levels,
                   double[] correction, double[] first, double[] last) {
             super(r, key, runs, starts, levels, correction, first, last);
             extremes = RiverSection.bankExtremes(r.v, r.arcAt, r.rp.shortRims);
+            joinEnds = r.rp.softWaters ? RiverJoin.ends(r.v) : null;
+            bedReach = r.rp.softWaters ? BedReach.build(r, joinEnds) : null;
+            jogs = r.rp.softWaters ? BrookJogs.of(r) : null;
         }
 
         @Override byte[] bankExtremes() { return extremes; }
+        @Override int[] joinEnds() { return joinEnds; }
+        @Override byte[] bedReach() { return bedReach; }
+        @Override BrookJogs jogs() { return jogs; }
+
+        @Override long bytes() {
+            return super.bytes() + (bedReach == null ? 0 : softBytes(joinEnds.length / 2, bedReach.length, streamAt.length));
+        }
+    }
+
+    /** What a river table with soft waters adds: the ends of its joins, the reach of its beds and the jogs of its brooks. */
+    static long softBytes(int streams, int rows, int vertices) {
+        return RiverJoin.bytes(streams) + BedReach.bytes(rows) + BrookJogs.bytes(rows, vertices);
     }
 
     static long bankBytes(boolean table, int vertices) {

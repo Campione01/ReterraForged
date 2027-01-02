@@ -1,5 +1,8 @@
 package raccoonman.reterraforged.world.worldgen.hydrology.v2;
 
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
+import java.nio.ByteOrder;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
@@ -17,6 +20,11 @@ import java.util.function.IntUnaryOperator;
  * An absent tile means: no owned node in it, correction zero, no water.
  */
 public final class StoredForm {
+    /** Placement rules of a finished solve, independent of the raster layout version. */
+    public static final int WATERFALLS_PRODUCER = 35;
+    public static final int ICE_SHORE_PRODUCER = 36;
+    public static final int CURRENT_PRODUCER = ICE_SHORE_PRODUCER;
+
     /** Nodes per tile edge (interior). */
     public static final int TILE = 128;
     /** Apron below and above the interior: the cubic B-spline reads nodes floor(u) - 1 .. floor(u) + 2, the water-distance
@@ -98,6 +106,7 @@ public final class StoredForm {
     public static final int ENTRENCHED = 128;
     // Derived support bit for a nonzero belt adjustment among the 16 nodes.
     static final int SUPPORT_BELT = 8;
+    private static final VarHandle WORDS = MethodHandles.byteArrayViewVarHandle(long[].class, ByteOrder.nativeOrder());
     /** Revision 5b: alluvium raster quantum in blocks (unsigned 8 bit: 0 .. 63.75). */
     public static final double ALLUVIUM_QUANTUM = 0.25;
 
@@ -185,6 +194,7 @@ public final class StoredForm {
             marked.headHollows |= marked.valleySides && RiverPieces.headHollows();
             marked.looseBanks |= marked.valleySides && RiverPieces.looseBanks();
             marked.variedBars |= RiverPieces.MIDDLE_BARS.on();
+            marked.softWaters |= RiverPieces.softWaters();
             marked.bayGrass |= marked.riverPlants && marked.lakeEnds && RiverPieces.BAY_GRASS.on();
             return new Header(version, originX, originZ, spacing, width, height, seaLevel, marked, terraceDrainage, drainageJoins);
         }
@@ -200,32 +210,30 @@ public final class StoredForm {
         return supportOr(r, null);
     }
 
+    // Every cold tile pays for this, so it takes eight nodes at a time.
     private static byte[] supportOr(byte[] r, short[] belt) {
-        byte[] rows = new byte[EDGE * EDGE];
-        if (r != null) {
-            for (int b = 0; b < EDGE; b++) {
-                for (int a = 0; a + 3 < EDGE; a++) {
-                    int e = b * EDGE + a;
-                    rows[e] = (byte) (r[e] | r[e + 1] | r[e + 2] | r[e + 3]);
-                }
-            }
-        }
-        if (belt != null) {
-            for (int b = 0; b < EDGE; b++) {
-                for (int a = 0; a + 3 < EDGE; a++) {
-                    int e = b * EDGE + a;
-                    if ((belt[e] | belt[e + 1] | belt[e + 2] | belt[e + 3]) != 0) rows[e] |= SUPPORT_BELT;
-                }
-            }
-        }
         byte[] out = new byte[EDGE * EDGE];
-        for (int b = 0; b + 3 < EDGE; b++) {
-            for (int a = 0; a + 3 < EDGE; a++) {
-                int e = b * EDGE + a;
-                out[e] = (byte) (rows[e] | rows[e + EDGE] | rows[e + 2 * EDGE] | rows[e + 3 * EDGE]);
-            }
+        if (r != null) System.arraycopy(r, 0, out, 0, out.length);
+        if (belt != null) {
+            for (int e = 0; e < out.length; e++) if (belt[e] != 0) out[e] |= SUPPORT_BELT;
         }
+        // Each node with the next, then the pairs two apart: first along the rows, then down the columns.
+        orAhead(out, 1);
+        orAhead(out, 2);
+        orAhead(out, EDGE);
+        orAhead(out, 2 * EDGE);
+        for (int e = EDGE - 3; e < out.length; e += EDGE) out[e] = out[e + 1] = out[e + 2] = 0;
+        Arrays.fill(out, (EDGE - 3) * EDGE, out.length, (byte) 0);
         return out;
+    }
+
+    // Reads only nodes that this step has not written yet.
+    private static void orAhead(byte[] nodes, int ahead) {
+        int e = 0;
+        for (; e + ahead + Long.BYTES <= nodes.length; e += Long.BYTES) {
+            WORDS.set(nodes, e, (long) WORDS.get(nodes, e) | (long) WORDS.get(nodes, e + ahead));
+        }
+        for (; e + ahead < nodes.length; e++) nodes[e] |= nodes[e + ahead];
     }
 
     /** One tile. dz and flags are always present; zFinal only where the tile or its apron has floor or lake nodes; lake only
@@ -370,6 +378,9 @@ public final class StoredForm {
         this.adaptiveFacts = Objects.requireNonNull(adaptiveFacts, "adaptive facts").forSurface(header.read);
         this.adaptiveFacts.requireCompatible(header, vectors);
         if (header.read.riverDeltas != (vectors.deltas != null)) throw new IllegalArgumentException("river deltas without their columns or their mark");
+        if (!header.read.softWaters && (vectors.fans != null || vectors.tapers != null)) {
+            throw new IllegalArgumentException("mouth features without soft waters");
+        }
         if (header.read.deltaMouths != (vectors.deltas != null && vectors.deltas.mouths() != null)) {
             throw new IllegalArgumentException("mouths of river deltas without their places or their mark");
         }

@@ -233,7 +233,7 @@ final class PreparationProgressTracker {
 		if (this.full.retryFraction() >= 0 && stage != Stage.MANIFEST && stage != Stage.READY) {
 			emitFull(Stage.RECALCULATING, this.full.retryFraction(), elapsed);
 		} else {
-			emitFull(stage, this.full.stageFraction(stage, fraction, elapsed), elapsed);
+			emitFull(stage, this.full.stageFraction(stage, fraction), elapsed);
 		}
 	}
 

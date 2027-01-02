@@ -22,6 +22,7 @@ import java.util.function.IntFunction;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import raccoonman.reterraforged.data.worldgen.preset.settings.fluvial.FluvialWorldPolicy;
@@ -168,7 +169,7 @@ class SealedLandmassStoreTest {
 			var old = drawnRiver();
 			old.header.read.poolLips = producer >= pools;
 			old.header.read.bayGrass = old.header.read.shortRims = producer == plan;
-			old.header.read.headHollows = old.header.read.looseBanks = old.header.read.variedBars = false;
+			old.header.read.headHollows = old.header.read.looseBanks = old.header.read.variedBars = old.header.read.softWaters = false;
 			var details = StoreLandmasses.details(earlier.size(), old);
 			var files = OlderBuildFiles.write(directory, identities.apply(producer).repository(), details.domainId(), input, old, producer);
 			var entry = OlderBuildFiles.explore(directory, store.world().identityKey(), details.domainId(), files, details.nodeBudget(),
@@ -197,7 +198,7 @@ class SealedLandmassStoreTest {
 				assertEquals(producer == plan, reader.header().read.bayGrass);
 				assertEquals(producer == plan, reader.header().read.shortRims);
 				assertFalse(reader.header().read.headHollows || reader.header().read.looseBanks || reader.header().read.riffleFronts);
-				assertFalse(reader.header().read.variedBars);
+				assertFalse(reader.header().read.variedBars || reader.header().read.softWaters);
 				if (producer == pools) assertPoolBanks(reader);
 			}
 			if (producer != founding) {
@@ -210,8 +211,9 @@ class SealedLandmassStoreTest {
 		try (var current = reopened.open(added, 4)) {
 			var marks = current.island().reader().header().read;
 			assertTrue(marks.poolLips && marks.bayGrass && marks.shortRims);
-			assertTrue(marks.headHollows && marks.looseBanks && marks.variedBars);
-			assertEquals(StoredFormFiles.OPEN_MOUTHS_PROD_ALGORITHM_VERSION, added.storedForm().prodAlgorithmVersion());
+			assertTrue(marks.headHollows && marks.looseBanks && marks.variedBars && marks.softWaters);
+			assertFalse(marks.waterfalls || marks.tallFalls || marks.glaciers);
+			assertEquals(StoredFormFiles.ICE_SHORE_PROD_ALGORITHM_VERSION, added.storedForm().prodAlgorithmVersion());
 			assertEquals(StoredFormFiles.PROD_ALGORITHM_VERSION, added.storedForm().prodAlgorithmVersion());
 		}
 		assertArrayEquals(record, reopened.world().serialize());
@@ -223,7 +225,7 @@ class SealedLandmassStoreTest {
 		var release = drawnRiver();
 		release.header.read.poolLips = true;
 		release.header.read.bayGrass = release.header.read.shortRims = false;
-		release.header.read.headHollows = release.header.read.looseBanks = release.header.read.variedBars = false;
+		release.header.read.headHollows = release.header.read.looseBanks = release.header.read.variedBars = release.header.read.softWaters = false;
 		try (var original = new FluvialReader(release)) {
 			var before = new BlockSample();
 			var after = new BlockSample();
@@ -390,6 +392,112 @@ class SealedLandmassStoreTest {
 		ByteBuffer.wrap(older).putInt(producerOffset(older) + Integer.BYTES, producer);
 		FineOnlyStoreTest.rehash(older);
 		return older;
+	}
+
+	@ParameterizedTest
+	@EnumSource(value = LandmassStore.Step.class, names = { "BEGIN", "VERIFIED", "ENTRY_PARTIAL", "ENTRY_STAGED", "ENTRY_RENAMED", "PUBLISHED" })
+	void restartingASealedRefusalCompletesExactlyThePublishedIntent(LandmassStore.Step stop) throws Exception {
+		var identity = transport(FluvialWorldPolicy.FOLLOWS_EXPLORATION);
+		var record = LandmassStore.createSealed(this.root, REPOSITORY, StoreLandmasses.NODE_BUDGET, new WorldRecord.Seal(identity, BINDING)).finish();
+		var store = LandmassStore.openSealed(this.root, REPOSITORY, DOMAIN, identity, ignored -> {});
+		String id = StoreLandmasses.domainId(1);
+		var expected = refusal(record, id);
+		store.probe((step, domain) -> {
+			if (step == stop) throw new CancellationException(step.name());
+		});
+		var failure = assertThrows(CancellationException.class, () -> store.commitRefusal(id, expected.nodeBudget(), expected.coarseLand(),
+			new PreparedLandmass.Refusal(expected.refusalKind(), false, expected.refusalDetail())));
+		assertEquals(stop.name(), failure.getMessage());
+		Path pending = PendingLandmassCommit.path(store.directory(), id);
+		boolean durable = stop != LandmassStore.Step.BEGIN;
+		assertEquals(durable, Files.exists(pending));
+		var restarted = LandmassStore.openSealed(this.root, REPOSITORY, DOMAIN, identity, ignored -> {});
+		assertFalse(Files.exists(pending));
+		assertEquals(durable ? LandmassStore.State.COMMITTED : LandmassStore.State.ABSENT, restarted.lookup(id).state());
+		assertEquals(durable ? expected : null, restarted.lookup(id).entry());
+		assertEquals(durable ? LandmassCommitReceipt.of(expected, List.of()) : null,
+			LandmassCommitReceipt.read(store.directory(), id, record.identityKey()));
+	}
+
+	@Test
+	void aRefusedReceiptWriteKeepsTheIntentUntilTheDiskAcceptsIt() throws Exception {
+		var identity = transport(FluvialWorldPolicy.FOLLOWS_EXPLORATION);
+		var record = LandmassStore.createSealed(this.root, REPOSITORY, StoreLandmasses.NODE_BUDGET, new WorldRecord.Seal(identity, BINDING)).finish();
+		var store = LandmassStore.openSealed(this.root, REPOSITORY, DOMAIN, identity, ignored -> {});
+		String id = StoreLandmasses.domainId(2);
+		Path receipt = LandmassCommitReceipt.path(store.directory(), id);
+		store.probe((step, domain) -> {
+			if (step == LandmassStore.Step.ENTRY_RENAMED) {
+				try {
+					Files.createDirectories(receipt);
+				} catch (IOException failure) {
+					throw new AssertionError(failure);
+				}
+			}
+		});
+		assertThrows(IOException.class, () -> store.commitRefusal(id, StoreLandmasses.NODE_BUDGET, CoarseLand.of(256, new long[] { 0 }),
+			new PreparedLandmass.Refusal("TOO_LARGE", false, "over budget")));
+		var journal = PendingLandmassCommit.path(store.directory(), id);
+		var entry = LandmassEntry.parse(Files.readAllBytes(store.directory().resolve(LandmassEntry.fileName(id))), id);
+		assertEquals("TOO_LARGE", entry.refusalKind());
+		assertThrows(FluvialOverlayUnavailableException.class, () -> LandmassStore.openSealed(this.root, REPOSITORY, DOMAIN, identity, ignored -> {}));
+		assertTrue(Files.exists(journal));
+		Files.move(receipt, this.root.resolve("obstacle"));
+		var reopened = LandmassStore.openSealed(this.root, REPOSITORY, DOMAIN, identity, ignored -> {});
+		assertEquals(entry, reopened.lookup(id).entry());
+		assertEquals(LandmassCommitReceipt.of(entry, List.of()), LandmassCommitReceipt.read(store.directory(), id, record.identityKey()));
+		assertFalse(Files.exists(journal));
+	}
+
+	@Test
+	void olderRefusalsProveTheirOwnEmptyCoverageOnce() throws Exception {
+		var identity = transport(FluvialWorldPolicy.FOLLOWS_EXPLORATION);
+		var record = LandmassStore.createSealed(this.root, REPOSITORY, StoreLandmasses.NODE_BUDGET, new WorldRecord.Seal(identity, BINDING)).finish();
+		Path directory = LandmassStore.directory(this.root);
+		var entries = List.of(refusal(record, StoreLandmasses.domainId(1)), refusal(record, StoreLandmasses.domainId(2)));
+		for (var entry : entries) Files.write(directory.resolve(entry.fileName()), entry.serialize());
+		var messages = new ArrayList<String>();
+		var store = LandmassStore.openSealed(this.root, REPOSITORY, DOMAIN, identity, messages::add);
+		assertEquals(1, messages.size());
+		assertTrue(messages.getFirst().contains("2 REALISTIC landmass refusals"));
+		for (var entry : entries) {
+			assertEquals(entry, store.lookup(entry.domainId()).entry());
+			assertArrayEquals(entry.serialize(), Files.readAllBytes(directory.resolve(entry.fileName())));
+			assertEquals(LandmassCommitReceipt.of(entry, List.of()), LandmassCommitReceipt.read(directory, entry.domainId(), record.identityKey()));
+		}
+		LandmassStore.openSealed(this.root, REPOSITORY, DOMAIN, identity, messages::add);
+		assertEquals(1, messages.size());
+	}
+
+	@Test
+	void aRefusalIntentCannotAddCoverageOrChangeAnUnsealedStore() throws Exception {
+		var record = LandmassStore.create(this.root, REPOSITORY, StoreLandmasses.NODE_BUDGET).finish();
+		var store = LandmassStore.open(this.root, REPOSITORY, ignored -> {});
+		var entry = refusal(record, StoreLandmasses.domainId(1));
+		var region = GeodesicCheckpointProcess.regions(REPOSITORY.seed(), DOMAIN).a();
+		try (var index = store.geometryStore(DOMAIN, () -> Long.MAX_VALUE)) { index.publish(region); }
+		var proof = EnvelopeRef.of(ArtifactStreams.verify(store.directory().resolve(region.key().fileName()), region.key(),
+			HydrologyArtifactCodecs.production(), LandmassStore.LIMITS));
+		assertThrows(IllegalArgumentException.class, () -> new PendingLandmassCommit(entry, List.of(proof)));
+		new PendingLandmassCommit(entry, List.of()).publish(store.directory());
+		assertThrows(FluvialOverlayUnavailableException.class, () -> LandmassStore.open(this.root, REPOSITORY, ignored -> {}));
+		assertFalse(Files.exists(store.directory().resolve(entry.fileName())));
+	}
+
+	@Test
+	void aReadyEntryWithoutAReceiptOrJournalStillFails() throws Exception {
+		var identity = transport(FluvialWorldPolicy.FOLLOWS_EXPLORATION);
+		LandmassStore.createSealed(this.root, REPOSITORY, StoreLandmasses.NODE_BUDGET, new WorldRecord.Seal(identity, BINDING)).finish();
+		var store = LandmassStore.openSealed(this.root, REPOSITORY, DOMAIN, identity, ignored -> {});
+		var region = GeodesicCheckpointProcess.regions(REPOSITORY.seed(), DOMAIN).a();
+		try (var index = store.geometryStore(DOMAIN, () -> Long.MAX_VALUE)) { index.publish(region); }
+		var entry = store.commit(StoreLandmasses.solve(0, 0), List.of(region.key()), HydrologyParallelism.direct(), () -> false).entry();
+		Path receipt = LandmassCommitReceipt.path(store.directory(), entry.domainId());
+		Files.move(receipt, this.root.resolve("withheld"));
+		var failure = assertThrows(FluvialOverlayUnavailableException.class,
+			() -> LandmassStore.openSealed(this.root, REPOSITORY, DOMAIN, identity, ignored -> {}));
+		assertEquals(Reason.CORRUPT, failure.reason());
+		assertFalse(Files.exists(receipt));
 	}
 
 	@Test

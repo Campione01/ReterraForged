@@ -40,7 +40,7 @@ class PresetTranslationCoverageTest {
 	// Love's list of buttons that act on the list or are values, not preset settings, so they carry no help.
 	private static final Set<String> NOT_SETTINGS = Set.of("GUI_BUTTON_TRUE", "GUI_BUTTON_FALSE", "GUI_BUTTON_CREATE", "GUI_BUTTON_COPY", "GUI_BUTTON_RENAME", "GUI_BUTTON_DELETE",
 		"GUI_BUTTON_OPEN_PRESET_FOLDER", "GUI_BUTTON_OPEN_EXPORT_FOLDER", "GUI_BUTTON_EXPORT_AS_DATAPACK", "GUI_BUTTON_EXPORT_SUCCESS",
-		"GUI_BUTTON_EXPORT_PROGRESS", "GUI_BUTTON_VIEW_2D", "GUI_BUTTON_VIEW_3D");
+		"GUI_BUTTON_EXPORT_PROGRESS", "GUI_BUTTON_VIEW_2D", "GUI_BUTTON_VIEW_3D", "GUI_BUTTON_VIEW_SPLIT");
 
 	@Test
 	void everyDeclaredEditorKeyIsInEnglishAndChinese() throws Exception {
@@ -95,6 +95,17 @@ class PresetTranslationCoverageTest {
 			if (english.has(help) && chinese.has(help) && english.get(help).equals(chinese.get(help))) missing.add("zh_cn " + help + " (still English)");
 		}
 		assertTrue(missing.isEmpty(), "controls without help: " + missing);
+	}
+
+	/** A control asks for its help by a key made from its name, so one that has none has to be on the list. */
+	@Test
+	void aSettingHasHelpUnlessItsNameSaysAll() throws Exception {
+		JsonObject english = TranslationCoverageTest.lang("en_us");
+		List<String> settings = guiKeys().entrySet().stream().filter(key -> key.getKey().matches("GUI_(GLACIERS|STRATOVOLCANO|RIVERS|STRUCTURES)_.*|GUI_TERRAIN_SUB_OCTAVE_DETAIL"))
+			.map(Map.Entry::getValue).toList();
+		assertEquals(24, settings.size());
+		for (String setting : settings) assertEquals(PresetWidgets.NEEDS_NO_HELP.contains(setting), !english.has(Tooltips.translationKey(setting)), setting);
+		assertTrue(settings.containsAll(PresetWidgets.NEEDS_NO_HELP));
 	}
 
 	@Test

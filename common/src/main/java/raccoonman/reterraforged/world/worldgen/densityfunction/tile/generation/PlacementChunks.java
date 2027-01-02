@@ -135,6 +135,7 @@ public final class PlacementChunks {
 			var heightmap = PlacementChunks.this.heightmap;
 			var overlay = this.view;
 			if (overlay instanceof RealisticFluvialOverlay) this.terrain.placement(this.cells, this.xs, this.zs, n);
+			else if (!finish) this.terrain.chunkFilters(this.cells, this.xs, this.zs);
 			else this.terrain.filters(this.cells, this.xs, this.zs, n);
 			Rivermap rivers = null;
 			for (int i = 0; i < n; i++) {

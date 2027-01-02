@@ -17,6 +17,7 @@ import net.minecraft.world.level.levelgen.feature.FeaturePlaceContext;
 import net.minecraft.world.level.levelgen.feature.configurations.FeatureConfiguration;
 import raccoonman.reterraforged.RTFCommon;
 import raccoonman.reterraforged.server.RTFMinecraftServer;
+import raccoonman.reterraforged.world.worldgen.feature.ConeCover;
 import raccoonman.reterraforged.world.worldgen.feature.template.TemplateFeature.Config;
 import raccoonman.reterraforged.world.worldgen.feature.template.decorator.DecoratorConfig;
 import raccoonman.reterraforged.world.worldgen.feature.template.decorator.TemplateDecorator;
@@ -86,12 +87,13 @@ public class TemplateFeature extends Feature<Config<?>> {
     }
 
 	/**
-	 * Whether a trunk with these base columns (offsets from pos) would stand in a REALISTIC water column. Without a fluvial overlay
-	 * this is a type test and a null check.
+	 * Check volcanic cover during generation only. The river guard also applies to planted trees.
 	 */
 	public static boolean standsInRiver(WorldGenLevel world, BlockPos pos, long[] baseColumns) {
 		if ((Object) world.getLevel().getChunkSource().randomState() instanceof raccoonman.reterraforged.world.worldgen.RTFRandomState rtfRandomState) {
-			return standsInRiver(rtfRandomState.generatorContext(), pos, baseColumns);
+			var context = rtfRandomState.generatorContext();
+			if (context != null && ConeCover.refusesTrunk(world, context, pos, baseColumns)) return true;
+			return standsInRiver(context, pos, baseColumns);
 		}
 		return false;
 	}

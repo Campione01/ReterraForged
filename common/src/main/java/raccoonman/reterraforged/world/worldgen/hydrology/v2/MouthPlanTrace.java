@@ -5,25 +5,39 @@ final class MouthPlanTrace {
     private static final int STEPS = 18;
     static final double MAX_LENGTH = 8.0;
     static final double BANK_NOISE = 0.10, FLAT_NOISE = 0.14, FLAT_REACH = 0.92;
-    private final double[] x = new double[STEPS + 1], z = new double[STEPS + 1], at = new double[STEPS + 1];
-    private final double width, flare, spread;
+    private final double[] x = new double[STEPS + 2], z = new double[STEPS + 2], at = new double[STEPS + 2];
+    private final double width, flare, spread, outward;
     private int last;
     double left, right, top, bottom;
 
     MouthPlanTrace(ChannelVectors vectors, int first, int land, int x0, int z0, double width, double length,
-                   double flare, double spread) {
+                   double flare, double spread, boolean moving) {
+        this(vectors, first, land, x0, z0, width, length, flare, spread, moving, 0, 0, 0);
+    }
+
+    /** @param seaward blocks by which the line goes straight on beyond the river's end, in the direction {@code outX}, {@code outZ} of length 1 */
+    MouthPlanTrace(ChannelVectors vectors, int first, int land, int x0, int z0, double width, double length,
+                   double flare, double spread, boolean moving, double seaward, double outX, double outZ) {
         this.width = width;
         this.flare = flare;
         this.spread = spread;
-        x[0] = x0;
-        z[0] = z0;
+        outward = outward(width, moving);
+        int more = seaward > 0 ? 1 : 0;
+        if (more > 0) {
+            x[0] = x0 + seaward * outX;
+            z[0] = z0 + seaward * outZ;
+            at[0] = -seaward;
+        }
+        x[more] = x0;
+        z[more] = z0;
+        last = more;
         double a = x0, b = z0, way = 0;
-        for (int q = land; q >= first && last < STEPS; q--) {
+        for (int q = land; q >= first && last < STEPS + more; q--) {
             double dx = vectors.x[q] - a, dz = vectors.z[q] - b;
             double step = Math.sqrt(dx * dx + dz * dz);
             if (step == 0) continue;
-            while (last < STEPS) {
-                double end = length * (last + 1) / STEPS;
+            while (last < STEPS + more) {
+                double end = length * (last - more + 1) / STEPS;
                 if (end > way + step && q > first) break;
                 double u = Math.min(1, (end - way) / step);
                 last++;
@@ -36,8 +50,8 @@ final class MouthPlanTrace {
             a = vectors.x[q];
             b = vectors.z[q];
         }
-        left = right = x0;
-        top = bottom = z0;
+        left = right = x[0];
+        top = bottom = z[0];
         for (int k = 1; k <= last; k++) {
             double r = radius(k);
             left = Math.min(left, Math.min(x[k - 1], x[k]) - r);
@@ -47,12 +61,17 @@ final class MouthPlanTrace {
         }
     }
 
+    // The bank keeps the old opening, so the outer extreme is the offset plus the positive swing.
+    static double outward(double width, boolean moving) {
+        return moving ? 2 * RiverEdges.amplitude(width) : 0;
+    }
+
     private double radius(int k) {
         // The outer flat narrows upstream. Two extra blocks read the neighbours of every cut, including diagonals.
         double t = at[k - 1] / at[last] - 1;
         double opening = ShoreCurve.fade(t, 1);
         return width * (0.5 + (flare + BANK_NOISE) * opening
-            + (spread + FLAT_NOISE) * ShoreCurve.fade(t, FLAT_REACH)) + swingLimit(opening) + 2;
+            + (spread + FLAT_NOISE) * ShoreCurve.fade(t, FLAT_REACH)) + swingLimit(opening) + outward * opening + 2;
     }
 
     void trace(int x0, int z0, int stride, int[] queue) {
@@ -78,19 +97,27 @@ final class MouthPlanTrace {
         return Math.min(18, width * (flare - BANK_NOISE)) * opening * (1 - opening);
     }
 
-    double distance(int entry, int px, int pz, double t, double opening, double drift) {
+    double along(double t) { return -t * at[last]; }
+
+    /** Blocks beside the line, positive on the right looking down the river. */
+    double beside(int entry, int px, int pz) {
         int k = entry & 255;
         // The trace runs inland, opposite to the flow.
         double hand = (z[k] - z[k - 1]) * (px - x[k - 1]) - (x[k] - x[k - 1]) * (pz - z[k - 1]);
+        return Math.copySign((entry >>> 8) / 1024.0, hand);
+    }
+
+    /** Blocks by which the opening as a whole lies off the line. */
+    double shift(double t, double opening, double drift) {
         double turn = 1 - 2 * ShoreCurve.fade(t - 0.67, 0.5);
-        double shift = Math.copySign(swingLimit(opening), drift) * turn;
-        return Math.abs(Math.copySign((entry >>> 8) / 1024.0, hand) - shift);
+        return Math.copySign(swingLimit(opening), drift) * turn;
     }
 
     double half(double opening, double wave) { return width * (0.5 + (flare + BANK_NOISE * wave) * opening); }
 
     double flat(double t, double wave) { return width * (spread + FLAT_NOISE * wave) * ShoreCurve.fade(t - 1, FLAT_REACH); }
 
+    /** Share of the way inland along the river's own part, below 0 beyond its end. */
     double inland(int entry, int px, int pz) {
         int k = entry & 255;
         double ax = x[k - 1], az = z[k - 1], dx = x[k] - ax, dz = z[k] - az;

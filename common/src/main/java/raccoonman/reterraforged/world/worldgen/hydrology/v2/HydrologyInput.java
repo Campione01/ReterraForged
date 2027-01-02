@@ -65,6 +65,10 @@ public final class HydrologyInput {
     public final SeaOwner seaOwner;
     /** Where the rock of the world is pale, or null: nobody needs to know it, or the world has no layers. */
     public final PaleRock paleRock;
+    /** Live craters in the terrain before rivers, or null when the world has none. */
+    public final CraterReserve craters;
+    /** The ground that the height filters of the world leave, or null: then no lake asks for it. */
+    public final WornGround wornGround;
     /** True while a solve works in the lent drivers. Null when the caller does not lend them. */
     final java.util.concurrent.atomic.AtomicBoolean driverLending;
 
@@ -87,6 +91,22 @@ public final class HydrologyInput {
          * @return a bit for each of {@link #BLOCKS} blocks, set where it is pale: the lowest for topY, the next ones for the blocks below
          */
         int below(int blockX, int blockZ, int surfaceY, int topY);
+    }
+
+    /** The bare ground after the height filters of the world, as if it had no water. Any thread may open a lane. */
+    public interface WornGround {
+        /** Reads for one thread at a time. */
+        @FunctionalInterface
+        interface Lane {
+            /** Height of the column in blocks. */
+            double height(int blockX, int blockZ);
+        }
+
+        /** @param check the cancellation probe of the caller, asked while the ground is made */
+        Lane lane(Runnable check);
+
+        /** Heap bytes of one lane at most. */
+        long laneBytes();
     }
 
     /** {@link #run()} releases rejected material while keeping the adaptive graph and its arc pages readable.
@@ -139,7 +159,7 @@ public final class HydrologyInput {
                           ErosionParameters erosion, ChannelNetwork.Parameters network, ReadParameters read, SolveControl control,
                           java.util.concurrent.ThreadFactory threadFactory, BoundaryMode boundaryMode) {
         this(originX, originZ, spacing, width, height, seaLevel, baseElevation, nodeKind, owned, erodibility, rain,
-            erosion, network, read, control, threadFactory, boundaryMode, null, null, null, null, null, null, null, null, false);
+            erosion, network, read, control, threadFactory, boundaryMode, null, null, null, null, null, null, null, null, null, null, false);
     }
 
     private HydrologyInput(double originX, double originZ, double spacing, int width, int height, double seaLevel,
@@ -149,7 +169,7 @@ public final class HydrologyInput {
                            TerraceDrainage.BlockBase blockBase, DriverControlSource driverControls, Q4Placement q4Placement,
                            ClimateRunoffControls climateRunoff, AdaptiveEpochInput adaptiveEpoch,
                            java.util.concurrent.atomic.AtomicBoolean driverLending, SeaOwner seaOwner, PaleRock paleRock,
-                           boolean checkedGrid) {
+                           CraterReserve craters, WornGround wornGround, boolean checkedGrid) {
         java.util.Objects.requireNonNull(boundaryMode, "boundaryMode");
         if (!checkedGrid) checkGrid(width, height, spacing, baseElevation, nodeKind, owned, erodibility, rain, boundaryMode);
         this.originX = originX;
@@ -177,6 +197,8 @@ public final class HydrologyInput {
         this.driverLending = driverLending;
         this.seaOwner = seaOwner;
         this.paleRock = paleRock;
+        this.craters = craters;
+        this.wornGround = wornGround;
         if (adaptiveEpoch != null && !erosion.epochFlow) {
             throw new IllegalArgumentException("Adaptive epochs require the validated epoch-flow profile");
         }
@@ -217,21 +239,35 @@ public final class HydrologyInput {
                                 java.util.concurrent.atomic.AtomicBoolean driverLending) {
         return new HydrologyInput(originX, originZ, spacing, width, height, seaLevel, baseElevation, nodeKind, owned, erodibility, rain,
             erosion, network, read, control, threadFactory, boundaryMode, blockBase, driverControls, q4Placement, climateRunoff,
-            adaptiveEpoch, driverLending, seaOwner, paleRock, true);
+            adaptiveEpoch, driverLending, seaOwner, paleRock, craters, wornGround, true);
     }
 
     /** With the owner of the sea around the landmass, for {@link RiverDeltas}. */
     public HydrologyInput withSeaOwner(SeaOwner owner) {
         return new HydrologyInput(originX, originZ, spacing, width, height, seaLevel, baseElevation, nodeKind, owned, erodibility, rain,
             erosion, network, read, control, threadFactory, boundaryMode, blockBase, driverControls, q4Placement, climateRunoff,
-            adaptiveEpoch, driverLending, owner, paleRock, true);
+            adaptiveEpoch, driverLending, owner, paleRock, craters, wornGround, true);
     }
 
     /** With the rock below the rivers, for {@link RiverKinds}. */
     public HydrologyInput withPaleRock(PaleRock rock) {
         return new HydrologyInput(originX, originZ, spacing, width, height, seaLevel, baseElevation, nodeKind, owned, erodibility, rain,
             erosion, network, read, control, threadFactory, boundaryMode, blockBase, driverControls, q4Placement, climateRunoff,
-            adaptiveEpoch, driverLending, seaOwner, rock, true);
+            adaptiveEpoch, driverLending, seaOwner, rock, craters, wornGround, true);
+    }
+
+    public HydrologyInput withCraters(CraterReserve reserve) {
+        if (reserve == craters) return this;
+        return new HydrologyInput(originX, originZ, spacing, width, height, seaLevel, baseElevation, nodeKind, owned, erodibility, rain,
+            erosion, network, read, control, threadFactory, boundaryMode, blockBase, driverControls, q4Placement, climateRunoff,
+            adaptiveEpoch, driverLending, seaOwner, paleRock, reserve, wornGround, true);
+    }
+
+    /** With the ground that the filters of the world leave, for {@link LakeRims}. */
+    public HydrologyInput withWornGround(WornGround ground) {
+        return new HydrologyInput(originX, originZ, spacing, width, height, seaLevel, baseElevation, nodeKind, owned, erodibility, rain,
+            erosion, network, read, control, threadFactory, boundaryMode, blockBase, driverControls, q4Placement, climateRunoff,
+            adaptiveEpoch, driverLending, seaOwner, paleRock, craters, ground, true);
     }
 
     /**

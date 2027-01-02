@@ -15,8 +15,9 @@ import static raccoonman.reterraforged.world.worldgen.hydrology.artifact.StoredF
  * Water lives in wetted columns from the block above the bed; every other column is solid, because placement seals dry ground
  * next to water. Two monotone phases, so the result does not depend on the order of updates:
  * <ol>
- * <li>adding: still columns (no lower wetted neighbour) are sources; every other planned block, and the falls of steps of two or
- * more blocks, start as water of unknown amount; amounts and conversions only rise, and spreading only adds water;</li>
+ * <li>adding: still columns (no lower wetted neighbour) are sources, and so is what a flood from beyond the square is known to
+ * fill; every other planned block, and the falls of steps of two or more blocks, start as water of unknown amount; amounts and
+ * conversions only rise, and spreading only adds water;</li>
  * <li>removing: exposed sources where the game freezes become ice, and water left without supply drains.</li>
  * </ol>
  * Columns outside the square count as solid, so a caller keeps only the middle of a large enough square. The outermost ring of
@@ -39,6 +40,7 @@ final class FluvialWaterSettler {
 	private final int[] bed;
 	private final byte[] state;
 	private final WarmColumns warm;
+	private final boolean cut;
 
 	/** Fixed Q4 supply, held and charged by the caller independently of the mutable settlement. */
 	static final class WarmRing {
@@ -92,7 +94,7 @@ final class FluvialWaterSettler {
 
 	/** Q4 supplies no rills and never freezes. The caller owns bed, top and ring. */
 	static FluvialWaterSettler trial(int sizeX, int sizeZ, int originX, int originZ, int[] bed, int[] top, WarmRing ring) {
-		return new FluvialWaterSettler(sizeX, sizeZ, originX, originZ, bed, top, null, null, ring,
+		return new FluvialWaterSettler(sizeX, sizeZ, originX, originZ, bed, top, null, null, null, false, ring,
 			new WarmColumns(Math.multiplyExact(sizeX, sizeZ)));
 	}
 
@@ -119,16 +121,23 @@ final class FluvialWaterSettler {
 	 * {@link #get}) or null for a solid one
 	 */
 	FluvialWaterSettler(int sizeX, int sizeZ, int originX, int originZ, int[] bed, int[] top, byte[][] ring) {
-		this(sizeX, sizeZ, originX, originZ, bed, top, ring, null);
+		this(sizeX, sizeZ, originX, originZ, bed, top, ring, null, null, false);
 	}
 
-	/** A joined rill may also begin with a still source backed by a lake at the same plane. */
-	FluvialWaterSettler(int sizeX, int sizeZ, int originX, int originZ, int[] bed, int[] top, byte[][] ring, boolean[] lakeFed) {
-		this(sizeX, sizeZ, originX, originZ, bed, top, ring, lakeFed, null, null);
+	/**
+	 * A joined rill may also begin with a still source backed by a lake at the same plane.
+	 *
+	 * @param flooded null, or for each column the highest source block a known flood gives it ({@link BroadFlood#NONE} for none)
+	 * @param cut whether that flood was stopped before its end, so that no further source may form between two others
+	 */
+	FluvialWaterSettler(int sizeX, int sizeZ, int originX, int originZ, int[] bed, int[] top, byte[][] ring, boolean[] lakeFed,
+			int[] flooded, boolean cut) {
+		this(sizeX, sizeZ, originX, originZ, bed, top, ring, lakeFed, flooded, cut, null, null);
 	}
 
 	private FluvialWaterSettler(int sizeX, int sizeZ, int originX, int originZ, int[] bed, int[] top,
-			byte[][] ring, boolean[] lakeFed, WarmRing supply, WarmColumns warm) {
+			byte[][] ring, boolean[] lakeFed, int[] flooded, boolean cut, WarmRing supply, WarmColumns warm) {
+		this.cut = cut;
 		this.warm = warm;
 		this.sizeX = sizeX;
 		this.sizeZ = sizeZ;
@@ -143,7 +152,7 @@ final class FluvialWaterSettler {
 			if (top[i] != WaterSurfaceResolver.NO_WATER && x > 0 && z > 0 && x < sizeX - 1 && z < sizeZ - 1) {
 				this.wet[i] = true;
 				lo = Math.min(lo, bed[i] + 1);
-				hi = Math.max(hi, top[i]);
+				hi = Math.max(hi, flooded == null ? top[i] : Math.max(top[i], flooded[i]));
 			} else if (supply != null ? supply.tips[i] != AIR : ring != null && ring[i] != null && ring[i].length > 0) {
 				this.wet[i] = true;
 				this.fixed[i] = true;
@@ -181,7 +190,8 @@ final class FluvialWaterSettler {
 			int fallTop = Integer.MIN_VALUE;
 			for (int k = 0; k < 4; k++) {
 				int n = this.neighbour(i, k);
-				if (n >= 0 && top[n] != WaterSurfaceResolver.NO_WATER) {
+				// Gravel without water of its own holds the pool beside it.
+				if (n >= 0 && top[n] != WaterSurfaceResolver.NO_WATER && top[n] != bed[n]) {
 					lowest = Math.min(lowest, top[n]);
 					if (top[n] >= top[i] + 2) {
 						fallTop = Math.max(fallTop, top[n]);
@@ -202,11 +212,12 @@ final class FluvialWaterSettler {
 				}
 				continue;
 			}
+			int filled = flooded == null ? BroadFlood.NONE : flooded[i];
 			for (int y = bed[i] + 1; y <= top[i]; y++) {
-				this.set(i, y, still ? SOURCE : UNKNOWN);
+				this.set(i, y, still || y <= filled ? SOURCE : UNKNOWN);
 			}
-			for (int y = top[i] + 1; y <= fallTop; y++) {
-				this.set(i, y, UNKNOWN);
+			for (int y = top[i] + 1; y <= Math.max(fallTop, filled); y++) {
+				this.set(i, y, y <= filled ? SOURCE : UNKNOWN);
 			}
 		}
 	}
@@ -357,7 +368,7 @@ final class FluvialWaterSettler {
 			}
 			amount = Math.max(amount, amount(code));
 		}
-		if (sources >= 2) {
+		if (sources >= 2 && !this.cut) {
 			byte below = this.get(i, y - 1);
 			if (below == SOLID || below == ICE || below == SOURCE) {
 				return SOURCE;

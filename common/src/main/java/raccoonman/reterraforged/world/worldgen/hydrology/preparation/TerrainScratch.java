@@ -32,7 +32,8 @@ final class TerrainScratch {
 	// A rollback log can use only spare capacity, never a separate disk grant.
 	static final long SEGMENT_BYTES = 2L * ISLAND_BYTES;
 	static final long FREE_FLOOR = 8L << 30;
-	private static final Pattern ATTEMPT = Pattern.compile("rtf-frame-v1-([0-9a-f]{64})-[0-9a-f]{32}-([0-9]{1,10})-([pds])\\.frames");
+	// World, limit, kind. The larger height file names its share of the quota in place of a kind.
+	private static final Pattern ATTEMPT = Pattern.compile("rtf-frame-v1-([0-9a-f]{64})-[0-9a-f]{32}-([0-9]{1,10})-(?:([pds])|h([0-9]{1,10}))\\.frames");
 	private static final String ACCOUNT = "account.lock";
 	private static final ReentrantLock LOCAL_ACCOUNT = new ReentrantLock();
 	private static final Set<Path> LOCAL_ATTEMPTS = ConcurrentHashMap.newKeySet();
@@ -67,9 +68,14 @@ final class TerrainScratch {
 		return this.open(expected, prefetch ? expected : ISLAND_BYTES, prefetch ? 'p' : 'd');
 	}
 
-	/** Optional height pages share the ordinary frame quota. Ring writes reuse this fixed grant. */
-	@Nullable Lease openHeightRing(long bytes) throws IOException {
-		return this.open(bytes, bytes, 'd');
+	/** Optional height pages share the ordinary frame quota. Ring writes reuse this fixed grant.
+	 *
+	 * @param least bytes of the file, null when there is no room for them
+	 * @param most bytes it takes instead while no other file uses the quota and the disk could hold both quotas in full beside
+	 *     the surplus. The quota pays only the least size, so every later file finds the same room either way */
+	@Nullable Lease openHeightRing(long least, long most) throws IOException {
+		var ample = most > least ? this.open(most - least, most, most, 'd') : null;
+		return ample != null ? ample : this.open(least, least, 'd');
 	}
 
 	/** A dedicated demand file. The full requested charge stays in force until close,
@@ -79,6 +85,11 @@ final class TerrainScratch {
 	}
 
 	private @Nullable Lease open(long expected, long ceiling, char kind) throws IOException {
+		return this.open(0, expected, ceiling, kind);
+	}
+
+	/** @param surplus bytes of the file that no quota pays, 0 for every file but the larger height file */
+	private @Nullable Lease open(long surplus, long expected, long ceiling, char kind) throws IOException {
 		if (expected < 1 || expected > ISLAND_BYTES) return null;
 		Path root = this.root();
 		if (!LOCAL_ACCOUNT.tryLock()) return null;
@@ -88,10 +99,13 @@ final class TerrainScratch {
 			if (kind == 'p' && usage.prefetch) return null;
 			long quota = kind == 's' ? SEGMENT_BYTES - usage.segments
 				: Math.min(ROOT_BYTES - usage.root, ROOT_BYTES - usage.world);
-			long limit = Math.min(ceiling, Math.min(quota, usage.room(this.disk.usable(root))));
+			long room = usage.room(this.disk.usable(root));
+			if (surplus > 0 && (usage.root != 0 || room < ROOT_BYTES + SEGMENT_BYTES + surplus)) return null;
+			long limit = Math.min(ceiling, Math.min(quota, room));
 			if (limit < expected) return null;
 			String id = UUID.randomUUID().toString().replace("-", "");
-			Path path = root.resolve("rtf-frame-v1-" + this.world + "-" + id + "-" + limit + "-" + kind + ".frames");
+			String charged = surplus > 0 ? "h" + (limit - surplus) : String.valueOf(kind);
+			Path path = root.resolve("rtf-frame-v1-" + this.world + "-" + id + "-" + limit + "-" + charged + ".frames");
 			FileChannel file = FileChannel.open(path, StandardOpenOption.CREATE_NEW, StandardOpenOption.READ,
 				StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
 			try {
@@ -159,17 +173,19 @@ final class TerrainScratch {
 				var info = attempt(file);
 				if (info == null) continue;
 				long limit = Long.parseLong(name.group(2));
-				if (limit < 1 || limit > ISLAND_BYTES) continue;
+				long share = name.group(4) == null ? limit : Long.parseLong(name.group(4));
+				if (limit < 1 || limit > ISLAND_BYTES || share < 1 || share > limit) continue;
 				if (reclaim && reclaim(file)) continue;
 				long charge = Math.max(limit, info.size());
 				written = Math.addExact(written, info.size());
 				pending += charge - info.size();
-				if (name.group(3).equals("s")) {
+				if ("s".equals(name.group(3))) {
 					segments += charge;
 				} else {
-					rootBytes += charge;
-					if (name.group(1).equals(this.world)) worldBytes += charge;
-					prefetch |= name.group(3).equals("p");
+					long paid = charge - (limit - share);
+					rootBytes += paid;
+					if (name.group(1).equals(this.world)) worldBytes += paid;
+					prefetch |= "p".equals(name.group(3));
 				}
 			}
 		} catch (DirectoryIteratorException failure) {

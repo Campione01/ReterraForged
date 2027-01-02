@@ -37,6 +37,7 @@ import raccoonman.reterraforged.world.worldgen.structure.PresetStructurePlacemen
 import raccoonman.reterraforged.world.worldgen.structure.StructureProbe;
 import raccoonman.reterraforged.world.worldgen.structure.locate.StructureLocate;
 import raccoonman.reterraforged.world.worldgen.structure.rule.StructureRule;
+import raccoonman.reterraforged.world.worldgen.surface.VolcanoCaldera;
 
 @Mixin(Structure.class)
 public class MixinStructure {
@@ -117,8 +118,12 @@ public class MixinStructure {
 			LevelHeightAccessor height, Predicate<Holder<Biome>> validBiome, CallbackInfoReturnable<StructureStart> callback) {
 		if ((Object) randomState instanceof RTFRandomState rtf) {
 			GeneratorContext context = rtf.generatorContext();
-			if (context != null && callback.getReturnValue().isValid() && !PresetStructurePlacement.covered(validBiome)
-					&& FluvialStructureFootprint.overlapsWater(callback.getReturnValue(), context.fluvialOverlay())) {
+			var start = callback.getReturnValue();
+			// Even a covered underground room can break a magma chamber. Cover exempts water only.
+			if (context != null && start.isValid() && (VolcanoCaldera.intersects(context.generator.getHeightmap(), height, start)
+					|| !PresetStructurePlacement.covered(validBiome) &&
+						FluvialStructureFootprint.overlaps(start, context.fluvialOverlay(), context.preset.glaciersEnabled(),
+							context.generator.getHeightmap()::applyTerrain))) {
 				callback.setReturnValue(StructureStart.INVALID_START);
 			}
 		}

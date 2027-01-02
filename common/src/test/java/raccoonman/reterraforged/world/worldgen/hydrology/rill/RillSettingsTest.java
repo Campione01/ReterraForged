@@ -11,11 +11,13 @@ import com.mojang.serialization.JsonOps;
 import raccoonman.reterraforged.data.worldgen.preset.settings.HydrologyMode;
 import raccoonman.reterraforged.data.worldgen.preset.settings.Presets;
 import raccoonman.reterraforged.data.worldgen.preset.settings.RiverSettings;
+import raccoonman.reterraforged.world.worldgen.TestContexts;
 import raccoonman.reterraforged.world.worldgen.hydrology.FluvialInputFingerprint;
 
 class RillSettingsTest {
 	@Test
 	void rillsDefaultOnAndOffRoundTripsWithoutChangingTheCoreTerrainIdentity() {
+		TestContexts.bootstrapMinecraft();
 		var preset = Presets.makeRTFDefault();
 		preset.rivers().hydrologyMode = HydrologyMode.REALISTIC;
 		var defaults = RiverSettings.CODEC.encodeStart(JsonOps.INSTANCE, preset.rivers()).getOrThrow().getAsJsonObject();

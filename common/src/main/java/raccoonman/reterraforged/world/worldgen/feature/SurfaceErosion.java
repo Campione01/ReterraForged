@@ -24,13 +24,16 @@ import raccoonman.reterraforged.data.worldgen.preset.settings.WorldRules;
 import raccoonman.reterraforged.tags.RTFBlockTags;
 import raccoonman.reterraforged.world.worldgen.GeneratorContext;
 import raccoonman.reterraforged.world.worldgen.cell.Cell;
+import raccoonman.reterraforged.world.worldgen.surface.fluvial.GlacierBlocks;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
+import raccoonman.reterraforged.world.worldgen.cell.terrain.ConeTerrain;
 import raccoonman.reterraforged.world.worldgen.cell.terrain.TerrainType;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.ColumnClass;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noises;
 import raccoonman.reterraforged.world.worldgen.surface.RockBeds;
+import raccoonman.reterraforged.world.worldgen.surface.VolcanoCaldera;
 import raccoonman.reterraforged.world.worldgen.surface.fluvial.FluvialFeatureGuard;
 import raccoonman.reterraforged.world.worldgen.surface.fluvial.RiverCover;
 
@@ -78,6 +81,7 @@ public final class SurfaceErosion {
 	private final ScreeMaterials screeMaterials;
 	private final boolean baresSnowyGround;
 	private final boolean slopeCover;
+	private final boolean coneOnly;
 	private final int slopeSeed;
 	private final int minY;
 	private final int maxYExclusive;
@@ -99,15 +103,16 @@ public final class SurfaceErosion {
 		this.screeMaterials = context.screeMaterials();
 		this.baresSnowyGround = context.preset.miscellaneous().naturalSnowDecorator;
 		this.slopeCover = context.preset.rulesVersion() >= WorldRules.SLOPE_COVER;
+		this.coneOnly = !isOn(context.preset) && context.preset.stratovolcanoEnabled();
 		this.slopeSeed = context.seed.root() + 731;
 		this.minY = -properties.worldDepth;
 		this.maxYExclusive = WorldHeight.get(properties);
 	}
 
-	/** The erosion of a world, or null where there is none: no RTF terrain, or {@link #isOn} answers no for its preset. */
+	/** The dry surface pass. A volcanic deposit is present even where the slope decorator is off. */
 	@Nullable
 	public static SurfaceErosion of(@Nullable GeneratorContext context) {
-		return context != null && isOn(context.preset) ? new SurfaceErosion(context) : null;
+		return context != null && (isOn(context.preset) || context.preset.stratovolcanoEnabled()) ? new SurfaceErosion(context) : null;
 	}
 
 	/** Whether a world with this preset, never null, is eroded at all: a new one with the erosion switched on. */
@@ -132,6 +137,7 @@ public final class SurfaceErosion {
 	 * @return never null
 	 */
 	public Ground ground(Cell cell, BlockState top, Holder<Biome> biome, BlockPos aboveGround) {
+		if (this.coneOnly) return Ground.KEEP;
 		return this.cover(cell, top, biome, aboveGround, null).ground;
 	}
 
@@ -260,6 +266,9 @@ public final class SurfaceErosion {
 
 	private void apply(ChunkAccess chunk, BiomeManager biomes, BlockState stone) {
 		ChunkPos chunkPos = chunk.getPos();
+		var field = this.context.generator.getHeightmap().volcanoes();
+		boolean cones = field != null && field.intersects(chunkPos.getMinBlockX(), chunkPos.getMinBlockZ(), chunkPos.getMaxBlockX(), chunkPos.getMaxBlockZ());
+		if (this.coneOnly && !cones) return;
 		var terrain = this.context.cache.provideAtChunk(chunkPos.x, chunkPos.z).getChunkReader(chunkPos.x, chunkPos.z);
 		var cell = new Cell();
 		var pos = new BlockPos.MutableBlockPos();
@@ -273,9 +282,12 @@ public final class SurfaceErosion {
 				// These two only save reading: ground(...) asks them again.
 				if (surfaceY < this.levels.waterY) continue;
 				BlockState top = chunk.getBlockState(pos.set(blockX, surfaceY, blockZ));
-				if (!top.is(RTFBlockTags.ERODIBLE) && !(readRock && exposedRock(top))
-						&& !(this.phacelle && (top.is(BlockTags.DIRT) || top.is(Blocks.GRAVEL)))) continue;
+				boolean ordinary = top.is(RTFBlockTags.ERODIBLE) || readRock && exposedRock(top)
+					|| this.phacelle && (top.is(BlockTags.DIRT) || top.is(Blocks.GRAVEL));
+				if (!ordinary && !(cones && (top.is(Blocks.GRAVEL) || top.is(Blocks.SAND) || top.is(Blocks.TUFF)))) continue;
 				terrain.read(x, z, cell);
+				if (!ordinary && !(cell.terrain instanceof ConeTerrain)
+						&& !(this.levels.craterFloor && cell.terrain == TerrainType.VOLCANO_PIPE)) continue;
 				above.set(blockX, surfaceY + 1, blockZ);
 				this.applyColumn(writer, cell, top, stone);
 			}
@@ -287,7 +299,7 @@ public final class SurfaceErosion {
 		final ChunkAccess chunk;
 		final BlockPos.MutableBlockPos pos;
 		private final BlockPos above;
-		private final Supplier<Holder<Biome>> biomeAtTop;
+		final Supplier<Holder<Biome>> biomeAtTop;
 		private Holder<Biome> biome;
 
 		Writer(ChunkAccess chunk, BlockPos.MutableBlockPos pos, BlockPos above, Supplier<Holder<Biome>> biomeAtTop) {
@@ -336,6 +348,20 @@ public final class SurfaceErosion {
 
 	private @Nullable BlockState surfaceAt(Cell cell, BlockPos aboveGround, BlockState top, @Nullable Holder<Biome> biome,
 			@Nullable BlockState above, @Nullable BlockState stone, @Nullable IntFunction<BlockState> below, @Nullable Writer writer) {
+		if (cell.fluvialLandform == FluvialLandform.GLACIER) {
+			var overlay = this.context.fluvialOverlay();
+			if (overlay == null || writer != null) return top;
+			long ice = overlay.glacier(aboveGround.getX(), aboveGround.getZ());
+			return ice == 0 ? top : GlacierBlocks.top(ice);
+		}
+		var cone = ConeCover.deposit(this.context, cell, aboveGround.getX(), aboveGround.getZ());
+		if (cone != null && ConeCover.dry(cell) && aboveGround.getY() > this.levels.waterY) {
+			// Lay the flank first in the fringe. Only the floor has its own unconditional cover.
+			if (cell.terrain == TerrainType.VOLCANO_PIPE
+					&& VolcanoCaldera.floor(this.context, aboveGround.getX(), aboveGround.getY(), aboveGround.getZ())) return top;
+			return ConeCover.surface(cone, cell, this.levels.worldHeight, this.slopeSeed, !this.coneOnly, aboveGround, top, biome, above, below, writer);
+		}
+		if (this.coneOnly) return top;
 		SlopeCover cover = this.cover(cell, top, biome, aboveGround, writer);
 		if (cover == null) return null;
 		if (cover == SlopeCover.KEEP || cover == SlopeCover.OUTCROP && exposedRock(top)) return top;

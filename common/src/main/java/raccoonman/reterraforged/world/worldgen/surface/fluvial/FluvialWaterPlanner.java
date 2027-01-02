@@ -18,6 +18,7 @@ import raccoonman.reterraforged.world.worldgen.cell.Cell;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialLandform;
 import raccoonman.reterraforged.world.worldgen.cell.heightmap.Levels;
 import raccoonman.reterraforged.world.worldgen.hydrology.rill.RillPlan.Role;
+import raccoonman.reterraforged.world.worldgen.hydrology.v2.ColumnClass;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverDeposit;
 
 /**
@@ -41,7 +42,10 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverDeposit;
  * Such a flood never leaves the bounding box of the columns that border lower water at its level (a block between two sources has
  * one inside that box on each side). The step lines near the chunk are traced in full, the flood each box can hold is worked out
  * on the planned tops, and the settle reaches beyond its halo as far as those floods ({@link #FLOOD_REACH} at most). Every chunk
- * then plans the whole flood of each step line it touches, and two chunks plan the same blocks where they meet.
+ * then plans the whole flood of each step line it touches, and two chunks plan the same blocks where they meet. In a broad river
+ * a step can be wider than that and lie wholly outside the halo of a chunk it floods. There {@link BroadFlood} says how far a flood
+ * runs and which steps count, and the settle is given its sources instead of a wider square. Only where the flood hangs on a lip that
+ * can run dry beside ice does the settle reach over all of it.
  *
  * Cascades: a column above a lower neighbour holds only the water its higher neighbours feed it (every fall resets the amount), so
  * on a steep reach where nearly every column steps down the supply comes from the still water at the reach's head, however far up
@@ -69,7 +73,7 @@ public final class FluvialWaterPlanner {
 	 * (see the class comment).
 	 */
 	public static final int SETTLE_RADIUS = 16;
-	/** The farthest the settle reaches beyond the chunk to take in a flood; a step line whose box reaches further is cut there. */
+	/** The farthest the settle reaches beyond the chunk to take in a flood outside broad rivers; a longer step line is cut there. */
 	static final int FLOOD_REACH = 64;
 	/** Blocks around a flood's box the settle also sees: what decides the sources on its upper side and the water it feeds. */
 	static final int FLOOD_MARGIN = 8;
@@ -86,6 +90,23 @@ public final class FluvialWaterPlanner {
 	@FunctionalInterface
 	public interface ColumnSampler {
 		Cell sample(int blockX, int blockZ);
+
+		/** The rivers behind the columns, or null where nothing but the columns is known: then no river is looked for. */
+		default @Nullable Rivers rivers() {
+			return null;
+		}
+	}
+
+	/** What the stored lines of the rivers tell without a column being read. */
+	@FunctionalInterface
+	public interface Rivers {
+		/**
+		 * The highest top block that moving water of the landmass at column (x, z) can have in a box (minX, minZ, maxX, maxZ), both ends
+		 * included. {@link WaterSurfaceResolver#NO_WATER} where none can stand, Integer.MAX_VALUE where it could be any.
+		 *
+		 * @param broad only rivers whose columns are {@link Column#broad()}
+		 */
+		int highest(int x, int z, int[] box, boolean broad);
 	}
 
 	/** Temperature-only settlement and the final eligibility of its ice caps. */
@@ -176,10 +197,21 @@ public final class FluvialWaterPlanner {
 		// tops (FluvialWaterSettler).
 		int[] reach = trial ? trialReach(columns, minBlockX, minBlockZ, grant)
 			: floods ? floodReach(columns, minBlockX, minBlockZ, radius) : new int[] { radius, radius, radius, radius };
+		// The flood of a broad river is worked out on its own, so the settle need not follow it.
+		int[] flooding = reach;
+		if (columns.steps != null) reach = new int[] { radius, radius, radius, radius };
 		if (trial) {
 			trialCascadeReach(columns, minBlockX, minBlockZ, reach);
 		} else if (floods) {
 			cascadeReach(columns, minBlockX, minBlockZ, reach);
+		}
+		// The original CREEK companion promises a liquid path. Tarn reaches use the supplied freezer.
+		Freezer settlement = FluvialFreezePolicy.settlement(columns, freezer);
+		BroadFlood flood = null;
+		if (columns.steps != null) {
+			for (int side = 0; side < 4; side++) flooding[side] = Math.max(flooding[side], reach[side]);
+			flood = BroadFlood.around(columns, settlement, minBlockX, minBlockZ, flooding, reach);
+			reach = flood.reach();
 		}
 		int sizeX = CHUNK_SIZE + reach[0] + reach[2] + 2, sizeZ = CHUNK_SIZE + reach[1] + reach[3] + 2;
 		int originX = minBlockX - reach[0] - 1, originZ = minBlockZ - reach[1] - 1;
@@ -210,9 +242,9 @@ public final class FluvialWaterPlanner {
 		// A channel column that drains completely beside the ice of a frozen pool is planned one block deeper and the halo settled
 		// again: its bed block becomes water the pool's source under the ice feeds, so a shallow steep reach stays liquid where the
 		// game freezes the pool above it.
-		// The original CREEK companion promises a liquid path. Tarn reaches use the supplied freezer.
-		Freezer settlement = FluvialFreezePolicy.settlement(columns, freezer);
 		FluvialWaterSettler.Freezer freezes = settlement::freezes;
+		int[] flooded = flood == null ? null : flood.sources(originX, originZ, sizeX, sizeZ);
+		boolean cut = flood != null && flood.cut();
 		FluvialWaterSettler settler;
 		if (trial) {
 			var ring = new FluvialWaterSettler.WarmRing(bed.length);
@@ -220,7 +252,7 @@ public final class FluvialWaterPlanner {
 			settler = FluvialWaterSettler.trial(sizeX, sizeZ, originX, originZ, bed, surface, ring);
 		} else {
 			settler = new FluvialWaterSettler(sizeX, sizeZ, originX, originZ, bed, surface,
-				supply(columns, bed, sizeX, sizeZ, originX, originZ, settlement), lakeFed);
+				supply(columns, bed, sizeX, sizeZ, originX, originZ, settlement), lakeFed, flooded, cut);
 		}
 		settler.settle(freezes);
 		for (int round = 0; !trial && round < 4; round++) {
@@ -242,7 +274,7 @@ public final class FluvialWaterPlanner {
 				break;
 			}
 			settler = new FluvialWaterSettler(sizeX, sizeZ, originX, originZ, bed, surface,
-				supply(columns, bed, sizeX, sizeZ, originX, originZ, settlement), lakeFed);
+				supply(columns, bed, sizeX, sizeZ, originX, originZ, settlement), lakeFed, flooded, cut);
 			settler.settle(freezes);
 		}
 		if (hasRills) {
@@ -253,6 +285,7 @@ public final class FluvialWaterPlanner {
 			for (int x = 0; x < CHUNK_SIZE; x++) {
 				int index = (x + reach[0] + 1) + (z + reach[1] + 1) * sizeX;
 				int column = WaterPlan.column(x, z);
+				int top = surface[index] == WaterSurfaceResolver.NO_WATER ? Integer.MIN_VALUE : settledTop(settler, columns, landform, index, originX, originZ, sizeX);
 				int lowestBottom = Integer.MAX_VALUE, highestTop = Integer.MIN_VALUE, lowestSurface = Integer.MAX_VALUE;
 				for (int k = 0; k < 4; k++) {
 					int neighbour = settler.neighbour(index, k);
@@ -260,17 +293,16 @@ public final class FluvialWaterPlanner {
 						continue;
 					}
 					lowestSurface = Math.min(lowestSurface, surface[neighbour]);
-					int top = settledTop(settler, columns, landform, neighbour, originX, originZ, sizeX);
-					if (top != Integer.MIN_VALUE) {
+					int adjacent = settledTop(settler, columns, landform, neighbour, originX, originZ, sizeX);
+					if (adjacent != Integer.MIN_VALUE) {
 						lowestBottom = Math.min(lowestBottom, bed[neighbour] + 1);
 						if (surface[index] == WaterSurfaceResolver.NO_WATER && landform[neighbour] == FluvialLandform.RILL) {
 							Column side = columns.at(originX + neighbour % sizeX, originZ + neighbour / sizeX);
-							if (side.landform == FluvialLandform.RILL) top = (side.role == Role.PLUNGE ? side.top : top) + 1;
+							if (side.landform == FluvialLandform.RILL) adjacent = (side.role == Role.PLUNGE ? side.top : adjacent) + 1;
 						}
-						highestTop = Math.max(highestTop, top);
+						highestTop = Math.max(highestTop, adjacent);
 					}
 				}
-				int top = surface[index] == WaterSurfaceResolver.NO_WATER ? Integer.MIN_VALUE : settledTop(settler, columns, landform, index, originX, originZ, sizeX);
 				boolean rill = landform[index] == FluvialLandform.RILL;
 				if (top != Integer.MIN_VALUE) {
 					int drop = lowestSurface == Integer.MAX_VALUE ? 0 : Math.max(0, surface[index] - lowestSurface);
@@ -290,13 +322,14 @@ public final class FluvialWaterPlanner {
 					boolean iceCap = profile[last] == WaterPlan.ICE;
 					int blockX = minBlockX + x, blockZ = minBlockZ + z;
 					Column sampled = columns.at(blockX, blockZ);
+					boolean open = sampled.noIce(columns, blockX, blockZ);
 					if (rill && sampled.legacyRill()) {
 						plan.keepLiquid(column);
-					} else if (!rill && (sampled.mouthWater() || iceCap || freezer.freezes(blockX, top, blockZ))) {
+					} else if (!rill && (open || iceCap || freezer.freezes(blockX, top, blockZ))) {
 						// Only the exposed, settled source may change. Keep the falling sheet and its supply.
 						boolean brook = levels.riverFaceCover && sampled.brook() && (iceCap || profile[last] == WaterPlan.SOURCE)
 							&& FluvialFreezePolicy.keepsChannelIce(true, top, columns, blockX, blockZ);
-						boolean snow = !sampled.mouthWater() && (brook || iceCap || !sampled.riverSurface())
+						boolean snow = !open && (brook || iceCap || !sampled.riverSurface())
 							&& freezer.keepsIce(blockX, top, blockZ, landform[index], sampled.lakeLandBiome());
 						if (snow && brook) {
 							if (pools == null) pools = new BrookPools(columns, minBlockX, minBlockZ);
@@ -313,8 +346,14 @@ public final class FluvialWaterPlanner {
 					plan.setProfile(column, profile);
 					plan.setSeal(column, Math.min(bed[index], lowestBottom), bed[index]);
 				} else if (highestTop != Integer.MIN_VALUE && surface[index] == WaterSurfaceResolver.NO_WATER) {
-					// A drained channel stays open. Only dry land provides a side seal.
 					plan.setSeal(column, lowestBottom, highestTop);
+				} else if (highestTop != Integer.MIN_VALUE && surface[index] == bed[index]) {
+					// Gravel at the bank that the running water does not reach belongs to the bank.
+					plan.setDrySeal(column, Math.min(lowestBottom, highestTop), highestTop, landform[index]);
+				} else if (landform[index] == FluvialLandform.CHANNEL && lowestBottom <= bed[index]
+						&& columns.at(minBlockX + x, minBlockZ + z).openChannel()) {
+					// A drained lip can still be the wall of the lower pool. Leave the space above its bed open.
+					plan.setDrySeal(column, lowestBottom, Math.min(highestTop, bed[index]), FluvialLandform.CHANNEL);
 				}
 			}
 		}
@@ -373,14 +412,20 @@ public final class FluvialWaterPlanner {
 	 * at most one neighbour inside it, so the flood stays inside the box. Step lines are traced from every one of their columns in
 	 * the halo, through 8-neighbours at the same level, and lines whose boxes come within two blocks of each other (one block can
 	 * then touch both floods) count as one.
+	 * <p>
+	 * At a broad river the reach goes as far as a flood can run ({@link BroadFlood#REACH}), step lines outside the halo are looked
+	 * for wherever a flood could still come in from them, and all of them are kept in {@link Columns#steps}.
 	 */
 	static int[] floodReach(Columns columns, int minBlockX, int minBlockZ, int radius) {
+		return floodReach(columns, minBlockX, minBlockZ, radius, false);
+	}
+
+	/** @param known whether the columns read before tell if a broad river has a part in the floods here */
+	private static int[] floodReach(Columns columns, int minBlockX, int minBlockZ, int radius, boolean known) {
 		int[] reach = { radius, radius, radius, radius };
 		int maxBlockX = minBlockX + CHUNK_SIZE - 1, maxBlockZ = minBlockZ + CHUNK_SIZE - 1;
-		int limit = FLOOD_REACH + FLOOD_MARGIN;
-		Bounds bounds = new Bounds(minBlockX - limit, minBlockZ - limit, maxBlockX + limit, maxBlockZ + limit);
-		Set<Long> seen = new HashSet<>();
-		Map<Integer, List<int[]>> boxes = new TreeMap<>();
+		// The columns of the halo above lower water or gravel: x, z, the lowest level of their step and the highest.
+		List<int[]> above = new ArrayList<>();
 		int x0 = columns.originX + 1, z0 = columns.originZ + 1, x1 = columns.originX + columns.size - 2, z1 = columns.originZ + columns.size - 2;
 		for (int z = z0; z <= z1; z++) {
 			for (int x = x0; x <= x1; x++) {
@@ -388,17 +433,26 @@ public final class FluvialWaterPlanner {
 				if (top == WaterSurfaceResolver.NO_WATER) {
 					continue;
 				}
-				int lowest = columns.lowestNeighbourTop(x, z);
-				if (lowest >= top) {
-					continue;
-				}
-				for (int y = lowest + 1; y <= top; y++) {
-					if (seen.add(key(x, y, z, minBlockX, minBlockZ))) {
-						boxes.computeIfAbsent(y, k -> new ArrayList<>()).add(trace(columns, x, y, z, minBlockX, minBlockZ, bounds, seen));
-					}
+				int lowest = columns.lowestNeighbourTop(x, z, true);
+				if (lowest < top) {
+					above.add(new int[] { x, z, lowest + 1, top });
 				}
 			}
 		}
+		Map<Integer, List<int[]>> boxes = new TreeMap<>();
+		boolean broad = known ? columns.broad : BroadSteps.concern(columns, above, minBlockX, minBlockZ);
+		BroadSteps steps = broad ? new BroadSteps(columns, boxes, minBlockX, minBlockZ) : null;
+		int farthest = steps == null ? FLOOD_REACH : BroadFlood.REACH, limit = steps == null ? FLOOD_REACH + FLOOD_MARGIN : BroadFlood.REACH;
+		Bounds bounds = new Bounds(minBlockX - limit, minBlockZ - limit, maxBlockX + limit, maxBlockZ + limit);
+		Set<Long> seen = new HashSet<>();
+		for (int[] step : above) {
+			for (int y = step[2]; y <= step[3]; y++) {
+				if (seen.add(key(step[0], y, step[1], minBlockX, minBlockZ))) {
+					boxes.computeIfAbsent(y, k -> new ArrayList<>()).add(trace(columns, step[0], y, step[1], minBlockX, minBlockZ, bounds, seen));
+				}
+			}
+		}
+		if (steps != null) steps.addOpenLevels();
 		for (Map.Entry<Integer, List<int[]>> level : boxes.entrySet()) {
 			int y = level.getKey();
 			List<int[]> merged = merge(level.getValue());
@@ -415,20 +469,33 @@ public final class FluvialWaterPlanner {
 						}
 					}
 				}
+				if (steps != null && !grown) {
+					for (int[] step : steps.beyond(merged, y)) {
+						if (seen.add(key(step[0], y, step[1], minBlockX, minBlockZ))) {
+							merged.add(trace(columns, step[0], y, step[1], minBlockX, minBlockZ, bounds, seen));
+							grown = true;
+						}
+					}
+				}
 				merged = merge(merged);
 			}
+			level.setValue(merged);
 			for (int[] line : merged) {
-				int[] box = flood(columns, y, line);
+				int[] box = steps == null ? flood(columns, y, line) : steps.flood(y, line);
 				if (box == null || box[0] - FLOOD_MARGIN > maxBlockX || box[2] + FLOOD_MARGIN < minBlockX || box[1] - FLOOD_MARGIN > maxBlockZ
 					|| box[3] + FLOOD_MARGIN < minBlockZ) {
 					continue;
 				}
-				reach[0] = Math.max(reach[0], Math.min(FLOOD_REACH, minBlockX - box[0] + FLOOD_MARGIN));
-				reach[1] = Math.max(reach[1], Math.min(FLOOD_REACH, minBlockZ - box[1] + FLOOD_MARGIN));
-				reach[2] = Math.max(reach[2], Math.min(FLOOD_REACH, box[2] + FLOOD_MARGIN - maxBlockX));
-				reach[3] = Math.max(reach[3], Math.min(FLOOD_REACH, box[3] + FLOOD_MARGIN - maxBlockZ));
+				reach[0] = Math.max(reach[0], Math.min(farthest, minBlockX - box[0] + FLOOD_MARGIN));
+				reach[1] = Math.max(reach[1], Math.min(farthest, minBlockZ - box[1] + FLOOD_MARGIN));
+				reach[2] = Math.max(reach[2], Math.min(farthest, box[2] + FLOOD_MARGIN - maxBlockX));
+				reach[3] = Math.max(reach[3], Math.min(farthest, box[3] + FLOOD_MARGIN - maxBlockZ));
 			}
 		}
+		// A line of another water can lead on to a broad river. And one that was looked for may have no part in any flood here, or the land
+		// is old and has none: then the chunk plans as if nobody had asked.
+		if (broad != columns.broad) return floodReach(columns, minBlockX, minBlockZ, radius, true);
+		if (steps != null && steps.highest != Integer.MIN_VALUE) columns.steps = steps;
 		return reach;
 	}
 
@@ -567,7 +634,7 @@ public final class FluvialWaterPlanner {
 		return ring;
 	}
 
-	private static boolean keepsLiquidUnderIce(Columns columns, int x, int z, Freezer freezer) {
+	static boolean keepsLiquidUnderIce(Columns columns, int x, int z, Freezer freezer) {
 		int top = columns.top(x, z);
 		if (top == WaterSurfaceResolver.NO_WATER || columns.bed(x, z) != top - 1 || columns.lowestNeighbourTop(x, z) < top
 			|| columns.at(x, z).role != Role.CREEK) {
@@ -592,7 +659,7 @@ public final class FluvialWaterPlanner {
 		for (int k = 0; k < 4; k++) {
 			int nx = x + (k == 0 ? -1 : k == 1 ? 1 : 0), nz = z + (k == 2 ? -1 : k == 3 ? 1 : 0);
 			int top = tops[k] = columns.top(nx, nz);
-			if (top == WaterSurfaceResolver.NO_WATER) {
+			if (top == WaterSurfaceResolver.NO_WATER || columns.at(nx, nz).gravel()) {
 				continue;
 			}
 			still &= top >= t;
@@ -638,9 +705,13 @@ public final class FluvialWaterPlanner {
 	}
 
 	private static int[] flood(Columns columns, int y, int[] line, TrialFlood levels) {
+		return flood(columns, y, line, levels, new byte[(line[2] - line[0] + 1) * (line[3] - line[1] + 1)]);
+	}
+
+	/** @param state one zero for each column of the box, row by row. After the call 1 is a source at y, 2 is lower water that stays */
+	static int[] flood(Columns columns, int y, int[] line, TrialFlood levels, byte[] state) {
 		int w = line[2] - line[0] + 1, h = line[3] - line[1] + 1;
 		// 1: a source at y, 2: water below y that may flood, 0: anything else
-		byte[] state = new byte[w * h];
 		for (int z = 0; z < h; z++) {
 			for (int x = 0; x < w; x++) {
 				int top = columns.top(line[0] + x, line[1] + z);
@@ -649,10 +720,14 @@ public final class FluvialWaterPlanner {
 			}
 		}
 		int[] box = null;
-		for (boolean grown = true; grown;) {
+		boolean grown = true;
+		// A sweep carries a flood along with it to its end, against it by one column. So each starts at another corner.
+		for (int sweep = 0; grown; sweep++) {
 			grown = false;
-			for (int z = 0; z < h; z++) {
-				for (int x = 0; x < w; x++) {
+			for (int row = 0; row < h; row++) {
+				int z = (sweep & 1) == 0 ? row : h - 1 - row;
+				for (int place = 0; place < w; place++) {
+					int x = (sweep & 2) == 0 ? place : w - 1 - place;
 					if (state[x + z * w] != 2) {
 						continue;
 					}
@@ -678,7 +753,7 @@ public final class FluvialWaterPlanner {
 
 	private static boolean onStep(Columns columns, int x, int y, int z) {
 		int top = columns.top(x, z);
-		return top != WaterSurfaceResolver.NO_WATER && top >= y && columns.lowestNeighbourTop(x, z) < y;
+		return top != WaterSurfaceResolver.NO_WATER && top >= y && columns.lowestNeighbourTop(x, z, true) < y;
 	}
 
 	// The box (minX, minZ, maxX, maxZ) of the step line at level y through (x, z), within the bounds.
@@ -992,13 +1067,55 @@ public final class FluvialWaterPlanner {
 		return ((long) (x - minBlockX + 1024) << 42) | ((long) (z - minBlockZ + 1024) << 21) | (y + 1024);
 	}
 
-	record Column(int top, int bed, byte landform, @Nullable Biome lakeLandBiome, Role role, boolean mouthWater,
+	record Column(int top, int bed, byte landform, @Nullable Biome lakeLandBiome, Role role, byte protection,
 			byte reach, boolean smallPool) {
 		private static final byte NO_RIVER = -1;
-		private static final Column DRY = new Column(WaterSurfaceResolver.NO_WATER, 0, (byte) 0, null, Role.CREEK, false, NO_RIVER, false);
+		// The channel floor comes from the stored soft-water rule, even with falls off.
+		// Keep it in the spare reach bits, away from the ice protection flags.
+		private static final int BROAD = RiverDeposit.LARGE | (ColumnClass.CHANNEL_FLOOR >>> Byte.SIZE);
+		private static final Column DRY = new Column(WaterSurfaceResolver.NO_WATER, 0, (byte) 0, null, Role.CREEK, (byte) 0, NO_RIVER, false);
+
+		boolean noIce(Columns columns, int x, int z) {
+			if (this.protection != 0) return true;
+			// The lake can own the last source of a pool. Only the faces supplying its gravel stay open.
+			if (this.landform != FluvialLandform.LAKE) return false;
+			for (int k = 0; k < 4; k++) {
+				Column face = columns.at(x + (k == 0 ? -1 : k == 1 ? 1 : 0), z + (k == 2 ? -1 : k == 3 ? 1 : 0));
+				if (face.gravel() && face.bed == this.top - 1) return true;
+			}
+			return false;
+		}
+
+		boolean openChannel() {
+			return (this.protection << Byte.SIZE & ColumnClass.OPEN_WATER) != 0;
+		}
+
+		// BrookPools measures straight across a liquid path. Only a mouth ends its width measurement.
+		boolean mouthWater() {
+			return (this.protection & Cell.MOUTH_WATER) != 0;
+		}
 
 		boolean riverSurface() {
 			return this.reach != NO_RIVER;
+		}
+
+		/**
+		 * The gravel of a riffle: a wet column without water of its own, its top is its bed. What runs over it comes from the pool above,
+		 * and it is no lower water that this pool would fall into: the pool keeps its sources up to its rim.
+		 */
+		boolean gravel() {
+			return this.top == this.bed;
+		}
+
+		/** A river of new land whose floods are followed to their end. */
+		boolean broad() {
+			return this.riverSurface() && (this.reach & BROAD) == BROAD;
+		}
+
+		/** The river runs closer to the z axis, so its banks are nearest along x. */
+		boolean acrossX() {
+			int axis = this.reach & RiverDeposit.AXIS;
+			return axis >= 2 && axis <= 6;
 		}
 
 		boolean brook() {
@@ -1016,9 +1133,16 @@ public final class FluvialWaterPlanner {
 		final ColumnSampler sampler;
 		final int originX, originZ, size;
 		private final Column[] halo;
-		private final Map<Long, Column> beyond;
+		/** Columns beyond the halo, a page for each chunk they lie in. Most lookups stay on the last page. */
+		private final Map<Long, Column[]> beyond;
+		private Column[] page;
+		private int pageX, pageZ;
 		private Column[] trialBeyond;
 		final boolean anyWater;
+		/** Whether any column read so far lies in a broad river. */
+		boolean broad;
+		/** The steps {@link #floodReach} has found there, or null without one near enough to matter to the chunk. */
+		@Nullable BroadSteps steps;
 
 		Columns(Levels levels, ColumnSampler sampler, int originX, int originZ, int size) {
 			this(levels, sampler, originX, originZ, size, false);
@@ -1047,11 +1171,22 @@ public final class FluvialWaterPlanner {
 			Cell cell = this.sampler.sample(x, z);
 			int top = WaterSurfaceResolver.surfaceY(cell, this.levels);
 			if (top == WaterSurfaceResolver.NO_WATER) return Column.DRY;
-			boolean riverSurface = cell.fluvialSurface() && cell.fluvialLandform == FluvialLandform.CHANNEL;
-			return new Column(top, WaterSurfaceResolver.floorY(cell, this.levels), cell.fluvialLandform, cell.fluvialLakeLandBiome,
-				cell.fluvialRill == null ? Role.CREEK : cell.fluvialRill.role(), cell.fluvialMouthWater(),
-				riverSurface ? (byte) (cell.fluvialReach & (RiverDeposit.AXIS | RiverDeposit.LARGE)) : Column.NO_RIVER,
-				riverSurface && FluvialFreezePolicy.smallPool(cell));
+			byte protection = (byte) (cell.fluvialFlags & Cell.MOUTH_WATER);
+			byte reach = Column.NO_RIVER;
+			boolean pool = false;
+			int bed = WaterSurfaceResolver.floorY(cell, this.levels);
+			if (cell.fluvialSurface() && cell.fluvialLandform == FluvialLandform.CHANNEL) {
+				if (bed == top - 1 && ColumnClass.running(cell.fluvialClass)) top = bed;
+				// Keep the reader's high bit beside the mouth flag in the same byte. On dry banks it means hard rock.
+				protection |= (cell.fluvialClass & ColumnClass.OPEN_WATER) >>> Byte.SIZE;
+				reach = (byte) (cell.fluvialReach & (RiverDeposit.AXIS | RiverDeposit.MEDIUM | RiverDeposit.LARGE));
+				reach |= (cell.fluvialClass & ColumnClass.CHANNEL_FLOOR) >>> Byte.SIZE;
+				pool = FluvialFreezePolicy.smallPool(cell);
+			}
+			Column column = new Column(top, bed, cell.fluvialLandform, cell.fluvialLakeLandBiome,
+				cell.fluvialRill == null ? Role.CREEK : cell.fluvialRill.role(), protection, reach, pool);
+			this.broad |= column.broad();
+			return column;
 		}
 
 		Column at(int x, int z) {
@@ -1067,7 +1202,16 @@ public final class FluvialWaterPlanner {
 				if (cached == null) this.trialBeyond[index] = cached = this.read(x, z);
 				return cached;
 			}
-			return this.beyond.computeIfAbsent(((long) x << 32) | (z & 0xffffffffL), k -> this.read(x, z));
+			int px = x >> 4, pz = z >> 4;
+			if (this.page == null || px != this.pageX || pz != this.pageZ) {
+				this.page = this.beyond.computeIfAbsent(((long) px << 32) | (pz & 0xffffffffL), k -> new Column[WaterPlan.COLUMNS]);
+				this.pageX = px;
+				this.pageZ = pz;
+			}
+			int index = WaterPlan.column(x & 15, z & 15);
+			Column column = this.page[index];
+			if (column == null) this.page[index] = column = this.read(x, z);
+			return column;
 		}
 
 		int top(int x, int z) {
@@ -1098,13 +1242,18 @@ public final class FluvialWaterPlanner {
 			return false;
 		}
 
-		/** The lowest planned top among the water columns beside (x, z), or Integer.MAX_VALUE without one. */
+		/** The lowest planned top among the columns beside (x, z) that hold water of their own, or Integer.MAX_VALUE without one. */
 		int lowestNeighbourTop(int x, int z) {
+			return this.lowestNeighbourTop(x, z, false);
+		}
+
+		/** @param gravel whether gravel counts as well: no pool falls over its rim there, but a flood that comes to it finds the pool beside it */
+		int lowestNeighbourTop(int x, int z, boolean gravel) {
 			int lowest = Integer.MAX_VALUE;
 			for (int k = 0; k < 4; k++) {
-				int t = this.top(x + (k == 0 ? -1 : k == 1 ? 1 : 0), z + (k == 2 ? -1 : k == 3 ? 1 : 0));
-				if (t != WaterSurfaceResolver.NO_WATER) {
-					lowest = Math.min(lowest, t);
+				Column beside = this.at(x + (k == 0 ? -1 : k == 1 ? 1 : 0), z + (k == 2 ? -1 : k == 3 ? 1 : 0));
+				if (beside.top() != WaterSurfaceResolver.NO_WATER && (gravel || !beside.gravel())) {
+					lowest = Math.min(lowest, beside.top());
 				}
 			}
 			return lowest;

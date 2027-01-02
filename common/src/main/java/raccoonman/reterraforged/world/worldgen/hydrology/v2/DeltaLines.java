@@ -87,6 +87,7 @@ final class DeltaLines {
         final double[] away = new double[all.length];
         /** Per line the answer of the last {@link #at}: the distance and the way along the line, blocks. */
         final double[] distance = new double[all.length], along = new double[all.length];
+        boolean right;
         private double[] apart = new double[64];
         /** The parts that are asked now: those of the cell, or of a piece of it. */
         private int[] asked = segments, from = first, to = last;
@@ -336,6 +337,7 @@ final class DeltaLines {
             }
             distance[k] = Math.sqrt(best);
             along[k] = part < 0 ? 0.0 : position(line, part, share);
+            right = part >= 0 && line.ex[part] * (z - line.z[part]) > line.ez[part] * (x - line.x[part]);
         }
     }
 

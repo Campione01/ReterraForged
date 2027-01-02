@@ -16,6 +16,7 @@ final class ReadyPreviewHold {
 	/** The longest the tiles wait for the drafts: the time the first image of a view is meant to take. */
 	static final long LIMIT_MILLIS = 1000L;
 	private final List<Runnable> held = new ArrayList<>();
+	private CompletableFuture<Void> previous;
 	private int pending;
 	private boolean sealed, released;
 
@@ -48,6 +49,16 @@ final class ReadyPreviewHold {
 			this.pending++;
 		}
 		draft.whenComplete((value, error) -> this.computed());
+	}
+
+	// The focused pane requests its frame first. Both drafts and terrain tiles can run together, but only
+	// one source at a time asks for the native tiles of its exact pass. No worker waits on the other pane.
+	<T> CompletableFuture<T> beforeExact(CompletableFuture<T> climate) {
+		return this.previous == null ? climate : climate.thenCombine(this.previous, (tile, done) -> tile);
+	}
+
+	void afterExact(ReadyPreviewJob job) {
+		this.previous = job.finished();
 	}
 
 	/** The view change has asked for all its frames: the hold lets go when their drafts are computed, or after the limit. */

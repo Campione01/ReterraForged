@@ -8,6 +8,7 @@ import raccoonman.reterraforged.world.worldgen.noise.function.EdgeFunction;
 import raccoonman.reterraforged.world.worldgen.noise.function.Interpolation;
 import raccoonman.reterraforged.world.worldgen.noise.module.Cache2d;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noise;
+import raccoonman.reterraforged.world.worldgen.noise.module.NoiseGraph;
 import raccoonman.reterraforged.world.worldgen.noise.module.Noises;
 
 public class PresetTerrainNoise {
@@ -25,8 +26,9 @@ public class PresetTerrainNoise {
 		PresetTerrainTypeNoise.bootstrap(preset, ctx);
 		
 		Noise mountainChainAlpha = PresetNoiseData.registerAndWrap(ctx, MOUNTAIN_CHAIN_ALPHA, makeMountainChainAlpha(0));
-		Noise erosion = PresetNoiseData.registerAndWrap(ctx, EROSION, makeErosion(mountainChainAlpha));
-		Noise ridges = PresetNoiseData.registerAndWrap(ctx, RIDGES, makeRidges(mountainChainAlpha));
+		// These standalone entries have no terrain recipe to bind them before a direct read.
+		ctx.register(EROSION, NoiseGraph.bind(makeErosion(mountainChainAlpha), preset.rulesVersion(), 1.0F));
+		ctx.register(RIDGES, NoiseGraph.bind(makeRidges(mountainChainAlpha), preset.rulesVersion(), 1.0F));
 	}
 	
 	private static Noise makeMountainChainAlpha(int mountainSeed) {

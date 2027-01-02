@@ -19,6 +19,52 @@ import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialQueryOrigin;
 
 class HydrologySearchTest {
 	@Test
+	void plannerFollowsTheCallAndLeavesBothWorkerAndServerSearchAlone() {
+		try (var outer = HydrologySearch.open(true, () -> 0L); var nested = HydrologySearch.roadBiome()) {
+			assertTrue(HydrologySearch.active());
+			assertNull(HydrologySearch.road());
+			var token = HydrologySearch.token();
+			assertSame(token, HydrologySearch.roadCost(HydrologySearch::token));
+		}
+		assertThrows(IllegalArgumentException.class, () -> {
+			try (var call = HydrologySearch.roadBiome()) {
+				var road = HydrologySearch.road();
+				assertNotNull(road);
+				assertFalse(HydrologySearch.active());
+				CompletableFuture.runAsync(() -> {
+					assertNull(HydrologySearch.road());
+					try (var worker = HydrologySearch.roadBiome()) {
+						assertNotNull(HydrologySearch.road());
+						assertNotSame(road, HydrologySearch.road());
+					}
+					assertNull(HydrologySearch.road());
+				}).join();
+				try (var search = HydrologySearch.open(false, () -> 0L)) {
+					assertNull(HydrologySearch.road());
+				}
+				assertSame(road, HydrologySearch.road());
+				throw new IllegalArgumentException();
+			}
+		});
+		assertNull(HydrologySearch.road());
+	}
+
+	@Test
+	void onlyAnUnavailablePathCostRetriesOutsideTheSearch() {
+		var calls = new AtomicLong();
+		assertFalse(HydrologySearch.roadCost(() -> {
+			if (calls.incrementAndGet() == 1) {
+				assertTrue(HydrologySearch.active());
+				throw HydrologySearch.unavailable();
+			}
+			return HydrologySearch.active();
+		}));
+		assertTrue(calls.get() == 2);
+		assertThrows(IllegalStateException.class, () -> HydrologySearch.roadCost(() -> { throw new IllegalStateException(); }));
+		assertFalse(HydrologySearch.active());
+	}
+
+	@Test
 	void nestedSearchOwnsItsTokenAndRestoresTheOuterCommandOnNormalExit() {
 		try (var outer = HydrologySearch.open(true, () -> 0L)) {
 			var outerToken = HydrologySearch.token();

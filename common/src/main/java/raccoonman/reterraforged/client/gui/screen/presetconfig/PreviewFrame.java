@@ -31,22 +31,36 @@ record PreviewFrame(@Nullable PreviewTerrain.Land land, int centerX, int centerZ
 		return this.land == null ? null : this.land.biomes(view);
 	}
 
+	/** The final IDs under the colours. The managed placement map shows a different question. */
+	@Nullable
+	BiomeMap atlas() {
+		return this.biomes(RenderMode.ATLAS);
+	}
+
 	Levels levels() {
 		return this.heights.levels();
+	}
+
+	/** Keep the resolved lake, sea and frozen inks. Footprint coverage adds the channels thinner than one sample. */
+	static int shadeWater(RenderMode mode, @Nullable Cell cell, Levels levels, int color, float shade) {
+		if (mode != RenderMode.ATLAS || cell == null) return RealisticMarks.blendWater(color, shade);
+		if (shade <= 0 || AtlasRelief.water(cell, (cell.height - levels.water) * levels.worldHeight)) return color;
+		return AtlasRelief.river(color, cell.temperature, shade);
 	}
 
 	int size() {
 		return this.land == null ? PreviewTerrain.SIZE : this.land.tile().getBlockSize().size();
 	}
 
-	/** The world coordinate of the first sample on either axis lies this far before that of the middle. */
-	float origin() {
-		return PreviewTerrain.SIZE * this.sampleScale / 2.0F;
+	/** Where the samples of this picture lie: those of its tile, and those of a READY result, which it reads at the same columns. */
+	ReadyPreviewBase.Viewport samples() {
+		return ReadyPreviewBase.Viewport.ofTile(this.centerX, this.centerZ, this.sampleScale, PreviewTerrain.SIZE);
 	}
 
-	/** Where the READY facts of this picture are read. */
-	ReadyPreviewBase.Viewport readyView() {
-		return new ReadyPreviewBase.Viewport(this.centerX - this.origin(), this.centerZ - this.origin(), this.sampleScale, PreviewTerrain.SIZE, PreviewTerrain.SIZE);
+	/** Height in blocks of the already displayed surface, including a READY water surface. */
+	int heightAt(@Nullable ReadyPreviewFacts.Grid grid, Cell cell, int x, int z) {
+		if (grid != null && grid.solid(x, z) != Integer.MIN_VALUE) return Math.max(grid.solid(x, z), grid.fluid(x, z));
+		return (int) Math.floor(PreviewSurfaceHeight.top(cell, this.realistic) * this.levels().worldHeight);
 	}
 
 	/** The height a column stands at in the 3D view, as it is painted: a READY column at its solid top, else the tile's surface; NaN without either. */

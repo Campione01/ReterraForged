@@ -109,6 +109,89 @@ class Preview3DResizeTest {
 		assertNull(displayed.get());
 	}
 
+	@Test
+	void resizingOnlyTheFittedRasterKeepsTheTerrainPassAndRejectsOldPixels() {
+		var frames = new Preview3DFrames<String>();
+		var workers = new ArrayDeque<Runnable>();
+		var client = new ArrayDeque<Runnable>();
+		var displayed = new AtomicReference<String>();
+		var first = frames.request("island", 64.0F, 176, 176, false);
+		frames.deliver(first, Runnable::run, () -> {});
+		var refinement = frames.session().track(first.generation(), new CompletableFuture<>());
+		assertTrue(frames.paint(first.generation(), workers::add, client::add, current -> "window", displayed::set, Preview3DResizeTest::failed));
+		workers.removeFirst().run();
+
+		var next = frames.request("island", 64.0F, 366, 366, true);
+		assertEquals(first.generation(), next.generation());
+		assertFalse(refinement.isCancelled());
+		assertFalse(frames.paint(next.generation(), workers::add, client::add, current -> "duplicate", displayed::set, Preview3DResizeTest::failed));
+		assertTrue(workers.isEmpty(), "the first raster still owns the slot until the client sees it");
+		client.removeFirst().run();
+		assertNull(displayed.get());
+
+		assertTrue(frames.paint(next.generation(), workers::add, client::add, current -> "fullscreen", displayed::set, Preview3DResizeTest::failed));
+		workers.removeFirst().run();
+		assertNull(displayed.get(), "the worker cannot install a texture");
+		client.removeFirst().run();
+		assertEquals("fullscreen", displayed.get());
+		frames.close();
+		assertTrue(refinement.isCancelled());
+	}
+
+	@Test
+	void aTurnOrReadyUpdateCancelsTheWorkerAndClosingDropsItsQueuedSuccessor() {
+		var frames = new Preview3DFrames<String>();
+		var workers = new ArrayDeque<Runnable>();
+		var client = new ArrayDeque<Runnable>();
+		var displayed = new AtomicReference<String>();
+		long generation = windowed(frames).generation();
+		var live = new AtomicReference<Boolean>();
+		assertTrue(frames.paint(generation, workers::add, client::add, current -> {
+			frames.invalidate();
+			live.set(current.getAsBoolean());
+			return "old direction";
+		}, displayed::set, Preview3DResizeTest::failed));
+		workers.removeFirst().run();
+		assertEquals(Boolean.FALSE, live.get());
+		client.removeFirst().run();
+		assertNull(displayed.get());
+		assertTrue(frames.session().isCurrent(generation), "a turn must not regenerate the land");
+
+		assertTrue(frames.paint(generation, workers::add, client::add, current -> "coarse", displayed::set, Preview3DResizeTest::failed));
+		workers.removeFirst().run();
+		frames.invalidate();
+		client.removeFirst().run();
+		assertNull(displayed.get());
+
+		assertTrue(frames.paint(generation, workers::add, client::add, current -> "exact", displayed::set, Preview3DResizeTest::failed));
+		workers.removeFirst().run();
+		frames.close();
+		client.removeFirst().run();
+		assertFalse(frames.painting());
+		assertNull(displayed.get());
+		assertFalse(frames.paint(generation, workers::add, client::add, current -> "closed", displayed::set, Preview3DResizeTest::failed));
+	}
+
+	@Test
+	void staleVersionsModesAndDirectionsCannotBePicked() {
+		var frame = new PreviewFrame(null, 0, 0, 8.0F, 2048, 1.0F, null, false, true);
+		var coarse = new ReadyPreviewFacts.Grid(RenderMode.HYPSOMETRIC, 1, null, new int[1], new int[1], new int[1], new float[1], new int[1]);
+		var exact = new ReadyPreviewFacts.Grid(coarse.mode(), coarse.size(), coarse.identity(), coarse.colors(), coarse.solid(), coarse.fluid(), coarse.runoffArea(), coarse.reading());
+		var original = new Preview3DRaster.Source(1, frame, coarse, null, RenderMode.HYPSOMETRIC, true, PreviewTurn.SOUTH, 176, 176);
+		assertTrue(original.matches(new Preview3DRaster.Source(1, frame, coarse, null, RenderMode.HYPSOMETRIC, true, PreviewTurn.SOUTH, 176, 176)));
+		assertFalse(original.matches(null));
+		assertFalse(original.matches(new Preview3DRaster.Source(2, frame, coarse, null, RenderMode.HYPSOMETRIC, true, PreviewTurn.SOUTH, 176, 176)));
+		assertFalse(original.matches(new Preview3DRaster.Source(1, frame, exact, null, RenderMode.HYPSOMETRIC, true, PreviewTurn.SOUTH, 176, 176)));
+		assertFalse(original.matches(new Preview3DRaster.Source(1, frame, coarse, null, RenderMode.ATLAS, true, PreviewTurn.SOUTH, 176, 176)));
+		assertFalse(original.matches(new Preview3DRaster.Source(1, frame, coarse, null, RenderMode.HYPSOMETRIC, false, PreviewTurn.SOUTH, 176, 176)));
+		assertFalse(original.matches(new Preview3DRaster.Source(1, frame, coarse, null, RenderMode.HYPSOMETRIC, true, PreviewTurn.WEST, 176, 176)));
+		assertFalse(original.matches(new Preview3DRaster.Source(1, frame, coarse, null, RenderMode.HYPSOMETRIC, true, PreviewTurn.SOUTH, 176, 177)));
+	}
+
+	private static void failed(Throwable failure) {
+		throw new AssertionError(failure);
+	}
+
 	private static Preview3DFrames.Request<String> windowed(Preview3DFrames<String> frames) {
 		return frames.request("same terrain", PreviewScale.isometricSampleScale(57, 176), 176, 176, false);
 	}

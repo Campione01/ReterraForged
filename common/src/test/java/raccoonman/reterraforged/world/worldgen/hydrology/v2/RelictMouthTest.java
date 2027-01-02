@@ -53,11 +53,11 @@ public final class RelictMouthTest {
     }
 
     /** The native survey also exercises this branch at the next page boundary, with base height 96. */
-    public static BlockCompositionAssembly.Result compileOpenBranch(AdaptiveLakeShore.OwnedBase base) {
+    public static BlockCompositionAssembly.Result compileOpenBranch(OwnedBase base) {
         return compose(branch(false), base);
     }
 
-    private static BlockCompositionAssembly.Result compose(StoredForm form, AdaptiveLakeShore.OwnedBase base) {
+    private static BlockCompositionAssembly.Result compose(StoredForm form, OwnedBase base) {
         var h = form.header;
         var lattice = new Lattice(h.width, h.height, h.spacing);
         var land = new byte[lattice.size];
@@ -153,7 +153,7 @@ public final class RelictMouthTest {
         return List.copyOf(rows.values());
     }
 
-    private static final class Account implements AdaptiveLakeShore.OwnedBase, BlockCompositionAssembly.Lease {
+    private static final class Account implements OwnedBase, BlockCompositionAssembly.Lease {
         final Map<String, Long> pending = new HashMap<>(), live = new HashMap<>();
         final CancellationException refusal = new CancellationException("edit page");
         boolean refuse, measured, assembled;

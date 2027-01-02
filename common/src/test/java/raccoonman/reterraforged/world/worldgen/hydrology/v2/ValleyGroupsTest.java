@@ -12,6 +12,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicIntegerArray;
 import java.util.concurrent.locks.LockSupport;
+import java.util.function.IntSupplier;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -111,9 +112,15 @@ class ValleyGroupsTest {
 
     /** Solves the groups on several lanes and looks whether all room comes back. */
     private static Groups solve(int lanes, long room, Making making, int[]... radii) {
+        return solve(lanes, room, SolveControl.NONE, making, radii);
+    }
+
+    private static Groups solve(int lanes, long room, SolveControl control, Making making, int[]... radii) {
         var ground = new ValleyDiscoveryTest.Plan(0, H, WIDTH, 1, true);
         var stats = new ValleyGradeProjection.Counts();
-        var in = stats.inputs = ground.inputs();
+        var flatGround = ground.inputs();
+        var in = stats.inputs = new ValleyGradeProjection.Inputs(flatGround.state(), flatGround.flow(), flatGround.dz(), flatGround.floor(),
+            flatGround.flags(), flatGround.extra(), control, flatGround.blocked());
         stats.sections = true;
         stats.groupRoom = room;
         var flat = new TerraceDrainage.ParallelHeightSource() {
@@ -156,6 +163,42 @@ class ValleyGroupsTest {
             }
         }
         assertTrue(again > 0 && gone > 0, again + " trials on kept panels, " + gone + " kept panels have given way");
+    }
+
+    /** The coordinator, who only waits, can see at any time how far the groups are. Nothing is asked behind them. */
+    @Test void theCountOfSettledWindowsRisesWhileTheLanesWorkAndEndsAtItsTotal() {
+        class Waiting implements SolveControl, PublicationProgress {
+            IntSupplier count;
+            int total, last;
+            final List<Integer> seen = new ArrayList<>();
+
+            @Override public boolean cancelled() { return false; }
+            @Override public void progress(String stage, double fraction) {}
+            @Override public void publication(Step step, int completed, int total) {}
+            @Override public void follow(Step step, IntSupplier completed, int total) {
+                assertEquals(Step.GROUPS, step);
+                if (completed == null) last = count.getAsInt();
+                count = completed;
+                this.total = total;
+            }
+
+            synchronized void look() { seen.add(count.getAsInt()); }
+        }
+        int[][] radii = {{384, 96, 192}, {96, 96}, {48, 48, 48}, {192}};
+        for (int lanes : new int[]{1, 6}) {
+            var coordinator = new Waiting();
+            // Without room for panels the windows of later rounds are prepared again, and that does not count twice.
+            solve(lanes, 0, coordinator, (crew, section, stats) -> new Groups(crew, section, stats) {
+                @Override void enter(int group, int window, Step step, int strip) { coordinator.look(); }
+            }, radii);
+            assertNull(coordinator.count, "still asked behind the groups");
+            assertEquals(2 * 9, coordinator.total);
+            assertEquals(coordinator.total, coordinator.last);
+            assertEquals(0, coordinator.seen.getFirst());
+            for (int i = 1; i < coordinator.seen.size(); i++) assertTrue(coordinator.seen.get(i) >= coordinator.seen.get(i - 1), "the count fell");
+            // One lane looks after each window it has prepared. Several may prepare some between two looks.
+            assertTrue(coordinator.seen.stream().distinct().count() > (lanes == 1 ? 9 : 2), lanes + " lanes: " + coordinator.seen);
+        }
     }
 
     /** A kept panel leaves the windows at work the room they still claim. Without it none of them could go on. */

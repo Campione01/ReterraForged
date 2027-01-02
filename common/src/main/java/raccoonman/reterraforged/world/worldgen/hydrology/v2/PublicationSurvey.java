@@ -4,7 +4,7 @@ package raccoonman.reterraforged.world.worldgen.hydrology.v2;
  * Publication-only support for a deterministic exact base. Planning may precompute pure heights,
  * but only ordered height and finiteness reads consume them or report a sampling failure.
  */
-public interface PublicationSurvey extends AdaptiveLakeShore.OwnedBase {
+public interface PublicationSurvey extends OwnedBase {
     int PROFILE_BATCH = 1024;
 
     /** Only a hybrid final placement view requests the additional component proof. */

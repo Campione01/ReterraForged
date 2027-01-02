@@ -11,6 +11,21 @@ import raccoonman.reterraforged.world.worldgen.noise.module.Noises;
 import raccoonman.reterraforged.world.worldgen.noise.module.TerrainNoiseBounds;
 
 public class Domains {
+	/** Maximum displacement of either coordinate, including the intermediate step of a compound warp. */
+	public static float displacement(Domain domain) {
+		return switch (domain) {
+			case DirectWarp d -> 0.0F;
+			case DomainWarp d -> Math.max(extent(d.mappedX()), extent(d.mappedZ())) * extent(d.distance());
+			case DirectionWarp d -> extent(d.strength());
+			case AddWarp d -> displacement(d.input1()) + displacement(d.input2());
+			case CompoundWarp d -> displacement(d.input1()) + displacement(d.input2());
+			default -> Float.POSITIVE_INFINITY;
+		};
+	}
+
+	private static float extent(Noise noise) {
+		return Math.max(Math.abs(noise.minValue()), Math.abs(noise.maxValue()));
+	}
 
 	public static void bootstrap() {
 		register("domain", DomainWarp.CODEC);

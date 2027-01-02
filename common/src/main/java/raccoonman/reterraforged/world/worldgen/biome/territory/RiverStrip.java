@@ -10,6 +10,7 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.ColumnClass;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverDeposit;
 import raccoonman.reterraforged.world.worldgen.hydrology.v2.RiverGrowth;
 import raccoonman.reterraforged.world.worldgen.noise.module.Simplex;
+import raccoonman.reterraforged.world.worldgen.surface.fluvial.WaterSurfaceResolver;
 
 /** A distance field on the finished tile. Only wet river columns can supply a bank. */
 final class RiverStrip {
@@ -51,13 +52,13 @@ final class RiverStrip {
 	static boolean wetted(Cell cell) {
 		if (cell.fluvialWetland || ColumnClass.place(cell.fluvialClass) == ColumnClass.PLACE_DRY_BED) return false;
 		return cell.fluvialLandform == FluvialLandform.CHANNEL && cell.fluvialWaterLevel > cell.height
-			|| FluvialLandform.isRill(cell.fluvialLandform) && cell.fluvialWaterLevel > 0;
+			|| FluvialLandform.isRill(cell.fluvialLandform) && WaterSurfaceResolver.hasPublishedLevel(cell);
 	}
 
 	void seed(int p, Cell cell, Heightmap map) {
 		this.nearest[p] = p;
 		this.distance[p] = 0;
-		this.height[p] = (short) map.levels().scale(cell.fluvialWaterLevel);
+		this.height[p] = (short) WaterSurfaceResolver.publishedTop(cell, map.levels().worldHeight);
 		this.width[p] = (byte) (cell.terrain.isRiver() && cell.fluvialLandform == FluvialLandform.CHANNEL ? 96 : 4);
 		if (map.levels().riverFaceCover && RiverDeposit.guest(cell.fluvialReach) && (cell.fluvialGrowth & RiverGrowth.GORGE) == 0) {
 			if (this.guest == null) this.guest = new boolean[this.width.length];

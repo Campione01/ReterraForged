@@ -13,7 +13,7 @@ class ReliefScanTest {
      * deeper than the base. */
     private static final class Terrain implements ReliefScan.SplitGround {
         final float[] base = new float[SIDE * SIDE], surface = new float[SIDE * SIDE];
-        int loads, quarters;
+        int loads, quarters, columns;
         boolean split;
 
         Terrain(long seed) {
@@ -34,18 +34,19 @@ class ReliefScanTest {
 
         @Override public void load(int x, int z, float[] base, float[] surface, int offset) {
             loads++;
-            read(x, z, base, surface, offset, ReliefScan.EDGE);
+            read(x, z, base, surface, offset, ReliefScan.EDGE, ReliefScan.EDGE);
         }
 
         @Override public boolean divides(int x, int z) { return split; }
 
-        @Override public void quarter(int x, int z, float[] base, float[] surface, int offset) {
+        @Override public void part(int x, int z, int width, int height, float[] base, float[] surface, int offset) {
             quarters++;
-            read(x, z, base, surface, offset, ReliefScan.EDGE / 2);
+            read(x, z, base, surface, offset, width, height);
         }
 
-        private void read(int x, int z, float[] base, float[] surface, int offset, int side) {
-            for (int j = 0; j < side; j++) for (int i = 0; i < side; i++) {
+        private void read(int x, int z, float[] base, float[] surface, int offset, int width, int height) {
+            columns += width * height;
+            for (int j = 0; j < height; j++) for (int i = 0; i < width; i++) {
                 int p = j * ReliefScan.EDGE + i;
                 int a = x + p % ReliefScan.EDGE, b = z + p / ReliefScan.EDGE;
                 boolean out = a < 0 || b < 0 || a >= SIDE || b >= SIDE;
@@ -115,6 +116,21 @@ class ReliefScanTest {
         for (int count : answers) assertTrue(count > 0, java.util.Arrays.toString(answers));
         assertTrue(full > 0 && pauses > 0 && exits > 0 && proofs > 0 && fewer > 0,
             full + " full, " + pauses + " pauses, " + exits + " exits, " + proofs + " proofs, " + fewer + " with few tiles");
+    }
+
+    @Test void aDryRimReachedFirstDoesNotNeedTheLowerRowsOfTheFlat() {
+        var terrain = new Terrain(1);
+        terrain.split = true;
+        java.util.Arrays.fill(terrain.base, 100);
+        java.util.Arrays.fill(terrain.surface, 100);
+        int low = 192 * SIDE + 192;
+        terrain.surface[low] = 97;
+        // The wet neighbour waits behind an unbroken way north on the flat.
+        terrain.surface[low + SIDE] = terrain.base[low + SIDE] = Float.NEGATIVE_INFINITY;
+        var scan = scan(terrain, ReliefScan.tiles(RADIUS), () -> false);
+        assertEquals(ReliefScan.SETTLED, scan.decide(96, 96, RADIUS, false, true));
+        assertTrue(scan.dry);
+        assertTrue(terrain.columns <= 4 * 256 + 2 * RADIUS, "read " + terrain.columns);
     }
 
     @Test void aSiteReusesTheTilesOfItsNeighbour() {

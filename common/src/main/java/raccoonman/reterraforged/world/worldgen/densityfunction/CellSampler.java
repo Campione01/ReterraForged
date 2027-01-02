@@ -50,9 +50,10 @@ public record CellSampler(Supplier<WorldLookup> deferredLookup, Field field) imp
 		return Thread.currentThread().threadId() == renderThread;
 	}
 
-	// Both ocean ranges include their shared endpoint. A tie depends on the search tree's last hit.
+	// Adjacent climate ranges include their shared endpoint. A tie depends on the search tree's last hit.
 	private static final float DEEP_OCEAN_MAX = Climate.unquantizeCoord(Climate.quantizeCoord(Continentalness.DEEP_OCEAN.max()) - 1);
 	private static final float SHALLOW_OCEAN_MIN = Climate.unquantizeCoord(Climate.quantizeCoord(Continentalness.OCEAN.min()) + 1);
+	private static final float COAST_MAX = Climate.unquantizeCoord(Climate.quantizeCoord(Continentalness.NEAR_INLAND.min()) - 1);
 
 	/** @deprecated Direct samples no longer keep a shared thread-local cell. */
 	@Deprecated
@@ -107,14 +108,54 @@ public record CellSampler(Supplier<WorldLookup> deferredLookup, Field field) imp
 		return cell.fakeWaterBiome;
 	}
 
+	private static boolean lowCoast(Cell cell, Levels levels) {
+		return levels.coastalColumns && cell.terrain.isCoast() && cell.height + cell.beachNoise < levels.water(5)
+			&& !FluvialLandform.holdsWater(cell.fluvialLandform) && cell.fluvialLandform != FluvialLandform.SEA;
+	}
+
+	/** Only a shore whose relief changes the beach decision needs a separate climate sample. */
+	private static final class Shore extends Cell {
+		final boolean coastal;
+
+		Shore(Cell cell, boolean coastal) {
+			this.copyFrom(cell);
+			this.coastal = coastal;
+		}
+
+		static Cell sample(Cell cell, Heightmap map, int x, int z) {
+			boolean beach = cell.continentEdge < map.controlPoints().beach;
+			// Only the first three erosion intervals can turn a beach into stony shore.
+			boolean rocky = Climate.quantizeCoord(cell.erosion) <= Climate.quantizeCoord(Erosion.LEVEL_2.max());
+			boolean coastal = !cell.fluvialMouthWater() && (rocky ? cliff(map, x, z) : beach);
+			return coastal == beach ? cell : new Shore(cell, coastal);
+		}
+
+		// The tile's gradient includes drops into water and the search point has none. Both have
+		// the same original ground. Look for a rise steeper than 1:1 within one quart on land.
+		private static boolean cliff(Heightmap map, int x, int z) {
+			int reach = QuartPos.toBlock(1);
+			var ground = new Cell.GeometrySample();
+			int foot = Math.max(map.levels().waterY, height(map, ground, x, z));
+			return height(map, ground, x - reach, z) > foot + reach || height(map, ground, x + reach, z) > foot + reach
+				|| height(map, ground, x, z - reach) > foot + reach || height(map, ground, x, z + reach) > foot + reach;
+		}
+
+		private static int height(Heightmap map, Cell ground, int x, int z) {
+			map.applyTerrainAboveWater(ground.reset(), x, z);
+			return map.levels().scale(ground.height);
+		}
+	}
+
 	public static class Cache2d {
 		private long lastPos = Long.MAX_VALUE;
 		private Object lastLookupIdentity;
+		private int lastTileChanges;
 		private boolean lastLoad;
 		private boolean lastClimate;
 		/** Whether a tile gave the cell when it was read last. */
 		boolean fromTile;
-		private final Cell cell = new Cell.BiomeSample();
+		private final Cell source = new Cell.BiomeSample();
+		private Cell cell = this.source;
 		@Nullable
 		private ChunkValues chunkValues;
 		
@@ -133,13 +174,17 @@ public record CellSampler(Supplier<WorldLookup> deferredLookup, Field field) imp
 			// A search must recheck its deadline and lazy owner, even at the same position.
 			// Never reuse or publish a search sample across the boundary with generation.
 			Object lookupIdentity = lookup.inBoundedSearch() ? null : lookup.cacheIdentity();
+			int tileChanges = load || lookupIdentity == null ? 0 : lookup.tileChanges();
 			if(lookupIdentity == null || this.lastPos != packedPos || this.lastLookupIdentity != lookupIdentity
-					|| this.lastLoad != load || this.lastClimate != sampleClimate) {
+					|| this.lastLoad != load || this.lastClimate != sampleClimate || this.lastTileChanges != tileChanges) {
 				if (lookupIdentity != null && onRenderThread()) return lookup.renderCell(blockX, blockZ);
 				// A deferred search can unwind after resetting this shared cell.
 				this.lastLookupIdentity = null;
-				this.fromTile = lookup.applyCell(this.cell.reset(), blockX, blockZ, load, sampleClimate);
-				lookup.getHeightmap().fakeWaterBiomeResolver().apply(this.cell);
+				this.cell = this.source.reset();
+				this.fromTile = lookup.applyCell(this.cell, blockX, blockZ, load, sampleClimate);
+				Heightmap map = lookup.getHeightmap();
+				if (lowCoast(this.cell, map.levels())) this.cell = Shore.sample(this.cell, map, blockX, blockZ);
+				map.fakeWaterBiomeResolver().apply(this.cell);
 				if (this.cell.fakeWaterBiome.isRiver()) {
 					this.cell.erosion = Erosion.LEVEL_6.mid();
 					this.cell.weirdness = Weirdness.VALLEY.mid();
@@ -156,6 +201,7 @@ public record CellSampler(Supplier<WorldLookup> deferredLookup, Field field) imp
 					}
 				}
 				this.lastPos = packedPos;
+				this.lastTileChanges = tileChanges;
 				this.lastLoad = load;
 				this.lastClimate = sampleClimate;
 				this.lastLookupIdentity = lookupIdentity;
@@ -210,7 +256,13 @@ public record CellSampler(Supplier<WorldLookup> deferredLookup, Field field) imp
 			int column = column(blockX, blockZ);
 			float value = columns[column];
 			if (Float.isNaN(value)) {
-				columns[column] = value = field.read(this.chunk.sample(field, blockX, blockZ, this.cell), heightmap);
+				Cell sample = this.chunk.sample(field, blockX, blockZ, this.cell);
+				if (field == Field.CONTINENT && lowCoast(sample, heightmap.levels())) {
+					// A packed continent sample omits erosion and the water flags.
+					if (sample == this.cell) this.chunk.read(blockX, blockZ, sample);
+					sample = Shore.sample(sample, heightmap, blockX, blockZ);
+				}
+				columns[column] = value = field.read(sample, heightmap);
 			}
 			return value;
 		}
@@ -394,11 +446,16 @@ public record CellSampler(Supplier<WorldLookup> deferredLookup, Field field) imp
 					return NoiseUtil.lerp(Continentalness.COAST.min(), Continentalness.COAST.min() + (Continentalness.COAST.max() - Continentalness.COAST.min()) * 0.3F, alpha);
 				}
 				
-				if(cell.terrain.getDelegate() == TerrainCategory.BEACH && cell.height + cell.beachNoise < levels.water(5)) {
+				// A point and BeachDetect can disagree on the tag. Use the beach transition in both.
+				boolean shore = levels.coastalColumns
+					? lowCoast(cell, levels) && (cell instanceof Shore column ? column.coastal : cell.continentEdge < beach)
+					: cell.terrain.getDelegate() == TerrainCategory.BEACH && cell.height + cell.beachNoise < levels.water(5);
+				if (shore) {
 					if (beach == shallowOcean) return Continentalness.COAST.mid();
 					float alpha = NoiseUtil.clamp(cell.continentEdge, shallowOcean, beach);
 					alpha = NoiseUtil.lerp(alpha, shallowOcean, beach, 0.0F, 1.0F);
-					return NoiseUtil.lerp(Continentalness.COAST.min(), Continentalness.COAST.max(), alpha);
+					float value = NoiseUtil.lerp(Continentalness.COAST.min(), Continentalness.COAST.max(), alpha);
+					return levels.coastalColumns ? Math.min(COAST_MAX, value) : value;
 				}
 			
 				if (inland == beach) return Continentalness.NEAR_INLAND.mid();

@@ -61,6 +61,25 @@ class ReadyPreviewJobTest {
 	}
 
 	@Test
+	void cancellingDuringTheFirstFlowPassStopsTheCoursesAndPublishesNothing() throws Exception {
+		var view = new ReadyPreviewBase.Viewport(0, 0, 2, SIZE, SIZE);
+		var job = new ReadyPreviewJob(RenderMode.FLUVIAL_FLOW, false, view, IDENTITY, this.workers, 2, 0, NO_CAP, () -> true);
+		var river = FlowLinesTest.river(6, view.step());
+		this.source.beforeFlow = check -> {
+			job.cancel();
+			assertThrows(CancellationException.class, () -> FlowLines.Courses.of(river.vectors(), check));
+			assertThrows(CancellationException.class, () -> FlowLines.of(List.of(river), view, check));
+			// Even a source returning normally after cancellation must not publish.
+		};
+		job.begin(this.source, new Object());
+		this.workers.runAll();
+		assertTrue(job.cancelled());
+		assertTrue(job.first().isCancelled());
+		assertNull(job.latest());
+		assertEquals(0, job.firstVersion());
+	}
+
+	@Test
 	void theFirstCopyComesFromTheCoarsestLatticeAlone() throws Exception {
 		var job = this.job(0, () -> true);
 		job.begin(this.source, new Object());
@@ -441,12 +460,60 @@ class ReadyPreviewJobTest {
 	}
 
 	@Test
+	void pairedViewsGetBothDraftsButOnlyOneExactPassEvenWhenTheFirstIsCancelled() throws Exception {
+		var second = new FakeSource();
+		try {
+			var hold = new ReadyPreviewHold();
+			var focused = this.job(0, () -> true);
+			focused.begin(this.source, new Object());
+			hold.afterExact(focused);
+			var other = this.job(0, () -> true);
+			other.begin(second, new Object(), hold.beforeExact(CompletableFuture.completedFuture(null)));
+			this.workers.runAll();
+			assertTrue(focused.first().isDone());
+			assertTrue(other.first().isDone());
+			assertEquals(1, this.source.requests.get());
+			assertEquals(0, second.requests.get());
+			focused.cancel();
+			assertTrue(this.source.tiles.isCancelled());
+			assertEquals(1, second.requests.get());
+			second.finish();
+			assertTrue(other.finished().isDone());
+			assertTrue(other.latest().complete());
+		} finally {
+			second.tileWorker.shutdownNow();
+		}
+	}
+
+	@Test
+	void theTwoLensesMoveTogetherButKeepTheirOwnLayerAndZoom() {
+		var map = new PreviewView();
+		map.mode = RenderMode.ATLAS;
+		var solid = new PreviewView(map);
+		assertEquals(68, 1 + map.zoom * 99, 0.0001);
+		assertEquals(95, 1 + solid.zoom * 99, 0.0001);
+		map.look(1234, -56);
+		assertEquals(1234, solid.centerX());
+		solid.drag(-765.25, -811.125);
+		assertEquals(-811.125, map.exactZ());
+		assertEquals(-765.25, map.exactX());
+		assertFalse(map.followSpawn(0, 0));
+		solid.zoom = 0;
+		assertEquals(68, 1 + map.zoom * 99, 0.0001);
+		assertEquals(RenderMode.HYPSOMETRIC, solid.mode);
+		assertEquals(RenderMode.ATLAS, map.mode);
+		map.returnToSpawn();
+		assertTrue(solid.followSpawn(50, 78));
+		assertEquals(78, map.centerZ());
+	}
+
+	@Test
 	void theNativeTilesAreThoseThatHoldAnOwnedPixelEachCountedOnce() {
 		var layers = new ReadyPreviewLayers(SIZE);
 		assertEquals(0, layers.nativeTiles(new ReadyPreviewBase.Viewport(0, 0, 1, SIZE, SIZE), 8), "a view that owns nothing needs no tile");
 		// Pixels 3 blocks wide from block -19 across and from 8 down, in tiles of 8, so the tiles change every 2 or 3 pixels on both sides
 		// of block 0; and pixels 40 blocks wide, each in a tile of its own.
-		for (var view : List.of(new ReadyPreviewBase.Viewport(-20.5F, 7, 3, SIZE, SIZE), new ReadyPreviewBase.Viewport(-300, -300, 40, SIZE, SIZE))) {
+		for (var view : List.of(new ReadyPreviewBase.Viewport(-19, 8.5F, 3, SIZE, SIZE), new ReadyPreviewBase.Viewport(-280, -280, 40, SIZE, SIZE))) {
 			layers = new ReadyPreviewLayers(SIZE);
 			var point = new ReadyPreviewLayers.Point();
 			Set<Long> expected = new HashSet<>();
@@ -589,6 +656,13 @@ class ReadyPreviewJobTest {
 		volatile CompletableFuture<Void> tiles;
 		volatile boolean closed;
 		volatile int tileSide = 8;
+		Consumer<Runnable> beforeFlow = check -> {};
+
+		@Override
+		public FlowLines flowLines(ReadyPreviewBase.Viewport view, Runnable checkCurrent) {
+			this.beforeFlow.accept(checkCurrent);
+			return null;
+		}
 
 		@Override
 		public boolean coarse(RenderMode mode, boolean geometry, int x, int z, Probe probe, ReadyPreviewLayers.Point out) {

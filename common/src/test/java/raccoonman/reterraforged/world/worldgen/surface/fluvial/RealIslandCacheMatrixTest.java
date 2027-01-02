@@ -328,35 +328,37 @@ class RealIslandCacheMatrixTest {
 	void theSamplersRememberedCellIsTiedToItsLookup() {
 		RealIslandFixture f = RealIslandFixture.get();
 		BlockSample sample = new BlockSample();
-		int[] wet = null;
-		for (int z = f.box[1]; z <= f.box[3] && wet == null; z += 8) {
-			for (int x = f.box[0]; x <= f.box[2] && wet == null; x += 8) {
+		// A channel can cover its quart origin too. Find one whose origin is a bank
+		// on the actual terrain before asking either lookup for the remembered cell.
+		Cell base = new Cell();
+		int[] bank = null;
+		for (int z = f.box[1]; z <= f.box[3] && bank == null; z += 8) {
+			for (int x = f.box[0]; x <= f.box[2] && bank == null; x += 8) {
 				f.reader.sample(x, z, 200.0, sample);
 				if (sample.owned && sample.landform == BlockSample.CHANNEL) {
-					wet = new int[] { x & ~3, z & ~3 };
+					int bx = x & ~3, bz = z & ~3;
+					f.heightmap.applyTerrain(base.reset(), bx, bz);
+					f.reader.sample(bx, bz, base.height * (double) f.levels.worldHeight, sample);
+					if (sample.owned && sample.landform == BlockSample.BANK) bank = new int[] { bx, bz };
 				}
 			}
 		}
-		assertNotNull(wet, "no channel on the island");
-		// The lookup aligns to the biome grid. In 5b the first sampled channel's aligned point is a bank.
-		Cell base = new Cell();
-		f.heightmap.applyTerrain(base, wet[0], wet[1]);
-		f.reader.sample(wet[0], wet[1], base.height * (double) f.levels.worldHeight, sample);
+		assertNotNull(bank, "no channel with an aligned bank on the island");
 		assertTrue(sample.owned, "the aligned point is owned by the overlay");
 		assertEquals(BlockSample.BANK, sample.landform, "the reader marks the aligned point as a bank");
 		GeneratorContext realistic = f.context();
 		GeneratorContext off = GeneratorContext.makeCached(f.preset, f.noise, RealIslandFixture.SEED, TestContexts.TILE_SIZE, TestContexts.BATCH_COUNT, false, null);
 		try {
 			CellSampler.Cache2d sampler = new CellSampler.Cache2d();
-			Cell first = sampler.getAndUpdate(realistic.lookup, wet[0], wet[1], true);
+			Cell first = sampler.getAndUpdate(realistic.lookup, bank[0], bank[1], true);
 			assertNotEquals(FluvialLandform.NONE, first.fluvialLandform, "the aligned point has an overlay mark");
 			assertEquals(FluvialLandform.BANK, first.fluvialLandform, "the overlay at the aligned point");
 			float overlayHeight = first.height;
-			Cell second = sampler.getAndUpdate(off.lookup, wet[0], wet[1], true);
+			Cell second = sampler.getAndUpdate(off.lookup, bank[0], bank[1], true);
 			assertSame(first, second, "the sampler keeps one cell object");
 			assertEquals(FluvialLandform.NONE, second.fluvialLandform, "the same position in a world without the overlay");
 			assertNotEquals(overlayHeight, second.height, "the height remembered for the other world");
-			Cell again = sampler.getAndUpdate(realistic.lookup, wet[0], wet[1], true);
+			Cell again = sampler.getAndUpdate(realistic.lookup, bank[0], bank[1], true);
 			assertEquals(FluvialLandform.BANK, again.fluvialLandform, "back in the first world");
 		} finally {
 			realistic.close();

@@ -8,6 +8,75 @@ import static org.junit.jupiter.api.Assertions.*;
 import static raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm.*;
 
 class LakeOutletLipTest {
+    @Test void aTributaryOnTheStraightApproachPinsOnlyANonOutlet() {
+        for (boolean outlet : new boolean[]{true, false}) {
+            int node = outlet ? 0 : 8;
+            var land = GateFixtures.flatForm(0, new int[]{node, 0, node, 0}, 110, 120);
+            var lines = GateFixtures.drawnVectors(land,
+                new GateFixtures.Drawn().at(0, 0, 120, 20).at(4, 0, 120, 20).at(12, 0, 120, 20)
+                    .at(12, 8, 120, 20).at(12, 12, 119, 20),
+                new GateFixtures.Drawn().at(4, 24, 120, 6).at(4, 0, 120, 6));
+            lines.receiving[1] = 0;
+            lines.end[1] = ChannelVectors.END_JOIN;
+            var table = RiverTable.neutral(lines, 1);
+            Arrays.fill(table.types.type(), (byte) RiverTypes.MEANDERING);
+            Arrays.fill(table.reach, (byte) ColumnClass.PLACE_BED);
+            var h = land.header;
+            var read = h.read.copy();
+            read.softWaters = read.riverTable = read.c4Hydraulics = read.poolLips = read.riffleFronts = read.lakeEnds = true;
+            var header = new StoredForm.Header(StoredForm.VERSION, 0, 0, h.spacing, h.width, h.height, 40, read);
+            var form = new StoredForm(header, land.tiles, lines.withTable(table));
+            var source = form.source();
+            int[] reads = {0};
+            TileSource counted = (x, z) -> {
+                reads[0]++;
+                return source.tile(x, z);
+            };
+            try (var eager = new FluvialReader(form);
+                 var lazy = new FluvialReader(form.header, counted, form.vectors)) {
+                assertEquals(0, reads[0]);
+                same(outlet ? 119 : 120, eager.sectionLevel(2, .5));
+                assertEquals(outlet, StepFront.held(eager.fronts(0)[2]));
+                assertArrayEquals(eager.fronts(0), lazy.fronts(0));
+                same(eager.sectionLevel(2, .5), lazy.sectionLevel(2, .5));
+                same(eager.sectionLevel(2, 0), lazy.sectionLevel(2, 0));
+                same(eager.referenceLevel(2, .5, 2), lazy.referenceLevel(2, .5, 2));
+                assertEquals(1, reads[0]);
+            }
+        }
+    }
+
+    @Test void deferredFrontsUseTheSameLakeLipAsTheLiveProjection() {
+        var land = GateFixtures.flatForm(0, new int[]{40, 60, 40, 60}, 110, 120);
+        var line = GateFixtures.drawnVectors(land,
+            new GateFixtures.Drawn().at(320, 480, 120, 10).at(352, 480, 120, 10).at(352, 488, 119, 10));
+        var h = land.header;
+        var read = h.read.copy();
+        read.softWaters = read.riverTable = read.c4Hydraulics = read.poolLips = read.riffleFronts = true;
+        read.lakeEnds = read.sameLakeInletBed = true;
+        var header = new StoredForm.Header(StoredForm.VERSION, 0, 0, h.spacing, h.width, h.height, 40, read);
+        var form = new StoredForm(header, land.tiles, line.withTable(RiverTable.neutral(line, 1)));
+        var source = form.source();
+        int[] reads = {0};
+        TileSource tiles = (x, z) -> {
+            reads[0]++;
+            return source.tile(x, z);
+        };
+        try (var eager = new FluvialReader(form);
+             var lazy = new FluvialReader(header, tiles, form.vectors)) {
+            assertEquals(0, reads[0]);
+            var expected = new BlockSample();
+            var actual = new BlockSample();
+            eager.sampleForPlacement(351, 480, 128, expected);
+            lazy.sampleForPlacement(351, 480, 128, actual);
+            assertEquals(119, expected.water);
+            assertEquals(1, expected.waterSegment);
+            assertEquals(expected.water, actual.water);
+            assertEquals(expected.waterSegment, actual.waterSegment);
+            assertArrayEquals(eager.derived().fronts(), lazy.derived().fronts());
+        }
+    }
+
     // A stream leaving a lake at 150 from a vertex in it, the outlet at (-24, -40) on a right-angle bend whose run
     // reaches 9 blocks back up the first segment, then a 29-block fall to (-24, -8).
     private static final float[] X = {-56, -24, -24, -24};
@@ -120,6 +189,8 @@ class LakeOutletLipTest {
                      var lazy = FluvialReader.fromStored(form.header, counted, form.vectors, AdaptiveFacts.EMPTY)) {
                     assertEquals(0, heads[0]);
                     assertTrue(lazy.bytes() <= FluvialReader.actualReaderBytes(form.vectors, form.header.read, false));
+                    // Its tables are only right together with the outlets it has yet to decide.
+                    assertThrows(IllegalStateException.class, () -> lazy.over(form.vectors));
                     var expected = new BlockSample();
                     var actual = new BlockSample();
                     lazy.sample(1034, -40, 160, actual);

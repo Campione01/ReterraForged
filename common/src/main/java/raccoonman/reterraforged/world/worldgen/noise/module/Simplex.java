@@ -10,13 +10,14 @@ import raccoonman.reterraforged.world.worldgen.noise.function.Interpolation;
 public record Simplex(float frequency, int octaves, float lacunarity, float gain, Interpolation interpolation, float min, float max) implements Noise {
 	public static final MapCodec<Simplex> CODEC = RecordCodecBuilder.mapCodec(instance -> instance.group(
 		Codec.FLOAT.fieldOf("frequency").forGetter(Simplex::frequency),
-		Codec.INT.fieldOf("octaves").forGetter(Simplex::octaves),
+		OctaveCount.FIELD.forGetter(Simplex::octaves),
 		Codec.FLOAT.fieldOf("lacunarity").forGetter(Simplex::lacunarity),
 		Codec.FLOAT.fieldOf("gain").forGetter(Simplex::gain),
 		Interpolation.CODEC.fieldOf("interpolation").forGetter(Simplex::interpolation)
 	).apply(instance, Simplex::new));
 	
 	static final float SCALE = 79.869484F;
+	static final float SKEW = 0.36602542F;
 	private static final float[] SIGNALS = new float[] { 
 		1.0F, 0.989F, 0.81F, 0.781F, 0.708F, 0.702F, 0.696F 
 	};
@@ -65,14 +66,20 @@ public record Simplex(float frequency, int octaves, float lacunarity, float gain
     }
     
     public static float singleSimplex(float x, float y, int seed, float scaler) {
-        float t = (x + y) * 0.36602542F;
+        float t = (x + y) * SKEW;
         int i = NoiseUtil.floor(x + t);
         int j = NoiseUtil.floor(y + t);
-        t = (i + j) * 0.21132487F;
+        return unskew(x, y, i, j, seed, scaler);
+    }
+
+    static float unskew(float x, float y, int i, int j, int seed, float scaler) {
+        float t = (i + j) * 0.21132487F;
         float X0 = i - t;
         float Y0 = j - t;
-        float x2 = x - X0;
-        float y2 = y - Y0;
+        return corners(i, j, x - X0, y - Y0, seed, scaler);
+    }
+
+    static float corners(int i, int j, float x2, float y2, int seed, float scaler) {
         int i2;
         int j2;
         if (x2 > y2) {
@@ -86,7 +93,7 @@ public record Simplex(float frequency, int octaves, float lacunarity, float gain
         float y3 = y2 - j2 + 0.21132487F;
         float x4 = x2 - 1.0F + 0.42264974F;
         float y4 = y2 - 1.0F + 0.42264974F;
-        t = 0.5F - x2 * x2 - y2 * y2;
+        float t = 0.5F - x2 * x2 - y2 * y2;
         float n0;
         if (t < 0.0F) {
             n0 = 0.0F;

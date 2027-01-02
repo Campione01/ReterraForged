@@ -23,6 +23,7 @@ final class TerrainGroup extends SettingsGroup {
 	private final CycleButton<Boolean> crossFadeRegionBorders;
 	private final CycleButton<Boolean> extendedRelief;
 	private final Slider regionalMountainVariation;
+	private final CycleButton<Boolean> subOctaveDetail;
 	private final List<LandformRow> landforms;
 
 	TerrainGroup(SettingsHost editor) {
@@ -31,9 +32,9 @@ final class TerrainGroup extends SettingsGroup {
 		TerrainSettings.General general = terrain.general;
 		this.terrainSeedOffset = this.seed(general.terrainSeedOffset, RTFTranslationKeys.GUI_BUTTON_TERRAIN_SEED_OFFSET, value -> general.terrainSeedOffset = value);
 		this.terrainRegionSize = this.whole(general.terrainRegionSize, 125, 5000, RTFTranslationKeys.GUI_SLIDER_TERRAIN_REGION_SIZE, Change.MAP,
-			value -> general.terrainRegionSize = value);
+			value -> general.terrainRegionSize = value).covering(general.terrainRegionSize, 1);
 		this.globalVerticalScale = this.real(general.globalVerticalScale, 0.01F, 1.0F, RTFTranslationKeys.GUI_SLIDER_GLOBAL_VERTICAL_SCALE, Change.MAP,
-			value -> general.globalVerticalScale = value);
+			value -> general.globalVerticalScale = value).covering(general.globalVerticalScale, 0);
 		this.globalHorizontalScale = this.real(general.globalHorizontalScale, 0.01F, 5.0F, RTFTranslationKeys.GUI_SLIDER_GLOBAL_HORIZONTAL_SCALE, Change.MAP,
 			value -> general.globalHorizontalScale = value);
 		this.fancyMountains = this.toggle(general.fancyMountains, RTFTranslationKeys.GUI_BUTTON_FANCY_MOUNTAINS, Change.MAP, value -> general.fancyMountains = value);
@@ -44,6 +45,7 @@ final class TerrainGroup extends SettingsGroup {
 		this.extendedRelief = this.toggle(general.extendedRelief, RTFTranslationKeys.GUI_BUTTON_EXTENDED_RELIEF, Change.MAP, value -> general.extendedRelief = value);
 		this.regionalMountainVariation = this.real(general.regionalMountainVariation, 0.0F, 1.0F, RTFTranslationKeys.GUI_SLIDER_REGIONAL_MOUNTAIN_VARIATION, Change.MAP,
 			value -> general.regionalMountainVariation = value);
+		this.subOctaveDetail = this.toggle(terrain.subOctaveDetail, RTFTranslationKeys.GUI_TERRAIN_SUB_OCTAVE_DETAIL, Change.MAP, value -> terrain.subOctaveDetail = value);
 		this.landforms = List.of(
 			this.landform(RTFTranslationKeys.GUI_LABEL_STEPPE, terrain.steppe),
 			this.landform(RTFTranslationKeys.GUI_LABEL_PLAINS, terrain.plains),
@@ -78,7 +80,7 @@ final class TerrainGroup extends SettingsGroup {
 	void show(Rows rows) {
 		rows.heading(RTFTranslationKeys.GUI_LABEL_GENERAL)
 			.add(this.terrainSeedOffset, this.terrainRegionSize, this.globalVerticalScale, this.globalHorizontalScale, this.fancyMountains, this.legacyMountainScaling,
-				this.crossFadeRegionBorders, this.extendedRelief, this.regionalMountainVariation);
+				this.crossFadeRegionBorders, this.extendedRelief, this.regionalMountainVariation, this.subOctaveDetail);
 		rows.heading(RTFTranslationKeys.GUI_SECTION_TERRAIN_TYPES);
 		for (LandformRow landform : this.landforms) {
 			rows.add(List.of(landform));

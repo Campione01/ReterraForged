@@ -18,6 +18,9 @@ import raccoonman.reterraforged.world.worldgen.hydrology.v2.StoredForm;
 
 /** Settles incoming sediment on dry links and delivers the remaining channel load to lake shallows. */
 final class LakeDeltas {
+	/** What a river lays on its own banks beside its bed, at most. */
+	private static final double LEVEE_BLOCKS = 1;
+
 	static final class Report {
 		int nodes;
 		double volume;
@@ -148,8 +151,23 @@ final class LakeDeltas {
 		float raised = (float) (bed + rise);
 		if ((double) raised - bed > rise) raised = Math.nextDown(raised);
 		if (raised <= bed || raised >= lowestDonor) return 0.0;
-		terrain.z[node] = raised;
+		// What would rise over the bank is spread on the land beside. It leaves the river all the same.
+		terrain.z[node] = Math.max(bed, Math.min(raised, (float) (bank(terrain, flow, node) + LEVEE_BLOCKS)));
 		return (double) raised - bed;
+	}
+
+	/**
+	 * The lower of the two banks, or the node's own ground before the cuts where that is higher: a cut along a slope fills again.
+	 * Over it the water spreads its load on the land beside. Asks for no height that another lane may be writing just now.
+	 * A side with water or with the fill of a hollow sets no limit.
+	 */
+	private static double bank(ErosionState terrain, FlowRouting flow, int node) {
+		double bank = Double.POSITIVE_INFINITY;
+		for (int side = 2; side <= 6; side += 4) {
+			int beside = node + terrain.lattice.offset[flow.direction[node] + side & 7];
+			if ((terrain.flags[beside] & (NodeFlags.FIXED | NodeFlags.FILLED)) == 0) bank = Math.min(bank, terrain.z0[beside]);
+		}
+		return Math.max(bank, terrain.z0[node]);
 	}
 
 	private static final class Deposition {

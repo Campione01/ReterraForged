@@ -10,6 +10,7 @@ import org.jetbrains.annotations.Nullable;
 
 import raccoonman.reterraforged.client.gui.screen.presetconfig.fluvial.FluvialResult;
 import raccoonman.reterraforged.world.worldgen.cell.fluvial.FluvialOverlay;
+import raccoonman.reterraforged.world.worldgen.hydrology.preparation.ReadyPreviewBase;
 
 /**
  * What a preview frame adds on top of the generated tile when a REALISTIC result is drawn: water, as the share of the water colour
@@ -43,7 +44,7 @@ record RealisticMarks(int size, float[] water, boolean[] owned) {
 		}
 		float[] water = new float[size * size];
 		boolean[] owned = new boolean[size * size];
-		strip(result, overlay, originX, originZ, step, size, 0, size, current, new Work(budget), water, owned);
+		strip(result, overlay, view(originX, originZ, step, size), 0, size, current, new Work(budget), water, owned);
 		checkCurrent(current);
 		return new RealisticMarks(size, water, owned);
 	}
@@ -52,13 +53,19 @@ record RealisticMarks(int size, float[] water, boolean[] owned) {
 	 * The marks {@link #of} gives, computed in column strips on {@code workers}. Each strip reads through its own water query; the
 	 * strips share one work budget, so a frame fails over the same total work as in one pass.
 	 */
-	static CompletableFuture<RealisticMarks> async(@Nullable FluvialResult result, float originX, float originZ, float step, int size,
-		BooleanSupplier current, Executor workers) {
-		return async(result, originX, originZ, step, size, current, workers, STRIPS, FRAME_WORK);
+	static CompletableFuture<RealisticMarks> async(@Nullable FluvialResult result, ReadyPreviewBase.Viewport view, BooleanSupplier current, Executor workers) {
+		return async(result, view, current, workers, STRIPS, FRAME_WORK);
 	}
 
 	static CompletableFuture<RealisticMarks> async(@Nullable FluvialResult result, float originX, float originZ, float step, int size,
 		BooleanSupplier current, Executor workers, int strips, long budget) {
+		return async(result, view(originX, originZ, step, size), current, workers, strips, budget);
+	}
+
+	private static CompletableFuture<RealisticMarks> async(@Nullable FluvialResult result, ReadyPreviewBase.Viewport view, BooleanSupplier current, Executor workers,
+		int strips, long budget) {
+		float step = view.step();
+		int size = view.columns();
 		FluvialOverlay overlay;
 		try {
 			overlay = overlay(result, step, size, current);
@@ -75,13 +82,17 @@ record RealisticMarks(int size, float[] water, boolean[] owned) {
 		CompletableFuture<?>[] parts = new CompletableFuture<?>[count];
 		for (int part = 0; part < count; part++) {
 			int from = part * size / count, to = (part + 1) * size / count;
-			parts[part] = CompletableFuture.runAsync(() -> strip(result, overlay, originX, originZ, step, size, from, to, current, work, water, owned),
-				workers);
+			parts[part] = CompletableFuture.runAsync(() -> strip(result, overlay, view, from, to, current, work, water, owned), workers);
 		}
 		return CompletableFuture.allOf(parts).thenApply(done -> {
 			checkCurrent(current);
 			return new RealisticMarks(size, water, owned);
 		});
+	}
+
+	// A frame by the corner of its first pixel, whose sample is the pixel's middle.
+	private static ReadyPreviewBase.Viewport view(float originX, float originZ, float step, int size) {
+		return new ReadyPreviewBase.Viewport(originX + step * 0.5F, originZ + step * 0.5F, step, size, size);
 	}
 
 	// The result's overlay, or null when it has none; checks the frame is still wanted and its geometry first.
@@ -99,18 +110,22 @@ record RealisticMarks(int size, float[] water, boolean[] owned) {
 	}
 
 	// Columns [fromColumn, toColumn) of the frame, row by row, through a water query of their own.
-	private static void strip(FluvialResult result, FluvialOverlay overlay, float originX, float originZ, float step, int size, int fromColumn,
-		int toColumn, BooleanSupplier current, Work work, float[] water, boolean[] owned) {
+	private static void strip(FluvialResult result, FluvialOverlay overlay, ReadyPreviewBase.Viewport view, int fromColumn, int toColumn, BooleanSupplier current,
+		Work work, float[] water, boolean[] owned) {
 		Runnable checkCurrent = () -> checkCurrent(current);
 		FluvialResult.PreviewWater query = result.previewWater(checkCurrent, work::spend);
+		float step = view.step();
+		int size = view.columns();
 		for (int z = 0; z < size; z++) {
-			float z0 = originZ + z * step;
+			float sampleZ = view.sampleZ(z);
+			double z0 = sampleZ - step * 0.5D;
 			for (int x = fromColumn; x < toColumn; x++) {
 				checkCurrent.run();
 				work.spend(1);
-				float x0 = originX + x * step;
+				float sampleX = view.sampleX(x);
+				double x0 = sampleX - step * 0.5D;
 				int index = z * size + x;
-				owned[index] = overlay.owns(x0 + step * 0.5F, z0 + step * 0.5F);
+				owned[index] = overlay.owns(sampleX, sampleZ);
 				int minX = (int) Math.floor(x0), minZ = (int) Math.floor(z0);
 				int maxX = Math.max(minX, (int) Math.ceil(x0 + step) - 1), maxZ = Math.max(minZ, (int) Math.ceil(z0 + step) - 1);
 				water[index] = query.shade(step, minX, minZ, maxX, maxZ);

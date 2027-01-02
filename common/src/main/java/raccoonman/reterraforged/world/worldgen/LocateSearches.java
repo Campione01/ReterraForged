@@ -25,7 +25,7 @@ import net.minecraft.server.level.ServerPlayer;
 import raccoonman.reterraforged.concurrent.ThreadPools;
 
 /**
- * The searches of {@code /locate} that run beside the server thread: until the work is done, not until a clock runs out.
+ * The searches of {@code /locate} and {@code /rtf locate} that run beside the server thread.
  * They run one at a time, in the order they were asked, whatever they look for. Everything in here belongs to the server thread, except
  * {@link Search#run}.
  */
@@ -59,6 +59,9 @@ public final class LocateSearches {
 		 */
 		A run(BooleanSupplier cancelled);
 
+		/** Server thread, including time in the queue. Only a search with a deadline supplies a timeout answer. */
+		default @Nullable A expired() { return null; }
+
 		/** Every server tick while the search runs, on the server thread: does for it what only that thread may do, and never waits. */
 		default void tick() { }
 
@@ -69,7 +72,12 @@ public final class LocateSearches {
 		default void release() { }
 	}
 
-	public enum Presence { HERE, OTHER_DIMENSION, GONE }
+	public enum Presence {
+		HERE, OTHER_DIMENSION,
+		/** The asker is still there, but no longer the world of the question: a reload has taken its place. Only a biome area search asks for this. */
+		WORLD_REPLACED,
+		GONE
+	}
 
 	/**
 	 * Someone an answer still reaches after the command has returned.
@@ -128,16 +136,30 @@ public final class LocateSearches {
 		return answer;
 	}
 
+	/** The explicit command can stop only its own area searches, never a vanilla locate. */
+	boolean cancelAreas(Asker asker) {
+		return this.jobs.removeIf(job -> {
+			if (job.asker.identity() != asker.identity() || !(job.question instanceof BiomeAreaLocate.Question)) return false;
+			job.cancel();
+			return true;
+		});
+	}
+
 	/** Drops what nobody waits for any more, sends a finished answer, starts the next search and serves the running one. Server tick. */
 	public void tick() {
 		if (this.jobs.isEmpty()) return;
 		for (Job<?> job : List.copyOf(this.jobs)) {
 			Presence presence = job.asker.presence().get();
-			if (presence == Presence.HERE) continue;
+			if (presence == Presence.HERE) {
+				this.expireIfDue(job);
+				continue;
+			}
 			this.jobs.remove(job);
 			job.cancel();
 			if (presence == Presence.OTHER_DIMENSION) {
 				job.asker.source().sendFailure(Component.translatable("reterraforged.command.locate.dimensionChanged"));
+			} else if (presence == Presence.WORLD_REPLACED) {
+				job.asker.source().sendFailure(BiomeAreaCommand.cancelled());
 			}
 		}
 		Job<?> first = this.jobs.peek();
@@ -178,6 +200,17 @@ public final class LocateSearches {
 		// Below the server thread, whose raised priority it would inherit, but not behind the worldgen workers: a player waits for it.
 		this.searcher.setPriority(Thread.NORM_PRIORITY);
 		this.searcher.start();
+	}
+
+	private <A> void expireIfDue(Job<A> job) {
+		A timeout = job.search.expired();
+		if (timeout == null || !this.jobs.remove(job)) return;
+		job.cancel();
+		try {
+			job.late.accept(timeout);
+		} catch (RuntimeException failure) {
+			job.fail(failure);
+		}
 	}
 
 	private static final class Job<A> {

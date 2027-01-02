@@ -33,14 +33,14 @@ public record FluvialEstimateKey(long seed, String inputFingerprint, @Nullable F
 		int islands = draft.policy() == FluvialWorldPolicy.FOLLOWS_EXPLORATION ? 1 : draft.islands();
 		// A single island is never cut short, so only a sealed world with several islands depends on the time limit.
 		int budgetSeconds = islands > 1 ? draft.timeBudgetSeconds() : 0;
-		var key = new FluvialEstimateKey(draft.seed(), draft.inputFingerprint(), settings.quality, settings.landscapeAge,
+		var key = new FluvialEstimateKey(draft.seed(), draft.estimateFingerprint(), settings.quality, settings.landscapeAge,
 			settings.runoffProfile, islands, budgetSeconds, draft.policy(), spawnType, draft.anchorX(), draft.anchorZ());
 		if (previous == null || key.equals(previous) || !draft.selectedSpawn()) {
 			return key;
 		}
 		boolean moved = key.equals(new FluvialEstimateKey(previous.seed, previous.inputFingerprint, previous.quality, previous.landscapeAge,
 			previous.runoffProfile, previous.islands, previous.budgetSeconds, previous.policy, previous.spawnType, key.anchorX, key.anchorZ));
-		if (moved && sameIsland.test(key.seed, key.inputFingerprint, previous.anchorX, previous.anchorZ, key.anchorX, key.anchorZ)) {
+		if (moved && sameIsland.test(key.seed, draft.inputFingerprint(), previous.anchorX, previous.anchorZ, key.anchorX, key.anchorZ)) {
 			return previous;
 		}
 		return key;

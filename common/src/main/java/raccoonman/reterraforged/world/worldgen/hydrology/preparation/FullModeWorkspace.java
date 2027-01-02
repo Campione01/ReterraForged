@@ -28,6 +28,11 @@ final class FullModeWorkspace {
 	/** Heap bytes of the pages alone when the largest height pool is full. */
 	static final long HEIGHT_PAGE_BYTES = RawHeightPages.Capacity.pageBytes(HEIGHT_SLOTS);
 
+	/** Pages that the directory of the height file can name. The file's least size holds as many sparse ones. */
+	private static final int HEIGHT_DIRECTORY = 400_000;
+	/** On a landmass of 1,000 km² the file then still has nine in ten of the evicted heights that are asked for again. */
+	private static final long AMPLE_HEIGHT_FILE_BYTES = 512L << 20;
+
 	/** Of the land of a QUICK solve, one node of so many lies in a lake. A step that meets more counts them and asks. */
 	private static final int QUICK_LAKES_SHARE = 32;
 
@@ -36,14 +41,15 @@ final class FullModeWorkspace {
 	/** Optional space left after all required grants, including any coexisting
 	 * frame and arc cache. Keep history only if the whole measured pool fits. */
 	static @Nullable RawHeightPages.Capacity heightPages(long heapRoom, long diskRoom, boolean measured) {
-		long disk = Math.min(diskRoom, 400_000L * HeightPageCodec.SPARSE_BYTES);
+		long disk = Math.min(diskRoom, (long) HEIGHT_DIRECTORY * HeightPageCodec.SPARSE_BYTES);
 		if (disk < HeightPageCodec.DENSE_BYTES) disk = 0;
 		for (int slots = HEIGHT_SLOTS; slots > 0; slots /= 2) {
 			for (long limit = disk; ; limit = 0) {
-				var pool = new RawHeightPages.Capacity(slots, slots, 0, limit, limit == 0 ? 0 : 400_000);
+				long ample = limit == 0 ? 0 : Math.max(limit, Math.min(diskRoom, AMPLE_HEIGHT_FILE_BYTES));
+				var pool = new RawHeightPages.Capacity(slots, slots, 0, limit, ample, limit == 0 ? 0 : HEIGHT_DIRECTORY);
 				if (pool.heapBytes(false) <= heapRoom) {
 					if (!measured) return pool;
-					var traced = new RawHeightPages.Capacity(slots, slots, 65_536, limit, pool.directorySlots());
+					var traced = new RawHeightPages.Capacity(slots, slots, 65_536, limit, ample, pool.directorySlots());
 					return traced.heapBytes(true) <= heapRoom ? traced : pool;
 				}
 				if (limit == 0) break;
@@ -124,7 +130,7 @@ final class FullModeWorkspace {
 	}
 
 	/** The resumed provider still funds the filtered placement tiles. Trial
-	 * views have closed and shore has not opened. Only worker scratch can
+	 * views have closed and the final survey has not opened. Only worker scratch can
 	 * share this window. Coastal support and retained output remain live. */
 	static long sharedJoinWorkers(SpillWorkspacePlan plan, long tileBytes, boolean sediment) {
 		return Math.min(plan.workers(), Math.multiplyExact(tileBytes, sediment ? 2L : 1L));
@@ -248,7 +254,7 @@ final class FullModeWorkspace {
 			// Every consumed coordinate is owned and survives exactly once in the union.
 			long room = Math.max(0L, AdaptiveFacts.aprioriEncodedBytes() - 44L * graph.leaves() - 60);
 			long union = Math.min(graph.owned(), room / 47);
-			survey += hybridParts(graph.frame(), layout.blocks().size(), union, union, room);
+			survey += hybridParts(layout.blocks().size(), union, union, room);
 		}
 		// The fixed coarse budget contains only its own unused balance.
 		// Use the same complete balance even while material is suspended in a graph call.
@@ -262,16 +268,14 @@ final class FullModeWorkspace {
 		return new Bound(first, held, flow.working(), rebound, rebound + survey, survey, flow.replay(), flow, excess, graph);
 	}
 
-	// Shore points are owned, and FluvialReader accepts lake strips of at most eight blocks.
 	// The ordinary material input stays charged by OutputBytes while the union is packed.
-	private static long hybridParts(AdaptiveDrainage.Bounds frame, int side, long consumed, long union, long body) {
-		return shoreBytes(frame, side) + PublicationColumns.storageBound(consumed) + PublicationColumns.mergeBound(union, body);
+	private static long hybridParts(int side, long consumed, long union, long body) {
+		return hybridBytes(side) + PublicationColumns.storageBound(consumed) + PublicationColumns.mergeBound(union, body);
 	}
 
 	/** What the hybrid survey has beside its pages and tables, for tiles of {@code side} blocks. */
-	static long shoreBytes(AdaptiveDrainage.Bounds frame, int side) {
-		int words = HybridPublication.ShoreGrid.enclosing(frame, 8, side).words();
-		return HybridPublication.workspaceBytes(words) + (CourseRules.enabled() ? CoastColumns.bytes(side) : 0);
+	static long hybridBytes(int side) {
+		return HybridPublication.workspaceBytes() + (CourseRules.enabled() ? CoastColumns.bytes(side) : 0);
 	}
 
 	record Stages(long initial, long sampling, long hierarchy, long flow, long proposal, long validation,
@@ -362,7 +366,7 @@ final class FullModeWorkspace {
 			// and one additional plain placement per estimated exact site. The binding
 			// projection above uses the complete frame allowance for all spans instead.
 			long added = Math.min(exact, limits.columnLimit() - exact);
-			survey += hybridParts(frame, placement.layout().blocks().size(), exact, exact + added, 71 * exact + 47 * added);
+			survey += hybridParts(placement.layout().blocks().size(), exact, exact + added, 71 * exact + 47 * added);
 		}
 		// The most recent belt index survives validation and still overlaps both packing passes.
 		long indexed = Math.addExact(handback, graph.corridor());

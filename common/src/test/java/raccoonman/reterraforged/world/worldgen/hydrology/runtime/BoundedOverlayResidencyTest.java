@@ -3,6 +3,7 @@ package raccoonman.reterraforged.world.worldgen.hydrology.runtime;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Path;
@@ -101,6 +102,45 @@ class BoundedOverlayResidencyTest {
 			assertTrue(reopened.owns(second.landX, second.landZ));
 			assertTrue(reopened.owns(third.landX, third.landZ));
 			assertEquals(3, world.computes(), "cold READY entries must be recalled from the store");
+		}
+	}
+
+	/** A tile outlives the land it was made from. A wrapper says then that this land is not there, and a water plan must not go past it. */
+	@Test
+	void theQuestionsOfAWaterPlanDoNotOpenLandThatAWrapperHoldsBack(@TempDir(cleanup = CleanupMode.NEVER) Path directory) throws Exception {
+		TestContexts.bootstrapMinecraft();
+		StoreLandmasses.createEmptyStore(directory);
+		var world = new SolvedLandmasses();
+		Land first = world.add(0), second = world.add(1);
+		int x = first.landX, z = first.landZ;
+		int[] box = { x - 8, z - 8, x + 8, z + 8 };
+		var later = new IllegalStateException("later");
+		try (var overlay = overlay(LandmassStore.open(directory, StoreLandmasses.identity(), ignored -> { }), world)) {
+			assertTrue(overlay.owns(x, z));
+			for (boolean refuses : new boolean[] { true, false }) {
+				assertTrue(overlay.owns(second.landX, second.landZ));
+				assertFalse(overlay.owns(5_000_000, 0));
+				assertFalse(FluvialOverlay.ready(overlay, x, z, x, z), "the first land is still there");
+				var wrapper = new FluvialOverlay() {
+					@Override public boolean owns(float x, float z) {
+						if (refuses) throw later;
+						return false;
+					}
+					@Override public void mark(Cell cell, float x, float z) { overlay.mark(cell, x, z); }
+					@Override public boolean compose(Cell cell, float x, float z) { return overlay.compose(cell, x, z); }
+					@Override public FluvialOverlay searchOwner() { return overlay; }
+				};
+				for (boolean broad : new boolean[] { true, false }) {
+					if (refuses) assertSame(later, assertThrows(IllegalStateException.class, () -> RiverLevels.highest(wrapper, x, z, box, broad)));
+					else assertEquals(Double.POSITIVE_INFINITY, RiverLevels.highest(wrapper, x, z, box, broad), "nothing is known of it");
+				}
+				if (refuses) assertSame(later, assertThrows(IllegalStateException.class, () -> SoftWaterColumns.at(wrapper, x, z)));
+				else assertFalse(SoftWaterColumns.at(wrapper, x, z));
+				assertFalse(FluvialOverlay.ready(overlay, x, z, x, z), "a question has opened the land behind the wrapper, refuses " + refuses);
+			}
+			assertEquals(Double.NEGATIVE_INFINITY, RiverLevels.highest(overlay, x, z, box, true), "the overlay itself fetches its own land");
+			assertTrue(FluvialOverlay.ready(overlay, x, z, x, z));
+			assertEquals(2, world.computes());
 		}
 	}
 

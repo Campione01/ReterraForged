@@ -85,16 +85,77 @@ final class BiomeAtlasColors implements BiomeMap.Look {
 	private final Registry<Biome> biomes;
 	// Both previews ask, each on a thread of its own.
 	private final Map<ResourceKey<Biome>, BiomeMap.Shade> shades = new ConcurrentHashMap<>();
+	@Nullable
+	private final AtlasClimate climate;
+	@Nullable
+	private volatile Map<ResourceKey<Biome>, Integer> atlas;
 
 	/** @param biomes with their tags */
 	BiomeAtlasColors(Registry<Biome> biomes) {
+		this(biomes, null);
+	}
+
+	BiomeAtlasColors(Registry<Biome> biomes, @Nullable AtlasClimate climate) {
 		this.biomes = biomes;
+		this.climate = climate;
 	}
 
 	@Override
 	@Nullable
 	public BiomeMap.Shade shade(@Nullable ResourceKey<Biome> biome) {
 		return biome == null ? null : this.shades.computeIfAbsent(biome, key -> shade(key, this.biomes.getHolderOrThrow(key)));
+	}
+
+	@Override
+	public int atlasColor(@Nullable ResourceKey<Biome> biome) {
+		if (biome == null) return 0;
+		var cache = this.atlas;
+		if (cache == null) cache = this.startAtlas();
+		return cache.computeIfAbsent(biome, key -> this.biomes.getHolder(key).map(holder -> this.ink(key, holder)).orElse(0));
+	}
+
+	private synchronized Map<ResourceKey<Biome>, Integer> startAtlas() {
+		if (this.atlas == null) this.atlas = new ConcurrentHashMap<>();
+		return this.atlas;
+	}
+
+	private int ink(ResourceKey<Biome> key, Holder<Biome> biome) {
+		Kind kind = kind(biome);
+		AtlasClimate.Point point = (this.climate == null ? AtlasClimate.empty() : this.climate).point(key, biome.value());
+		var family = AtlasPalette.valueOf(kind.name());
+		if (kind == Kind.SNOW && named(biome, "ice", "frozen")) family = AtlasPalette.ICE;
+		if (kind == Kind.MOUNTAIN && point.temperature() < 0) family = AtlasPalette.COLD_ROCK;
+		if (kind == Kind.GRASSLAND && is(biome, MUSHROOM)) family = AtlasPalette.MYCELIUM;
+		int ink = AtlasPalette.mix(family.rgb, AtlasPalette.climate(point.temperature(), point.humidity()), 0.35F);
+		float maxSaturation = 0.42F;
+		if (biome.is(net.minecraft.tags.BiomeTags.IS_NETHER)) {
+			ink = AtlasPalette.NETHER.rgb;
+			maxSaturation = 0.40F;
+		} else if (biome.is(net.minecraft.tags.BiomeTags.IS_END)) {
+			ink = named(biome, "highlands", "midlands") ? AtlasPalette.END_HIGHLANDS.rgb : AtlasPalette.END.rgb;
+			maxSaturation = 0.40F;
+		} else {
+			var effects = biome.value().getSpecialEffects();
+			var override = effects.getFoliageColorOverride().or(effects::getGrassColorOverride);
+			if (override.isPresent()) {
+				Hsb leaves = Hsb.of(override.get());
+				float hue = landHue(leaves.hue());
+				int calm = new Hsb(hue, Math.clamp(leaves.saturation(), 0.12F, 0.38F), Math.clamp(leaves.brightness(), 0.46F, 0.80F)).rgb();
+				ink = AtlasPalette.mix(ink, calm, 0.35F);
+			}
+		}
+		Hsb color = Hsb.of(ink);
+		int random = Mth.murmurHash3Mixer(key.location().toString().hashCode());
+		boolean snow = kind == Kind.SNOW || kind == Kind.SNOWY_FOREST;
+		float hue = color.hue() + 4.0F * spread(random, 0);
+		return RenderMode.rgba((snow ? hue : landHue(hue)) / FULL_CIRCLE,
+			Math.clamp(color.saturation() + 0.025F * spread(random, 1), snow ? 0.07F : 0.10F, maxSaturation),
+			Math.clamp(color.brightness() + 0.03F * spread(random, 2), 0.46F, 0.86F));
+	}
+
+	private static float landHue(float hue) {
+		if (hue < 190.0F || hue > 235.0F) return hue;
+		return hue < 212.5F ? 189.0F : 236.0F;
 	}
 
 	@Override

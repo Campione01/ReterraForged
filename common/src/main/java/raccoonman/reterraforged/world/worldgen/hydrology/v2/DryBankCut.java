@@ -27,6 +27,11 @@ enum DryBankCut {
         return MODE == SECTION && applies(vectors);
     }
 
+    /** The level strip at a low bank ends where the ground stands more blocks above the water than this. */
+    private static final double STRIP_GROUND = 1;
+    /** Blocks from the water to the end of the widest strip and of the rise behind it. */
+    private static final int STRIP_REACH = 10;
+
     /** The nearest wetted edge owns the flat. Other segments still own their seal and the valley behind it. */
     static double strip(FluvialReader r, int x, int z, int q, double t, double edge, double width,
                         double graded, int flags, BlockSample out) {
@@ -36,8 +41,28 @@ enum DryBankCut {
     static double strip(FluvialReader r, int x, int z, int q, double t, double edge, double width,
                         double original, double graded, int flags, BlockSample out) {
         RiverBand.remember(r, out, q, t, edge);
+        double result = grade(r, x, z, q, t, edge, width, original, graded, flags, out);
+        if (width < 5 && FallRules.enabled(r.rp) && edge < 2 && result > out.edgeLevel && result > r.h.seaLevel
+                && !Double.isFinite(out.water) && out.lake < 0 && out.relict < 0
+                && out.entrenched < 0 && !out.cliffBand && (flags & StoredForm.WALL) == 0
+                && (out.columnClass & (ColumnClass.HARD_SIDE | ColumnClass.LEDGE | ColumnClass.GULLY)) == 0
+                && RiverEdges.active(r, q) && !RiverEdges.handover(r, q, t)) {
+            int stream = r.streamOf(q);
+            if (BrookCourse.low(r.v.table, stream, RiverSection.row(r.v, r.arcAt, stream, q, t), RiverSection.right(r.v, q, x, z))) {
+                double seat = Math.max(out.bankFloor, out.edgeLevel + Math.max(0, edge - 1));
+                double cut = Math.clamp(result - seat, 0, Math.max(0, result - graded + 1)) * Planform.smooth(2 - edge);
+                out.sideCut += cut;
+                result -= cut;
+            }
+        }
+        return result;
+    }
+
+    private static double grade(FluvialReader r, int x, int z, int q, double t, double edge, double width,
+                                double original, double graded, int flags, BlockSample out) {
         if ((out.shape & ColumnComposer.VALLEY_SIDE) != 0) {
-            if (!Double.isFinite(out.sideRoof) || edge >= 10 || !Double.isFinite(out.edgeLevel)) return graded;
+            if (!Double.isFinite(out.sideRoof) || edge >= (r.rp.softWaters ? stripReach(width) : STRIP_REACH)
+                    || !Double.isFinite(out.edgeLevel)) return graded;
             // The ordinary strip can cut below the supported section. It limits the
             // return to dry land without lending its water or material to this bank.
             if (out.bankStrip == null) out.bankStrip = new BlockSample();
@@ -56,6 +81,11 @@ enum DryBankCut {
         return stripGround(r, x, z, q, t, edge, width, original, graded, flags, out);
     }
 
+    /** {@link #STRIP_REACH} of a river this wide. */
+    static int stripReach(double width) {
+        return width < 8 ? 2 : width < 21 ? 6 : STRIP_REACH;
+    }
+
     private static double stripGround(FluvialReader r, int x, int z, int q, double t, double edge, double width,
                                       double original, double graded, int flags, BlockSample out) {
         if (edge >= 7 && width >= 18) {
@@ -63,12 +93,11 @@ enum DryBankCut {
                 || out.entrenched >= 0 || out.cliffBand || (flags & StoredForm.WALL) != 0
                 || graded < r.h.seaLevel || r.kindAt != null && r.kindAt[q] != ChannelVectors.KIND_ACTIVE) return graded;
             double crest = ridges(r, q, t, x, z, edge, width, graded, out);
-            if (edge >= 10 || crest > graded) return crest;
+            if (crest > graded) return crest;
         }
         double limit = RiverSection.limit(width);
-        double reach = width < 8 ? 2 : width < 21 ? 6 : 10;
-        if (edge >= reach || !Double.isFinite(out.edgeLevel) || out.entrenched >= 0 || out.cliffBand
-                || (flags & StoredForm.WALL) != 0 || graded < r.h.seaLevel) return graded;
+        if (edge >= stripReach(width) || out.entrenched >= 0 || out.cliffBand
+                || (flags & StoredForm.WALL) != 0 || graded < r.h.seaLevel || !Double.isFinite(out.edgeLevel)) return graded;
         ChannelVectors v = r.v;
         RiverTable table = v.table;
         int stream = r.streamOf(q);
@@ -77,12 +106,12 @@ enum DryBankCut {
         int type = table.types.type()[table.types.pieceAt(nearest)] & 255;
         if (type == RiverTypes.NONE || (type & RiverTypes.GORGE) != 0) return graded;
 
-        double level = out.edgeLevel;
         boolean right = RiverSection.right(v, q, x, z);
         int i = (int) at, j = Math.min(i + 1, table.start[stream + 1] - 1);
         int shift = right ? RiverTable.CAUSE_RIGHT_SHIFT : 0;
+        double level = out.edgeLevel;
         if (edge < limit + 1 && ((table.causes[i] | table.causes[j]) >> shift & 15) != 0) {
-            double move = RiverSection.motion(table, i, j, at - i, shift, RiverSection.halfWidth(width, r.rp.minHalfWidth));
+            double move = RiverSection.bankMotion(r, stream, q, t, at, width, right, x, z);
             if (move != 0) out.distanceToWater = Math.max(0, edge - move);
             if (edge < move) {
                 double cut = graded - (level - 1);
@@ -115,7 +144,12 @@ enum DryBankCut {
         int rim = RiverTable.rimHeight(r.rp.shortRims, original - level);
         double a = stripWidth(table, i, right, width, rim), b = stripWidth(table, j, right, width, rim);
         double span = a + RiverSection.sectionShare(at - i) * (b - a);
-        if ((nearest == i ? a : b) == 0 || edge >= span + limit) return graded;
+        if ((nearest == i ? a : b) == 0) return graded;
+        if (r.rp.softWaters) {
+            // The first block at the water belongs to it. Where the ground behind it stands higher, its rise begins there.
+            span = edge >= 1 && graded > level + STRIP_GROUND ? 1 : Math.max(1, span);
+        }
+        if (edge >= span + limit) return graded;
         int cause = table.causes[nearest] >> shift & 15;
         boolean watering = cause == RiverTable.CAUSE_WATERING_PLACE;
         boolean beach = cause == RiverTable.CAUSE_BAR || width < 8;
@@ -204,6 +238,7 @@ enum DryBankCut {
 
     /** Slope of a bank at the water. */
     private static final double FOOT_SLOPE = 0.7;
+    private static final double CROWN_SPAN = 10;
     /** A bank nearer than this weighs no more on the ground beside it. */
     private static final double LEAST_EDGE_BLOCKS = 0.25;
 
@@ -223,22 +258,56 @@ enum DryBankCut {
     }
 
     static double upper(double surface, double top, double distance, double radius, double grade) {
+        return upper(surface, top, distance, radius, grade, 0);
+    }
+
+    private static double upper(double surface, double top, double distance, double radius, double grade, double span) {
         if (distance >= radius || top >= surface) return surface;
         double share = tail(radius - distance) / tail(radius);
+        double ramp = top + grade * distance;
+        if (span > 0) {
+            ramp = ValleySides.meeting(surface, ramp, span);
+            // On high ground the available run can end before the ramp
+            // meets the hillside. Ease that bound into the same shoulder.
+            double end = Math.max(0, 1 - (radius - distance) / (0.8 * span));
+            share *= 1 - end * end;
+        }
         double shoulder = surface - (surface - top) * share;
-        return Math.min(surface, Math.max(top + grade * distance, shoulder));
+        return Math.min(surface, Math.max(ramp, shoulder));
     }
 
     static void begin(BlockSample out, double surface) {
         out.highSegment = out.lowSegment = -1;
         out.highBound = surface;
         out.sideMost = 0;
+        out.crownRoom = -1;
         out.lowBound = Double.NEGATIVE_INFINITY;
+    }
+
+    // The lowest top gives the widest possible cut, the largest contact
+    // and the lowest ramp. The highest top with that same wide radius
+    // bounds the lower seal from above. Keep ties in segment order.
+    static boolean misses(BlockSample out, ReadParameters rp, int q, double surface,
+                          double edge, double cap, double bottom, double top) {
+        if (edge >= cap) return true;
+        double minimum = Math.min(cap, rp.sideReach);
+        double radius = reach(surface - bottom, minimum, cap, rp.sideWallSlope);
+        if (edge >= radius) return true;
+        if (out.highSegment < 0 || rp.sideWallSlope < FOOT_SLOPE || rp.cliffSlope < 0) return false;
+        if (top - rp.cliffSlope * edge * radius / (radius - edge) >= out.lowBound - 1.0e-6) return false;
+        if (bottom >= surface) return out.highBound < surface || q > out.highSegment;
+        if (contact(surface, bottom, edge, minimum, rp.sideWallSlope) > out.sideMost) return false;
+        // The shoulder can only lift the ramp. Even at the widest crown
+        // the rounded ramp must lose before we discard this segment.
+        double ramp = bottom + grade(rp, edge) * edge;
+        double span = Math.min(CROWN_SPAN, 0.8 * (surface - bottom));
+        if (ramp >= surface + span) return out.highBound < surface || q > out.highSegment;
+        return ValleySides.meeting(surface, ramp, span) > out.highBound + 1.0e-6;
     }
 
     static void include(FluvialReader r, int x, int z, int q, double t, double edge, double surface, double cap, BlockSample out) {
         double top = RiverSection.bankTop(r, q, t, x, z, r.sectionLevel(q, t), surface);
-        include(out, r.rp, q, t, edge, surface, top, cap);
+        include(out, r.rp, q, t, edge, surface, top, cap, r, x, z);
     }
 
     // The full strip is in both D4 neighbours' index cells. ChannelVectors.bankReach
@@ -246,6 +315,11 @@ enum DryBankCut {
     // and the nearest segment of another stream never decide membership.
     static void include(BlockSample out, ReadParameters rp, int q, double t, double edge,
                         double surface, double top, double cap) {
+        include(out, rp, q, t, edge, surface, top, cap, null, 0, 0);
+    }
+
+    private static void include(BlockSample out, ReadParameters rp, int q, double t, double edge,
+                                double surface, double top, double cap, FluvialReader r, int x, int z) {
         // Contact belongs to each segment, not to the winner of the outer
         // shoulder. Otherwise a distant, lower segment can switch the near
         // toe off across an inner bend. Reuse the legacy scalar only in SECTION.
@@ -255,7 +329,24 @@ enum DryBankCut {
         }
         double radius = reach(surface - top, minimum, cap, rp.sideWallSlope);
         if (edge >= radius) return;
-        double high = upper(surface, top, edge, radius, grade(rp, edge));
+        // Snowy banks use the ordinary section even on a broad river. Round
+        // each crest before choosing the lowest one. At the ground itself
+        // the unrounded heights would all tie, often on a distant chord.
+        double slope = grade(rp, edge), span = 0;
+        if (rp.softWaters && edge > 3 && surface > top
+                && (Math.abs(surface - top - slope * edge) < CROWN_SPAN || radius - edge < 0.8 * CROWN_SPAN)) {
+            span = Math.min(CROWN_SPAN, 0.8 * (surface - top)) * Planform.smooth((edge - 3) / 4);
+            span *= Planform.smooth((2 * radius - (surface - top)) / (0.5 * radius));
+            if (r != null && span > 0) {
+                if (out.entrenched >= 0 || out.cliffBand) span = 0;
+                else {
+                    // Every candidate in this pass meets the same ground stencil.
+                    if (out.crownRoom < 0) out.crownRoom = ValleySides.terraceRoom(r, out.rockTile, out.rockRow, x, z);
+                    span *= out.crownRoom;
+                }
+            }
+        }
+        double high = upper(surface, top, edge, radius, slope, span);
         // First in immutable stream/vertex order wins an exact tie, in whatever order the segments are included.
         if (out.highSegment < 0 || high < out.highBound || high == out.highBound && q < out.highSegment) {
             out.highBound = high;
@@ -309,6 +400,7 @@ enum DryBankCut {
          */
         void start(BlockSample out, ReadParameters rp, double edge, double widestCap) {
             boolean included = out.highSegment >= 0;
+            // ChannelWindow's tangent already subtracts the maximum swing. Only recesses need extra room here.
             double ring = FluvialReader.RING_REACH + (rp.riverTable ? 3 : 0);
             from = Math.max(Math.max(edge, ring), included ? 0 : rp.sideReach);
             contactReach = rp.sideReach - untail(out.sideMost / rp.sideWallSlope);
@@ -321,8 +413,11 @@ enum DryBankCut {
 
         /** Whether a segment changes nothing whose water is at least this far away and whose top lies between these levels. */
         boolean unchanged(BlockSample out, ReadParameters rp, double surface, double edge, double lowestTop, double highestTop) {
-            return edge >= from && (edge >= contactReach || surface - lowestTop - rp.sideWallSlope * edge <= out.sideMost)
-                && lowestTop + grade * edge >= out.highBound && highestTop - fall * edge <= out.lowBound;
+            if (!(edge >= from && (edge >= contactReach || surface - lowestTop - rp.sideWallSlope * edge <= out.sideMost))) return false;
+            // The widest blend gives a lower bound even where the raw ramp clears the ground.
+            double low = lowestTop + grade * edge;
+            if (rp.softWaters && lowestTop < surface) low = ValleySides.meeting(surface, low, CROWN_SPAN);
+            return low >= out.highBound && highestTop - fall * edge <= out.lowBound;
         }
     }
 
@@ -336,12 +431,15 @@ enum DryBankCut {
                           StoredForm.Tile tile, int nearest, double fx, double fz, double spacing,
                           StoredForm.Header header, TileSource source) {
         boolean valley = (out.shape & ColumnComposer.VALLEY_SIDE) != 0;
-        if (support <= 0) return 0;
+        // The side of a valley and the hollow of a head taper off within their own reach. The write mark ends node by
+        // node and stood them up in square walls, so it holds only the ordinary bank below them.
+        boolean own = valley && rp.gradedFills && rp.confinedTerrainWrites;
+        if (support <= 0 && !own) return 0;
         // The ordinary bank can end before the valley shoulder. Its contribution there
         // is zero, while the new cut still has the same continuous weight.
         double cut = out.highSegment < 0 ? 0 : Math.max(0, surface - Math.max(out.highBound, lower(out, ringTop)));
         double ordinary = cut * support;
-        if (valley) cut += out.sideShare * (out.sideWide - cut);
+        if (valley && !own) cut += out.sideShare * (out.sideWide - cut);
         cut *= support;
         if (!rp.confinedTerrainWrites) return Math.max(0, cut);
         // A shoulder may restore its own cut, never the pre-existing bank. Both
@@ -356,6 +454,7 @@ enum DryBankCut {
         if (valley) {
             double bank = Math.max(Math.min(ordinary, local), toe(out, surface, ringTop));
             out.sideRoof = surface - bank;
+            if (own) local += out.sideShare * (out.sideWide - local);
             local = Math.max(local, bank);
         }
         return local;

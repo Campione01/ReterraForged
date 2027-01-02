@@ -60,6 +60,7 @@ public final class GraphAdmissionFixture implements AutoCloseable {
 		this.budget = budget;
 		if (budget > AFTER) free.set(afterCollection = budget);
 		if (origin == Origin.EDITOR) this.afterCollection = EDITOR_AFTER;
+		TestContexts.bootstrapMinecraft();
 		var preset = TestContexts.preset();
 		preset.rivers().hydrologyMode = HydrologyMode.REALISTIC;
 		var preparation = new LandmassPreparation(preset, TestContexts.noise(preset), 42L,
